@@ -408,6 +408,9 @@ test('pickFastReasoningEffort disables reasoning for DeepSeek Flash and retries 
     assert.equal(attempts.length, 2);
     assert.equal(attempts[0].reasoning_effort, 'none');
     assert.equal(attempts[0].max_tokens, 800);
+    const systemPrompt = String((attempts[0].messages as Array<{ content?: string }>)[0]?.content || '');
+    assert.match(systemPrompt, /context_zh必须给出该原句的完整自然中文翻译/);
+    assert.doesNotMatch(systemPrompt, /不要整句翻译/);
     assert.equal('reasoning_effort' in attempts[1], false);
     assert.equal(res.meaning_zh, '利益相关者；股东');
   } finally {

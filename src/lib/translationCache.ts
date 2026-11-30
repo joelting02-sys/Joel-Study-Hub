@@ -143,7 +143,7 @@ export interface StorageLike {
   setItem(key: string, value: string): void;
 }
 
-const DEFAULT_CACHE_KEY = 'studyhub_ai_translate_cache_v2';
+const DEFAULT_CACHE_KEY = 'studyhub_ai_translate_cache_v3';
 const DEFAULT_MAX_ENTRIES = 800;
 
 export class PersistentTranslationCache {

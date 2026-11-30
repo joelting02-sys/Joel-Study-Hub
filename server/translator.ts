@@ -979,7 +979,7 @@ export async function translateWordWithApi(
         {
           role: 'system',
           content:
-            '英汉学习词典。先检查拼写：若拼错在word纠错并在corrected_from填原错词，无错留空。若用户提供原句(句:)，example_en留空，context_zh只给该词在原句中的简短语境中文义(<=12字，不要整句翻译)。若未提供原句，在example_en生成1句简洁英文例句(<=15词)并在context_zh给该例句中文译义。只返回完整合法单行JSON：{"word":"正确词原形或短语","corrected_from":"","phonetic":"音标(无斜杠)","pos":"词性","example_en":"","context_zh":"简短语境义或例句译文","meaning_zh":"2-4个核心中文义项，；分隔","plain_zh":"一句大白话解释","alternatives":["2个直观中文说法"],"synonyms":["2个英文同义词"]}',
+            '英汉学习词典。先检查拼写：若拼错在word纠错并在corrected_from填原错词，无错留空。若用户提供原句(句:)，example_en留空，context_zh必须给出该原句的完整自然中文翻译。若未提供原句，在example_en生成1句简洁英文例句(<=15词)并在context_zh给出该例句的完整中文翻译。只返回完整合法单行JSON：{"word":"正确词原形或短语","corrected_from":"","phonetic":"音标(无斜杠)","pos":"词性","example_en":"","context_zh":"原句或例句的完整中文翻译","meaning_zh":"2-4个核心中文义项，；分隔","plain_zh":"一句大白话解释","alternatives":["2个直观中文说法"],"synonyms":["2个英文同义词"]}',
         },
         {
           role: 'user',
