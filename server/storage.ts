@@ -695,6 +695,6 @@ export class StudyHubStorage extends EventEmitter {
 
   public writeTranslationCache(payload: Record<string, unknown>): void {
     const filePath = path.join(this.dataDir, 'translation_cache.json');
-    this.atomicWrite(filePath, JSON.stringify(payload, null, 2));
+    atomicWriteFileSync(filePath, JSON.stringify(payload, null, 2));
   }
 }
