@@ -12,6 +12,8 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  ChevronRight,
+  FolderOpen,
   HelpCircle,
   RotateCcw,
   SkipForward,
@@ -56,7 +58,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
   onWordClick,
   onSaveResult,
 }) => {
-  const [subjectFilter, setSubjectFilter] = useState<'ALL' | SubjectCode>('ALL');
+  const [selectedSubject, setSelectedSubject] = useState<SubjectCode | null>(null);
   const [activeQuiz, setActiveQuiz] = useState<QuizFile | null>(null);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answersMap, setAnswersMap] = useState<
@@ -67,19 +69,6 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const [gradeSummary, setGradeSummary] = useState<QuizGradeSummary | null>(null);
   const [saveNotice, setSaveNotice] = useState<string>('');
 
-  const availableSubjects = useMemo(() => {
-    const seen = new Set<string>();
-    for (const q of quizzes) {
-      if (q.subject) seen.add(q.subject);
-    }
-    return Array.from(seen);
-  }, [quizzes]);
-
-  const filteredQuizzes = useMemo(() => {
-    if (subjectFilter === 'ALL') return quizzes;
-    return quizzes.filter((q) => q.subject === subjectFilter);
-  }, [quizzes, subjectFilter]);
-
   const latestResultByQuizId = useMemo(() => {
     const map = new Map<string, QuizResultFile>();
     for (const r of results) {
@@ -89,6 +78,43 @@ export const QuizView: React.FC<QuizViewProps> = ({
     }
     return map;
   }, [results]);
+
+  const subjectGroups = useMemo(() => {
+    const map = new Map<
+      SubjectCode,
+      {
+        subject: SubjectCode;
+        quizzes: QuizFile[];
+        totalQuestions: number;
+        completedCount: number;
+      }
+    >();
+    for (const q of quizzes) {
+      const subj = q.subject || '未分类';
+      let group = map.get(subj);
+      if (!group) {
+        group = {
+          subject: subj,
+          quizzes: [],
+          totalQuestions: 0,
+          completedCount: 0,
+        };
+        map.set(subj, group);
+      }
+      group.quizzes.push(q);
+      group.totalQuestions += q.questions.length;
+      if (latestResultByQuizId.has(q.quiz_id)) {
+        group.completedCount += 1;
+      }
+    }
+    return Array.from(map.values());
+  }, [quizzes, latestResultByQuizId]);
+
+  useEffect(() => {
+    if (selectedSubject !== null && !subjectGroups.some((g) => g.subject === selectedSubject)) {
+      setSelectedSubject(null);
+    }
+  }, [selectedSubject, subjectGroups]);
 
   const startQuiz = (quiz: QuizFile) => {
     setActiveQuiz(quiz);
@@ -678,62 +704,36 @@ export const QuizView: React.FC<QuizViewProps> = ({
     );
   }
 
-  // ==================== 视图 3：测验列表 ====================
-  return (
-    <div className="mx-auto max-w-5xl space-y-6">
-      <div className="border-b border-slate-200 pb-5 dark:border-slate-800">
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
-          测验模式
-        </h1>
-        <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-          自动监听本地 quizzes/ 文件夹，AI 私教放入新测验 JSON 后会立即显示在此列表
-        </p>
-      </div>
+  // ==================== 视图 3B：指定科目下的测验列表 ====================
+  const activeGroup = selectedSubject
+    ? subjectGroups.find((g) => g.subject === selectedSubject) ?? null
+    : null;
 
-      {/* 科目筛选分段按钮（仅当本地 Agent 写入测验后按实际科目动态显示） */}
-      {availableSubjects.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-200/70 p-1 w-fit dark:bg-slate-800/80">
+  if (activeGroup) {
+    return (
+      <div className="mx-auto max-w-5xl space-y-6">
+        <div className="space-y-3 border-b border-slate-200 pb-5 dark:border-slate-800">
           <button
             type="button"
-            onClick={() => setSubjectFilter('ALL')}
-            className={`rounded-md px-3.5 py-1.5 text-sm font-medium transition-colors whitespace-nowrap ${
-              subjectFilter === 'ALL'
-                ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-50'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-            }`}
+            onClick={() => setSelectedSubject(null)}
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
           >
-            全部科目
+            <ArrowLeft className="h-4 w-4" />
+            <span>返回全部科目</span>
           </button>
-          {availableSubjects.map((subj) => (
-            <button
-              key={subj}
-              type="button"
-              onClick={() => setSubjectFilter(subj)}
-              className={`rounded-md px-3.5 py-1.5 text-sm font-medium transition-colors whitespace-nowrap ${
-                subjectFilter === subj
-                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-50'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-              }`}
-            >
-              {subj}
-            </button>
-          ))}
-        </div>
-      )}
 
-      {/* 测验清单 */}
-      {filteredQuizzes.length === 0 ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-[#131C31]">
-          <p className="text-base font-medium text-slate-800 dark:text-slate-200">
-            {quizzes.length === 0 ? '暂无测验' : '当前科目下还没有测验'}
-          </p>
-          <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
-            正在实时监听本地 <span className="font-mono">quizzes/</span> 目录，本地 Agent 写入测验 JSON 后会自动出现在这里。
-          </p>
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+              {activeGroup.subject}
+            </h1>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+              {activeGroup.quizzes.length} 套测验 · 共 {activeGroup.totalQuestions} 题
+            </p>
+          </div>
         </div>
-      ) : (
+
         <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-[#131C31]">
-          {filteredQuizzes.map((quiz) => {
+          {activeGroup.quizzes.map((quiz) => {
             const latest = latestResultByQuizId.get(quiz.quiz_id);
             const glossaryCount = quiz.glossary ? Object.keys(quiz.glossary).length : 0;
 
@@ -788,6 +788,58 @@ export const QuizView: React.FC<QuizViewProps> = ({
               </div>
             );
           })}
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== 视图 3A：全部科目入口 ====================
+  return (
+    <div className="mx-auto max-w-5xl space-y-6">
+      <div className="border-b border-slate-200 pb-5 dark:border-slate-800">
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+          全部科目
+        </h1>
+        <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+          选择一个科目进入对应的测验列表 · 自动监听本地 quizzes/ 文件夹
+        </p>
+      </div>
+
+      {quizzes.length === 0 ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-[#131C31]">
+          <p className="text-base font-medium text-slate-800 dark:text-slate-200">
+            暂无测验
+          </p>
+          <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
+            正在实时监听本地 <span className="font-mono">quizzes/</span> 目录，本地 Agent 写入测验 JSON 后会自动出现在这里。
+          </p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          {subjectGroups.map((group) => (
+            <button
+              key={group.subject}
+              type="button"
+              onClick={() => setSelectedSubject(group.subject)}
+              className="group flex items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-6 text-left transition-colors hover:border-blue-400 hover:bg-slate-50/70 dark:border-slate-800 dark:bg-[#131C31] dark:hover:border-blue-500/60 dark:hover:bg-slate-800/40"
+            >
+              <div className="min-w-0 space-y-1.5">
+                <div className="flex items-center gap-2.5">
+                  <FolderOpen className="h-5 w-5 shrink-0 text-blue-600 dark:text-blue-400" />
+                  <h2 className="truncate text-lg font-semibold text-slate-900 dark:text-slate-50">
+                    {group.subject}
+                  </h2>
+                </div>
+                <p className="text-sm text-slate-500 dark:text-slate-400 tabular-nums">
+                  {group.quizzes.length} 套测验 · 共 {group.totalQuestions} 题
+                  {group.completedCount > 0 && (
+                    <span> · 已完成 {group.completedCount}/{group.quizzes.length}</span>
+                  )}
+                </p>
+              </div>
+              <ChevronRight className="h-5 w-5 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-blue-600 dark:text-slate-500 dark:group-hover:text-blue-400" />
+            </button>
+          ))}
         </div>
       )}
     </div>
