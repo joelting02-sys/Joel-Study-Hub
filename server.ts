@@ -303,6 +303,24 @@ async function startServer() {
     }
   });
 
+  app.get('/api/translation-cache', (_req, res) => {
+    res.json(storage.readTranslationCache());
+  });
+
+  app.put('/api/translation-cache', (req, res) => {
+    try {
+      const body = req.body;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({ error: '缓存格式无效' });
+        return;
+      }
+      storage.writeTranslationCache(body as Record<string, unknown>);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '保存翻译缓存失败' });
+    }
+  });
+
   // ==================== 前端静态资源 / Vite 中间件 ====================
   const distDir = path.resolve(process.cwd(), 'dist');
   const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(path.join(distDir, 'index.html'));

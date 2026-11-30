@@ -306,3 +306,31 @@ test('PersistentTranslationCache and buildLookupFromVocabAiCache reject and purg
     null,
   );
 });
+
+test('PersistentTranslationCache importEntries and exportEntries filter corrupted entries for permanent file sync', () => {
+  const storage = createMemoryStorage();
+  const cache = new PersistentTranslationCache(storage, 'test_file_sync', 10000);
+  cache.importEntries({
+    'e|m|good|': {
+      word: 'good',
+      surface: 'good',
+      phonetic: 'ɡʊd',
+      pos: 'adj.',
+      meaning_zh: '好的',
+      source: 'api',
+      found: true,
+    },
+    'e|m|bad|': {
+      word: 'bad',
+      surface: 'bad',
+      phonetic: '',
+      pos: '',
+      meaning_zh: '{"word":"bad","p',
+      source: 'api',
+      found: true,
+    },
+  });
+  const exported = cache.exportEntries();
+  assert.equal(exported['e|m|good|']?.meaning_zh, '好的');
+  assert.equal(exported['e|m|bad|'], undefined);
+});

@@ -214,6 +214,7 @@ export interface AppPreferences {
   speechAccent: SpeechAccent;
   speechRate: SpeechRate;
   speechEngine: SpeechEngine;
+  speechVoiceName?: string;
 }
 
 export interface FolderStatus {

@@ -28,7 +28,7 @@ pub struct UpdaterManager {
     github_repo: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct GithubReleaseAsset {
     name: String,
     browser_download_url: String,
@@ -64,18 +64,16 @@ impl UpdaterManager {
             .map(|r| format!("https://github.com/{r}/releases"));
 
         let has_repo = github_repo.is_some();
-        let supported = cfg!(target_os = "windows") && is_packaged && !is_portable && has_repo;
+        let supported = cfg!(target_os = "windows") && is_packaged && has_repo;
 
         let message = if !cfg!(target_os = "windows") {
-            Some("应用内安装升级仅支持 Windows 安装版客户端。".to_string())
+            Some("应用内安装升级仅支持 Windows 桌面客户端。".to_string())
         } else if !is_packaged {
-            Some("当前为开发调试模式；安装通过 GitHub Actions 发布的 Windows 安装版后即可应用内直连升级。".to_string())
-        } else if is_portable {
-            Some("便携版（Portable）不支持原地自动覆盖升级，请下载安装版（Setup.exe）或点击右侧按钮前往 GitHub Releases 获取新版。".to_string())
+            Some("当前为开发调试模式；安装通过 GitHub Actions 发布的 Windows 版本后即可应用内直连升级。".to_string())
         } else if !has_repo {
             Some("当前本地构建未注入 GitHub 仓库信息；使用 GitHub Actions 发布的安装包即可在应用内直连 GitHub Releases 一键升级。".to_string())
         } else {
-            Some("直连你的 GitHub Releases（免密钥 + SHA-256 完整性校验），升级不会影响本地学习数据文件夹。".to_string())
+            Some("直连你的 GitHub Releases（免密钥 + SHA-256 校验），原地静默替换程序并重启，不卸载、不改动桌面图标与学习数据。".to_string())
         };
 
         let initial_state = AppUpdateState {
@@ -420,7 +418,7 @@ impl UpdaterManager {
             s.total = Some(downloaded.max(total_size));
             s.bytes_per_second = None;
             s.message = Some(format!(
-                "v{} 已下载并完成 SHA-256 校验，点击「立即重启并安装」启动安装向导完成升级。",
+                "v{} 已下载并完成 SHA-256 校验，点击「立即重启并安装」将自动原地替换程序并重启。",
                 pending.version
             ));
         })
@@ -431,28 +429,89 @@ impl UpdaterManager {
         if !current.supported || current.phase != "downloaded" {
             return ActionResult {
                 ok: false,
-                error: Some("尚无已完成校验的安装包".to_string()),
+                error: Some("尚无已完成校验的更新包".to_string()),
             };
         }
         let installer_path = self.downloaded_path.lock().unwrap().clone();
         let Some(installer_path) = installer_path else {
             return ActionResult {
                 ok: false,
-                error: Some("安装包路径丢失，请重新下载".to_string()),
+                error: Some("更新包路径丢失，请重新下载".to_string()),
             };
         };
         if !installer_path.exists() {
             return ActionResult {
                 ok: false,
-                error: Some("临时安装包文件已不存在，请重新下载".to_string()),
+                error: Some("临时更新包文件已不存在，请重新下载".to_string()),
             };
         }
 
-        if let Err(err) = std::process::Command::new(&installer_path).spawn() {
-            return ActionResult {
-                ok: false,
-                error: Some(format!("无法启动安装程序：{err}")),
+        let is_setup_installer = installer_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| {
+                let lower = n.to_lowercase();
+                lower.contains("setup") && !lower.contains("portable")
+            })
+            .unwrap_or(false);
+
+        if is_setup_installer {
+            if let Err(err) = std::process::Command::new(&installer_path).spawn() {
+                return ActionResult {
+                    ok: false,
+                    error: Some(format!("无法启动安装程序：{err}")),
+                };
+            }
+        } else {
+            let current_exe = match std::env::current_exe() {
+                Ok(p) => p,
+                Err(err) => {
+                    return ActionResult {
+                        ok: false,
+                        error: Some(format!("无法定位当前程序路径：{err}")),
+                    };
+                }
             };
+            let script_dir = installer_path
+                .parent()
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir);
+            let script_path = script_dir.join("apply-update.ps1");
+            let script_content = build_inplace_update_ps1(
+                std::process::id(),
+                &installer_path,
+                &current_exe,
+                &script_path,
+            );
+            if let Err(err) = fs::write(&script_path, script_content.as_bytes()) {
+                return ActionResult {
+                    ok: false,
+                    error: Some(format!("无法写入原地更新脚本：{err}")),
+                };
+            }
+
+            let mut cmd = std::process::Command::new("powershell.exe");
+            cmd.args([
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&script_path);
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+            if let Err(err) = cmd.spawn() {
+                return ActionResult {
+                    ok: false,
+                    error: Some(format!("无法启动原地更新脚本：{err}")),
+                };
+            }
         }
 
         let app_clone = app.clone();
@@ -466,6 +525,52 @@ impl UpdaterManager {
             error: None,
         }
     }
+}
+
+fn escape_ps_single_quoted(raw: &str) -> String {
+    raw.replace('\'', "''")
+}
+
+fn build_inplace_update_ps1(
+    pid: u32,
+    new_exe: &std::path::Path,
+    target_exe: &std::path::Path,
+    script_path: &std::path::Path,
+) -> String {
+    let new_esc = escape_ps_single_quoted(&new_exe.to_string_lossy());
+    let target_esc = escape_ps_single_quoted(&target_exe.to_string_lossy());
+    let script_esc = escape_ps_single_quoted(&script_path.to_string_lossy());
+    format!(
+        r#"$ErrorActionPreference = 'SilentlyContinue'
+$OldPid = {pid}
+$NewExe = '{new_esc}'
+$TargetExe = '{target_esc}'
+$SelfScript = '{script_esc}'
+
+for ($i = 0; $i -lt 75; $i++) {{
+  if (-not (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) {{ break }}
+  Start-Sleep -Milliseconds 200
+}}
+
+$copied = $false
+for ($i = 0; $i -lt 15; $i++) {{
+  try {{
+    Copy-Item -LiteralPath $NewExe -Destination $TargetExe -Force -ErrorAction Stop
+    $copied = $true
+    break
+  }} catch {{
+    Start-Sleep -Milliseconds 250
+  }}
+}}
+
+if ($copied -and (Test-Path -LiteralPath $TargetExe)) {{
+  Start-Process -FilePath $TargetExe
+}}
+
+Remove-Item -LiteralPath $NewExe -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $SelfScript -Force -ErrorAction SilentlyContinue
+"#
+    )
 }
 
 pub fn extract_tag_from_release_url(final_url: &str) -> Option<String> {
@@ -512,40 +617,45 @@ async fn fetch_latest_release_via_web(
     };
 
     let clean_ver = strip_v_prefix(&tag_name);
-    let default_setup_name = format!("StudyHub-Setup-{clean_ver}.exe");
+    let default_portable_name = format!("StudyHub-Portable-{clean_ver}.exe");
     let checksums_url = format!("https://github.com/{repo}/releases/download/{tag_name}/checksums.txt");
 
-    let mut setup_name = default_setup_name;
+    let mut asset_name = default_portable_name;
     let mut has_checksums = false;
     if let Ok(cs_resp) = client.get(&checksums_url).send().await {
         if cs_resp.status().is_success() {
             has_checksums = true;
             if let Ok(cs_body) = cs_resp.text().await {
-                if let Some(found_name) = cs_body
+                let names: Vec<String> = cs_body
                     .lines()
                     .filter_map(|line| line.split_whitespace().nth(1))
                     .map(|name| name.trim_start_matches('*').to_string())
-                    .find(|name| {
-                        let lower = name.to_lowercase();
-                        lower.ends_with(".exe") && lower.contains("setup") && !lower.contains("portable")
-                    })
-                {
-                    setup_name = found_name;
+                    .collect();
+                if let Some(found_portable) = names.iter().find(|name| {
+                    let lower = name.to_lowercase();
+                    lower.ends_with(".exe") && lower.contains("portable")
+                }) {
+                    asset_name = found_portable.clone();
+                } else if let Some(found_setup) = names.iter().find(|name| {
+                    let lower = name.to_lowercase();
+                    lower.ends_with(".exe") && lower.contains("setup")
+                }) {
+                    asset_name = found_setup.clone();
                 }
             }
         }
     }
 
-    let setup_url = format!("https://github.com/{repo}/releases/download/{tag_name}/{setup_name}");
-    let setup_size = match client.head(&setup_url).send().await {
+    let asset_url = format!("https://github.com/{repo}/releases/download/{tag_name}/{asset_name}");
+    let asset_size = match client.head(&asset_url).send().await {
         Ok(r) if r.status().is_success() => r.content_length().unwrap_or(0),
         _ => 0,
     };
 
     let mut assets = vec![GithubReleaseAsset {
-        name: setup_name,
-        browser_download_url: setup_url,
-        size: setup_size,
+        name: asset_name,
+        browser_download_url: asset_url,
+        size: asset_size,
     }];
     if has_checksums {
         assets.push(GithubReleaseAsset {
@@ -577,18 +687,23 @@ pub fn is_semver_newer(current_ver: &str, latest_ver: &str) -> bool {
 }
 
 fn select_windows_installer(assets: &[GithubReleaseAsset]) -> Option<&GithubReleaseAsset> {
-    // 优先选择 Setup 安装版（排除 Portable 便携版）
+    // 优先选择 Portable 单文件本体以原地静默替换更新；若无则回退 Setup 安装版
     assets
         .iter()
         .find(|a| {
             let lower = a.name.to_lowercase();
-            lower.ends_with(".exe") && lower.contains("setup") && !lower.contains("portable")
+            lower.ends_with(".exe") && lower.contains("portable")
         })
         .or_else(|| {
             assets.iter().find(|a| {
                 let lower = a.name.to_lowercase();
-                lower.ends_with(".exe") && !lower.contains("portable")
+                lower.ends_with(".exe") && lower.contains("setup")
             })
+        })
+        .or_else(|| {
+            assets
+                .iter()
+                .find(|a| a.name.to_lowercase().ends_with(".exe"))
         })
 }
 
@@ -650,6 +765,32 @@ bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *StudyHub-Porta
         assert_eq!(
             extract_tag_from_release_url("https://github.com/joelting02-sys/Joel-Study-Hub/releases"),
             None
+        );
+    }
+
+    #[test]
+    fn prefers_portable_exe_for_inplace_update_and_falls_back_to_setup() {
+        let both = vec![
+            GithubReleaseAsset {
+                name: "StudyHub-Setup-1.1.0.exe".to_string(),
+                browser_download_url: "https://example.com/setup.exe".to_string(),
+                size: 100,
+            },
+            GithubReleaseAsset {
+                name: "StudyHub-Portable-1.1.0.exe".to_string(),
+                browser_download_url: "https://example.com/portable.exe".to_string(),
+                size: 90,
+            },
+        ];
+        assert_eq!(
+            select_windows_installer(&both).map(|a| a.name.as_str()),
+            Some("StudyHub-Portable-1.1.0.exe")
+        );
+
+        let setup_only = vec![both[0].clone()];
+        assert_eq!(
+            select_windows_installer(&setup_only).map(|a| a.name.as_str()),
+            Some("StudyHub-Setup-1.1.0.exe")
         );
     }
 }

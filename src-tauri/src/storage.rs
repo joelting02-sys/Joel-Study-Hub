@@ -741,6 +741,32 @@ impl StudyHubStorage {
             last_synced_at: self.last_synced_at.clone(),
         }
     }
+
+    pub fn translation_cache_path(&self) -> PathBuf {
+        self.data_dir.join("translation_cache.json")
+    }
+
+    pub fn read_translation_cache(&self) -> serde_json::Value {
+        let path = self.translation_cache_path();
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if parsed.is_object() {
+                    return parsed;
+                }
+            }
+        }
+        serde_json::json!({
+            "version": 4,
+            "entries": {}
+        })
+    }
+
+    pub fn write_translation_cache(&self, payload: &serde_json::Value) -> Result<(), String> {
+        let path = self.translation_cache_path();
+        let text = serde_json::to_string_pretty(payload)
+            .map_err(|e| format!("序列化翻译缓存失败: {e}"))?;
+        atomic_write_file(&path, &text)
+    }
 }
 
 #[cfg(test)]

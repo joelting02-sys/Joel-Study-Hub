@@ -529,6 +529,27 @@ fn open_releases_page(app: AppHandle, state: State<'_, AppState>) -> ActionResul
     }
 }
 
+#[tauri::command]
+fn get_translation_cache(state: State<'_, AppState>) -> serde_json::Value {
+    state.storage.lock().unwrap().read_translation_cache()
+}
+
+#[tauri::command]
+fn save_translation_cache(
+    state: State<'_, AppState>,
+    payload: serde_json::Value,
+) -> Result<ActionResult, String> {
+    state
+        .storage
+        .lock()
+        .unwrap()
+        .write_translation_cache(&payload)?;
+    Ok(ActionResult {
+        ok: true,
+        error: None,
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -576,7 +597,9 @@ pub fn run() {
             check_for_updates,
             download_update,
             quit_and_install,
-            open_releases_page
+            open_releases_page,
+            get_translation_cache,
+            save_translation_cache
         ])
         .run(tauri::generate_context!())
         .expect("error while running StudyHub Tauri application");

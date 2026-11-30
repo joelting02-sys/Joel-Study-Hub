@@ -49,7 +49,7 @@ import type {
 } from '../types/studyhub';
 import { extractErrorMessage } from '../lib/errors';
 import { formatPhoneticDisplay, isDedicatedTranslationModel, pickPreferredChatModel } from '../lib/lookupHelpers';
-import { speakWord } from '../lib/speech';
+import { listEnglishVoices, speakWord } from '../lib/speech';
 import { WordSpeakButton } from './WordSpeakButton';
 
 const DOUBAO_DEFAULT_BASE_URL = 'https://ark.cn-beijing.volces.com/api/v3';
@@ -118,6 +118,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [detectNote, setDetectNote] = useState('');
   const [savingConfig, setSavingConfig] = useState(false);
   const [configMsg, setConfigMsg] = useState('');
+  const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>(() =>
+    listEnglishVoices(preferences.speechAccent),
+  );
+
+  useEffect(() => {
+    const refreshVoices = () => {
+      setAvailableVoices(listEnglishVoices(preferences.speechAccent));
+    };
+    refreshVoices();
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.addEventListener?.('voiceschanged', refreshVoices);
+      return () => {
+        window.speechSynthesis.removeEventListener?.('voiceschanged', refreshVoices);
+      };
+    }
+  }, [preferences.speechAccent]);
   const [configError, setConfigError] = useState('');
 
   const [testingTranslate, setTestingTranslate] = useState(false);
@@ -654,14 +670,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div>
             <p className="text-sm font-medium text-slate-800 dark:text-slate-200">发音引擎</p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              在线词典发音会自动缓存到本地，断网时自动无缝切换到系统语音
+              推荐固定单一系统人声，确保每个单词声音完全统一、零延迟
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 w-fit dark:bg-slate-800">
             {(
               [
-                ['online_cached', '在线词典（本地缓存+离线兜底）'],
-                ['offline_only', '仅离线系统语音'],
+                ['offline_only', '固定单一系统人声（推荐 · 声音统一）'],
+                ['online_cached', '在线词典音频（有道混录）'],
               ] as Array<[SpeechEngine, string]>
             ).map(([engine, label]) => (
               <button
@@ -678,6 +694,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="flex flex-col gap-4 border-t border-slate-100 pt-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
+          <div>
+            <p className="text-sm font-medium text-slate-800 dark:text-slate-200">固定人声声线</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              锁定一个你喜欢的男声或女声，所有单词统一使用该声线朗读
+            </p>
+          </div>
+          <select
+            value={preferences.speechVoiceName || ''}
+            onChange={(e) => onUpdatePreferences({ speechVoiceName: e.target.value })}
+            className="w-full max-w-xs rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+          >
+            <option value="">自动锁定最佳单一声线（{preferences.speechAccent}）</option>
+            {availableVoices.map((v) => (
+              <option key={v.name} value={v.name}>
+                {v.name} ({v.lang})
+              </option>
+            ))}
+          </select>
         </div>
       </section>
 

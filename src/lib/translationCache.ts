@@ -143,14 +143,15 @@ export interface StorageLike {
   setItem(key: string, value: string): void;
 }
 
-const DEFAULT_CACHE_KEY = 'studyhub_ai_translate_cache_v3';
-const DEFAULT_MAX_ENTRIES = 800;
+const DEFAULT_CACHE_KEY = 'studyhub_ai_translate_cache_v4';
+const DEFAULT_MAX_ENTRIES = 10000;
 
 export class PersistentTranslationCache {
   private readonly storage: StorageLike | null;
   private readonly storageKey: string;
   private readonly maxEntries: number;
   private map: Map<string, LookupResult>;
+  private onPersistCallback: ((entries: Record<string, LookupResult>) => void) | null = null;
 
   constructor(
     storage?: StorageLike | null,
@@ -210,15 +211,6 @@ export class PersistentTranslationCache {
     return map;
   }
 
-  private persist(): void {
-    if (!this.storage) return;
-    try {
-      this.storage.setItem(this.storageKey, JSON.stringify(Array.from(this.map.entries())));
-    } catch {
-      // ignore storage quota errors
-    }
-  }
-
   private touch(key: string, value: LookupResult): void {
     this.map.delete(key);
     this.map.set(key, value);
@@ -258,6 +250,45 @@ export class PersistentTranslationCache {
     const eKey = this.exactKey(model, wordKey, sentence);
     if (this.map.delete(eKey)) {
       this.persist();
+    }
+  }
+
+  setOnPersist(cb: ((entries: Record<string, LookupResult>) => void) | null): void {
+    this.onPersistCallback = cb;
+  }
+
+  importEntries(entries: Record<string, LookupResult>): void {
+    if (!entries || typeof entries !== 'object') return;
+    let changed = false;
+    for (const [k, val] of Object.entries(entries)) {
+      if (!k || !val || typeof val !== 'object') continue;
+      if (isCorruptedLookupResult(val)) continue;
+      if (!this.map.has(k)) {
+        this.map.set(k, val);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.persist(false);
+    }
+  }
+
+  exportEntries(): Record<string, LookupResult> {
+    const out: Record<string, LookupResult> = {};
+    for (const [k, v] of this.map.entries()) {
+      out[k] = v;
+    }
+    return out;
+  }
+
+  private persist(notifyExternal = true): void {
+    try {
+      this.storage?.setItem(this.storageKey, JSON.stringify(Array.from(this.map.entries())));
+    } catch {
+      // ignore storage quota errors
+    }
+    if (notifyExternal && this.onPersistCallback) {
+      this.onPersistCallback(this.exportEntries());
     }
   }
 

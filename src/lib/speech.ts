@@ -16,6 +16,11 @@ const listeners = new Set<SpeechListener>();
 const blobUrlCache = new Map<string, string>();
 let activeAudio: HTMLAudioElement | null = null;
 let playSeq = 0;
+let defaultVoiceName = '';
+
+export function setDefaultSpeechVoiceName(name?: string) {
+  defaultVoiceName = (name || '').trim();
+}
 
 function setState(next: SpeechState) {
   currentState = next;
@@ -131,24 +136,52 @@ function playAudioUrl(url: string, rate: SpeechRate, key: string, seq: number): 
   });
 }
 
-function pickPreferredVoice(voices: SpeechSynthesisVoice[], accent: SpeechAccent): SpeechSynthesisVoice | null {
+function scoreEnglishVoice(v: SpeechSynthesisVoice, targetLang: string): number {
+  const name = v.name.toLowerCase();
+  let s = 0;
+  if (v.lang.toLowerCase() === targetLang) s += 12;
+  else if (v.lang.toLowerCase().startsWith(targetLang)) s += 10;
+  if (name.includes('natural')) s += 8;
+  if (name.includes('online')) s += 6;
+  if (name.includes('google')) s += 4;
+  if (name.includes('microsoft')) s += 2;
+  return s;
+}
+
+export function listEnglishVoices(accent?: SpeechAccent): SpeechSynthesisVoice[] {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
+  const voices = window.speechSynthesis.getVoices();
+  const enVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('en'));
+  const targetLang = (accent || 'en-US').toLowerCase();
+  return [...enVoices].sort((a, b) => {
+    const diff = scoreEnglishVoice(b, targetLang) - scoreEnglishVoice(a, targetLang);
+    if (diff !== 0) return diff;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+function pickPreferredVoice(
+  voices: SpeechSynthesisVoice[],
+  accent: SpeechAccent,
+  preferredVoiceName?: string,
+): SpeechSynthesisVoice | null {
   if (!voices.length) return null;
+  const lockedName = (preferredVoiceName ?? defaultVoiceName).trim();
+  if (lockedName) {
+    const exact = voices.find((v) => v.name === lockedName);
+    if (exact) return exact;
+  }
+
   const targetLang = accent.toLowerCase();
   const langMatches = voices.filter((v) => v.lang.toLowerCase().startsWith(targetLang));
   const pool = langMatches.length > 0 ? langMatches : voices.filter((v) => v.lang.toLowerCase().startsWith('en'));
   if (!pool.length) return null;
 
-  const score = (v: SpeechSynthesisVoice) => {
-    const name = v.name.toLowerCase();
-    let s = 0;
-    if (v.lang.toLowerCase() === targetLang) s += 10;
-    if (name.includes('natural')) s += 8;
-    if (name.includes('online')) s += 6;
-    if (name.includes('google')) s += 4;
-    if (name.includes('microsoft')) s += 2;
-    return s;
-  };
-  return [...pool].sort((a, b) => score(b) - score(a))[0];
+  return [...pool].sort((a, b) => {
+    const diff = scoreEnglishVoice(b, targetLang) - scoreEnglishVoice(a, targetLang);
+    if (diff !== 0) return diff;
+    return a.name.localeCompare(b.name);
+  })[0];
 }
 
 function speakWithWebSpeech(
@@ -157,6 +190,7 @@ function speakWithWebSpeech(
   rate: SpeechRate,
   key: string,
   seq: number,
+  voiceName?: string,
 ): Promise<void> {
   return new Promise((resolve) => {
     if (seq !== playSeq || typeof window === 'undefined' || !('speechSynthesis' in window)) {
@@ -171,7 +205,7 @@ function speakWithWebSpeech(
       utterance.lang = accent;
       utterance.rate = rate;
       const voices = window.speechSynthesis.getVoices();
-      const voice = pickPreferredVoice(voices, accent);
+      const voice = pickPreferredVoice(voices, accent, voiceName);
       if (voice) {
         utterance.voice = voice;
       }
@@ -205,7 +239,7 @@ function speakWithWebSpeech(
 
 export async function speakWord(
   text: string,
-  opts: { accent: SpeechAccent; rate: SpeechRate; engine: SpeechEngine },
+  opts: { accent: SpeechAccent; rate: SpeechRate; engine: SpeechEngine; voiceName?: string },
 ): Promise<void> {
   const cleaned = (text || '').trim().replace(/\s+/g, ' ');
   if (!cleaned) return;
@@ -250,5 +284,5 @@ export async function speakWord(
     }
   }
 
-  await speakWithWebSpeech(cleaned, opts.accent, opts.rate, key, seq);
+  await speakWithWebSpeech(cleaned, opts.accent, opts.rate, key, seq, opts.voiceName);
 }

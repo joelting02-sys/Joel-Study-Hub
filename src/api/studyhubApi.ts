@@ -292,6 +292,23 @@ export const studyhubApi = {
     });
   },
 
+  getTranslationCache(): Promise<{ version?: number; entries?: Record<string, LookupResult> }> {
+    if (isTauriDesktop()) {
+      return invoke<{ version?: number; entries?: Record<string, LookupResult> }>('get_translation_cache');
+    }
+    return requestJson<{ version?: number; entries?: Record<string, LookupResult> }>('/api/translation-cache');
+  },
+
+  saveTranslationCache(payload: { version: number; entries: Record<string, LookupResult> }): Promise<{ ok: boolean }> {
+    if (isTauriDesktop()) {
+      return invoke<{ ok: boolean }>('save_translation_cache', { payload });
+    }
+    return requestJson<{ ok: boolean }>('/api/translation-cache', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
   /**
    * 实时监听数据文件夹变化：
    * - Tauri v2 桌面客户端使用原生 Rust notify + Tauri Event（零 SSE、零 localhost）

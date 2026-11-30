@@ -677,4 +677,24 @@ export class StudyHubStorage extends EventEmitter {
       lastSyncedAt: this.lastSyncedAt,
     };
   }
+
+  public readTranslationCache(): Record<string, unknown> {
+    const filePath = path.join(this.dataDir, 'translation_cache.json');
+    try {
+      if (fs.existsSync(filePath)) {
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, unknown>;
+        }
+      }
+    } catch {
+      // ignore corrupted cache file
+    }
+    return { version: 4, entries: {} };
+  }
+
+  public writeTranslationCache(payload: Record<string, unknown>): void {
+    const filePath = path.join(this.dataDir, 'translation_cache.json');
+    this.atomicWrite(filePath, JSON.stringify(payload, null, 2));
+  }
 }

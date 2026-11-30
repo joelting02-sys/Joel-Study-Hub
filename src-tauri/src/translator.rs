@@ -1151,7 +1151,7 @@ pub async fn translate_word_with_api(
             json!([
                 {
                     "role": "system",
-                    "content": "英汉学习词典。先检查拼写：若拼错在word纠错并在corrected_from填原错词，无错留空。若用户提供原句(句:)，example_en留空，context_zh必须给出该原句的完整自然中文翻译。若未提供原句，在example_en生成1句简洁英文例句(<=15词)并在context_zh给出该例句的完整中文翻译。只返回完整合法单行JSON：{\"word\":\"正确词原形或短语\",\"corrected_from\":\"\",\"phonetic\":\"音标(无斜杠)\",\"pos\":\"词性\",\"example_en\":\"\",\"context_zh\":\"原句或例句的完整中文翻译\",\"meaning_zh\":\"2-4个核心中文义项，；分隔\",\"plain_zh\":\"一句大白话解释\",\"alternatives\":[\"2个直观中文说法\"],\"synonyms\":[\"2个英文同义词\"]}"
+                    "content": "英汉学习词典。先检查拼写：若拼错在word纠错并在corrected_from填原错词，无错留空。若用户提供原句(句:)，example_en留空，context_zh必须给出该原句的完整自然中文翻译。若未提供原句，在example_en生成1句简洁英文例句(<=15词)并在context_zh给出该例句的完整中文翻译。只返回完整合法单行JSON：{\"word\":\"正确词原形或短语\",\"corrected_from\":\"\",\"phonetic\":\"音标(无斜杠)\",\"pos\":\"词性\",\"example_en\":\"\",\"context_zh\":\"原句或例句的完整中文翻译\",\"meaning_zh\":\"2-3个最常用核心中文义项，；分隔\",\"plain_zh\":\"<=15字超直白口语大白话，像朋友聊天一样秒懂，禁止写'指……的过程/一种……的行为'等词典腔\",\"alternatives\":[\"2个直观中文说法\"],\"synonyms\":[\"2个英文同义词\"]}"
                 },
                 {
                     "role": "user",

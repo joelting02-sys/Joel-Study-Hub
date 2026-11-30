@@ -270,19 +270,17 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
                     {result.pos}
                   </span>
                 )}
-                {result.pos && <span aria-hidden="true">·</span>}
-                <span
-                  className={
-                    result.source === 'api'
-                      ? 'font-semibold text-blue-600 dark:text-blue-400'
-                      : ''
-                  }
-                >
-                  {SOURCE_LABELS[result.source]}
-                </span>
+                {result.source !== 'api' && (
+                  <>
+                    {result.pos && <span aria-hidden="true">·</span>}
+                    <span className="text-slate-400 dark:text-slate-500">
+                      {SOURCE_LABELS[result.source]}
+                    </span>
+                  </>
+                )}
                 {result.lemmaNote && (
                   <>
-                    <span aria-hidden="true">·</span>
+                    {(result.pos || result.source !== 'api') && <span aria-hidden="true">·</span>}
                     <span className="font-mono">{result.lemmaNote}</span>
                   </>
                 )}

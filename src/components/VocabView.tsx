@@ -120,7 +120,7 @@ function HighlightedInteractiveSentence({
         idx % 2 === 1 ? (
           <mark
             key={idx}
-            className="rounded bg-blue-100 px-1 py-0.5 font-medium text-blue-900 dark:bg-blue-900/50 dark:text-blue-200"
+            className="rounded-xs bg-transparent px-0.5 font-semibold text-blue-700 underline decoration-blue-500 decoration-2 underline-offset-4 dark:text-blue-300 dark:decoration-blue-400"
           >
             <InteractiveText
               text={part}

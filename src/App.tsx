@@ -44,6 +44,7 @@ import {
   shouldSkipAutoApiLookup,
   vocabAiCacheFromLookup,
 } from './lib/translationCache';
+import { setDefaultSpeechVoiceName } from './lib/speech';
 import {
   WordLookupBehaviorContext,
   type WordClickPayload,
@@ -86,7 +87,8 @@ function loadPreferences(): AppPreferences {
           parsed.speechRate === 1.15
             ? parsed.speechRate
             : 1,
-        speechEngine: parsed.speechEngine === 'offline_only' ? 'offline_only' : 'online_cached',
+        speechEngine: parsed.speechEngine === 'online_cached' ? 'online_cached' : 'offline_only',
+        speechVoiceName: typeof parsed.speechVoiceName === 'string' ? parsed.speechVoiceName : '',
       };
     }
   } catch {
@@ -100,7 +102,8 @@ function loadPreferences(): AppPreferences {
     wordLookupTrigger: 'hover',
     speechAccent: 'en-US',
     speechRate: 1,
-    speechEngine: 'online_cached',
+    speechEngine: 'offline_only',
+    speechVoiceName: '',
   };
 }
 
@@ -151,7 +154,7 @@ export default function App() {
 
   useEffect(() => cancelHoverClose, [cancelHoverClose]);
 
-  // 同步深色模式到 <html>
+  // 同步深色模式到 <html> 与固定发音人声
   useEffect(() => {
     const root = document.documentElement;
     if (preferences.theme === 'dark') {
@@ -159,6 +162,7 @@ export default function App() {
     } else {
       root.classList.remove('dark');
     }
+    setDefaultSpeechVoiceName(preferences.speechVoiceName);
     try {
       localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(preferences));
     } catch {
@@ -183,13 +187,17 @@ export default function App() {
   const refreshAll = useCallback(async () => {
     setLoadError('');
     try {
-      const [vocabRes, quizRes, resultRes, statusRes, tStatus] = await Promise.all([
+      const [vocabRes, quizRes, resultRes, statusRes, tStatus, fileCache] = await Promise.all([
         studyhubApi.getVocab(),
         studyhubApi.getQuizzes(),
         studyhubApi.getResults(),
         studyhubApi.getStatus(),
         studyhubApi.getTranslationStatus(),
+        studyhubApi.getTranslationCache().catch(() => ({ version: 4, entries: {} })),
       ]);
+      if (fileCache && fileCache.version === 4 && fileCache.entries) {
+        persistentCacheRef.current?.importEntries(fileCache.entries);
+      }
       setWords(vocabRes.words);
       setQuizzes(quizRes.quizzes);
       setResults(resultRes.results);
@@ -200,6 +208,26 @@ export default function App() {
     } finally {
       setLoading(false);
     }
+  }, []);
+
+  // 永久本地文件翻译缓存防抖写入 StudyHub/translation_cache.json
+  useEffect(() => {
+    let saveTimer: number | null = null;
+    persistentCacheRef.current?.setOnPersist((entries) => {
+      if (saveTimer !== null) {
+        window.clearTimeout(saveTimer);
+      }
+      saveTimer = window.setTimeout(() => {
+        saveTimer = null;
+        void studyhubApi.saveTranslationCache({ version: 4, entries }).catch(() => {});
+      }, 500);
+    });
+    return () => {
+      if (saveTimer !== null) {
+        window.clearTimeout(saveTimer);
+      }
+      persistentCacheRef.current?.setOnPersist(null);
+    };
   }, []);
 
   // 首次加载与实时文件监听（Electron 客户端走原生 IPC；网页预览走 SSE）
