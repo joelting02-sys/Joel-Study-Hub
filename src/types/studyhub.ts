@@ -160,6 +160,17 @@ export interface LookupResult {
 
 export type TranslationMode = 'auto_fallback' | 'always_api' | 'manual';
 
+export interface TranslationProfileSummary {
+  id: string;
+  name: string;
+  baseUrl: string;
+  endpointHost: string;
+  model: string;
+  hasApiKey: boolean;
+  apiKeyPreview?: string;
+  configured: boolean;
+}
+
 export interface TranslationApiStatus {
   configured: boolean;
   baseUrl: string;
@@ -168,6 +179,8 @@ export interface TranslationApiStatus {
   hasApiKey: boolean;
   apiKeyPreview?: string;
   error?: string;
+  activeProfileId?: string;
+  profiles?: TranslationProfileSummary[];
 }
 
 export interface SaveTranslationConfigInput {
@@ -176,11 +189,15 @@ export interface SaveTranslationConfigInput {
   apiKey?: string;
   clearApiKey?: boolean;
   model: string;
+  profileId?: string;
+  profileName?: string;
+  createNew?: boolean;
 }
 
 export interface FetchModelsInput {
   baseUrl?: string;
   apiKey?: string;
+  profileId?: string;
 }
 
 export interface FetchModelsResult {

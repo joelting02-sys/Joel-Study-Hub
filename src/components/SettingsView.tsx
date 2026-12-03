@@ -23,11 +23,13 @@ import {
   Languages,
   Loader2,
   Moon,
+  Plus,
   RefreshCw,
   RotateCw,
   Search,
   Sparkles,
   Sun,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import type {
@@ -73,6 +75,8 @@ interface SettingsViewProps {
   onImportInbox: (filename: string, data: { words: unknown[] }) => Promise<number>;
   onImportDictCsv: (filename: string, content: string) => Promise<void>;
   onSaveTranslationConfig: (input: SaveTranslationConfigInput) => Promise<TranslationApiStatus>;
+  onSelectTranslationProfile: (profileId: string) => Promise<TranslationApiStatus>;
+  onDeleteTranslationProfile: (profileId: string) => Promise<TranslationApiStatus>;
   onFetchTranslationModels: (input: FetchModelsInput) => Promise<FetchModelsResult>;
   onTestTranslate: (payload: { surface: string; sentence?: string }) => Promise<LookupResult>;
 }
@@ -95,6 +99,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onImportInbox,
   onImportDictCsv,
   onSaveTranslationConfig,
+  onSelectTranslationProfile,
+  onDeleteTranslationProfile,
   onFetchTranslationModels,
   onTestTranslate,
 }) => {
@@ -107,7 +113,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [toolError, setToolError] = useState('');
   const [copiedPrompt, setCopiedPrompt] = useState(false);
 
-  // 翻译模型精简配置（仅 Base URL + API Key + 自动侦测模型选择）
+  // 翻译模型多配置管理（支持保存多个 Base URL + API Key + Model，并一键切换使用）
+  const [isCreatingNew, setIsCreatingNew] = useState(false);
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(
+    translationStatus?.activeProfileId || null,
+  );
+  const [profileNameInput, setProfileNameInput] = useState('');
   const [baseUrlInput, setBaseUrlInput] = useState(translationStatus?.baseUrl || '');
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
@@ -117,6 +128,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [detectingModels, setDetectingModels] = useState(false);
   const [detectNote, setDetectNote] = useState('');
   const [savingConfig, setSavingConfig] = useState(false);
+  const [switchingProfileId, setSwitchingProfileId] = useState<string | null>(null);
   const [configMsg, setConfigMsg] = useState('');
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>(() =>
     listEnglishVoices(preferences.speechAccent),
@@ -142,15 +154,134 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const inboxInputRef = useRef<HTMLInputElement | null>(null);
   const dictInputRef = useRef<HTMLInputElement | null>(null);
 
+  const savedProfiles = translationStatus?.profiles || [];
+  const editingProfile = !isCreatingNew
+    ? savedProfiles.find((p) => p.id === editingProfileId) ||
+      savedProfiles.find((p) => p.id === translationStatus?.activeProfileId) ||
+      null
+    : null;
+
   useEffect(() => {
-    if (translationStatus) {
+    if (!translationStatus || isCreatingNew) return;
+    const profiles = translationStatus.profiles || [];
+    const target =
+      profiles.find((p) => p.id === editingProfileId) ||
+      profiles.find((p) => p.id === translationStatus.activeProfileId) ||
+      profiles[0];
+    if (target) {
+      setEditingProfileId(target.id);
+      setProfileNameInput(target.name);
+      setBaseUrlInput(target.baseUrl);
+      setModelInput(target.model);
+    } else {
+      setEditingProfileId(null);
+      setProfileNameInput('');
       setBaseUrlInput((prev) => (prev ? prev : translationStatus.baseUrl || ''));
       setModelInput((prev) => (prev ? prev : translationStatus.model || ''));
     }
-  }, [translationStatus]);
+  }, [translationStatus, isCreatingNew, editingProfileId]);
+
+  const handleStartNewProfile = () => {
+    setIsCreatingNew(true);
+    setEditingProfileId(null);
+    setProfileNameInput('');
+    setBaseUrlInput('');
+    setApiKeyInput('');
+    setModelInput('');
+    setDetectedModels([]);
+    setDetectNote('');
+    setConfigError('');
+    setConfigMsg('');
+    setTestResult(null);
+  };
+
+  const handleCancelNewProfile = () => {
+    setIsCreatingNew(false);
+    const fallback =
+      savedProfiles.find((p) => p.id === translationStatus?.activeProfileId) || savedProfiles[0];
+    if (fallback) {
+      setEditingProfileId(fallback.id);
+      setProfileNameInput(fallback.name);
+      setBaseUrlInput(fallback.baseUrl);
+      setModelInput(fallback.model);
+      setApiKeyInput('');
+    }
+    setConfigError('');
+  };
+
+  const handleEditProfile = (profileId: string) => {
+    const target = savedProfiles.find((p) => p.id === profileId);
+    if (!target) return;
+    setIsCreatingNew(false);
+    setEditingProfileId(target.id);
+    setProfileNameInput(target.name);
+    setBaseUrlInput(target.baseUrl);
+    setModelInput(target.model);
+    setApiKeyInput('');
+    setDetectedModels([]);
+    setDetectNote('');
+    setConfigError('');
+    setConfigMsg('');
+    setTestResult(null);
+  };
+
+  const handleSelectProfile = async (profileId: string) => {
+    setSwitchingProfileId(profileId);
+    setConfigError('');
+    setConfigMsg('');
+    setTestResult(null);
+    try {
+      const next = await onSelectTranslationProfile(profileId);
+      setIsCreatingNew(false);
+      setEditingProfileId(next.activeProfileId || profileId);
+      const active = (next.profiles || []).find((p) => p.id === next.activeProfileId);
+      if (active) {
+        setProfileNameInput(active.name);
+        setBaseUrlInput(active.baseUrl);
+        setModelInput(active.model);
+        setApiKeyInput('');
+        setConfigMsg(`已切换到「${active.name}」（${active.endpointHost || '未填地址'} · ${active.model || '未选模型'}）`);
+      }
+    } catch (err) {
+      setConfigError(extractErrorMessage(err, '切换模型配置失败'));
+    } finally {
+      setSwitchingProfileId(null);
+    }
+  };
+
+  const handleDeleteProfile = async (profileId: string) => {
+    setSwitchingProfileId(profileId);
+    setConfigError('');
+    setConfigMsg('');
+    setTestResult(null);
+    try {
+      const next = await onDeleteTranslationProfile(profileId);
+      setIsCreatingNew(false);
+      setEditingProfileId(next.activeProfileId || null);
+      const active = (next.profiles || []).find((p) => p.id === next.activeProfileId);
+      if (active) {
+        setProfileNameInput(active.name);
+        setBaseUrlInput(active.baseUrl);
+        setModelInput(active.model);
+      } else {
+        setProfileNameInput('');
+        setBaseUrlInput('');
+        setModelInput('');
+      }
+      setApiKeyInput('');
+      setConfigMsg('已删除该模型配置。');
+    } catch (err) {
+      setConfigError(extractErrorMessage(err, '删除模型配置失败'));
+    } finally {
+      setSwitchingProfileId(null);
+    }
+  };
 
   const handleApplyDoubaoPreset = () => {
     setBaseUrlInput(DOUBAO_DEFAULT_BASE_URL);
+    if (!profileNameInput.trim()) {
+      setProfileNameInput('豆包翻译');
+    }
     if (!modelInput.trim()) {
       setModelInput(DOUBAO_DEFAULT_MODEL);
     }
@@ -167,6 +298,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const res = await onFetchTranslationModels({
         baseUrl: baseUrlInput.trim(),
         apiKey: apiKeyInput.trim() || undefined,
+        profileId: !isCreatingNew ? editingProfile?.id : undefined,
       });
       setDetectedModels(res.models);
       if (res.models.length > 0) {
@@ -195,17 +327,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setConfigMsg('');
     setTestResult(null);
     try {
+      const creating = isCreatingNew;
       const next = await onSaveTranslationConfig({
+        createNew: creating,
+        profileId: creating ? undefined : editingProfile?.id,
+        profileName: profileNameInput.trim() || undefined,
         baseUrl: baseUrlInput.trim(),
         apiKey: apiKeyInput.trim() || undefined,
         model: modelInput.trim(),
       });
+      setIsCreatingNew(false);
+      setEditingProfileId(next.activeProfileId || null);
+      const active = (next.profiles || []).find((p) => p.id === next.activeProfileId);
+      setProfileNameInput(active?.name || '');
       setBaseUrlInput(next.baseUrl);
       setModelInput(next.model);
       setApiKeyInput('');
       setConfigMsg(
         next.configured
-          ? `配置已保存（${next.endpointHost} · ${next.model}）`
+          ? `已保存并启用「${active?.name || next.model}」（${next.endpointHost} · ${next.model}）`
           : '配置已保存，请补全 Base URL 与模型名称以启用接口。',
       );
       return next;
@@ -218,17 +358,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleClearApiKey = async () => {
+    if (isCreatingNew || !editingProfile) return;
     setSavingConfig(true);
     setConfigError('');
     setConfigMsg('');
     try {
       await onSaveTranslationConfig({
+        profileId: editingProfile.id,
+        profileName: profileNameInput.trim() || editingProfile.name,
         baseUrl: baseUrlInput.trim(),
         model: modelInput.trim(),
         clearApiKey: true,
       });
       setApiKeyInput('');
-      setConfigMsg('已清除已保存的 API Key。');
+      setConfigMsg('已清除该配置的 API Key。');
     } catch (err) {
       setConfigError(extractErrorMessage(err, '清除 API Key 失败'));
     } finally {
@@ -241,17 +384,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setTestResult(null);
     setConfigError('');
     try {
-      // 如果表单里有未保存改动，先保存再测试，避免测到旧配置
+      const targetRef = editingProfile;
       const hasPendingChanges =
-        baseUrlInput.trim() !== (translationStatus?.baseUrl || '') ||
-        modelInput.trim() !== (translationStatus?.model || '') ||
+        isCreatingNew ||
+        !targetRef ||
+        targetRef.id !== translationStatus?.activeProfileId ||
+        profileNameInput.trim() !== targetRef.name ||
+        baseUrlInput.trim() !== targetRef.baseUrl ||
+        modelInput.trim() !== targetRef.model ||
         apiKeyInput.trim().length > 0;
       if (hasPendingChanges) {
         const saved = await onSaveTranslationConfig({
+          createNew: isCreatingNew,
+          profileId: isCreatingNew ? undefined : targetRef?.id,
+          profileName: profileNameInput.trim() || undefined,
           baseUrl: baseUrlInput.trim(),
           apiKey: apiKeyInput.trim() || undefined,
           model: modelInput.trim(),
         });
+        setIsCreatingNew(false);
+        setEditingProfileId(saved.activeProfileId || null);
+        const active = (saved.profiles || []).find((p) => p.id === saved.activeProfileId);
+        setProfileNameInput(active?.name || '');
         setBaseUrlInput(saved.baseUrl);
         setModelInput(saved.model);
         setApiKeyInput('');
@@ -744,7 +898,132 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </span>
         </div>
 
+        <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-900/40">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+              已保存的模型配置（{savedProfiles.length}）
+            </p>
+            <button
+              type="button"
+              onClick={handleStartNewProfile}
+              className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-white px-2.5 py-1 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-50 dark:border-blue-800 dark:bg-slate-900 dark:text-blue-300 dark:hover:bg-blue-950/40"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>新建配置</span>
+            </button>
+          </div>
+
+          {savedProfiles.length === 0 ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              暂无已保存配置，在下方填写 Base URL、API Key 与模型后点击保存即可新增。
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {savedProfiles.map((p) => {
+                const isActive = p.id === translationStatus?.activeProfileId;
+                const isEditing = !isCreatingNew && editingProfile?.id === p.id;
+                const busy = switchingProfileId === p.id;
+                return (
+                  <div
+                    key={p.id}
+                    className={`flex flex-col gap-2 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between ${
+                      isActive
+                        ? 'border-emerald-300 bg-emerald-50/60 dark:border-emerald-800/70 dark:bg-emerald-950/25'
+                        : isEditing
+                          ? 'border-blue-300 bg-blue-50/40 dark:border-blue-800/60 dark:bg-blue-950/20'
+                          : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900/70'
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          {p.name}
+                        </span>
+                        {isActive && (
+                          <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[11px] font-semibold text-white dark:bg-emerald-500">
+                            使用中
+                          </span>
+                        )}
+                      </div>
+                      <p className="truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+                        {p.endpointHost || '未填地址'} · {p.model || '未选模型'} ·{' '}
+                        {p.hasApiKey ? p.apiKeyPreview : '无 Key'}
+                      </p>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {!isActive && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleSelectProfile(p.id)}
+                          className="rounded-md bg-blue-600 px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50 dark:bg-blue-500 dark:hover:bg-blue-600"
+                        >
+                          {busy ? '切换中…' : '启用'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleEditProfile(p.id)}
+                        className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                      >
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        aria-label={`删除配置 ${p.name}`}
+                        onClick={() => void handleDeleteProfile(p.id)}
+                        className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-400 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:border-slate-700 dark:bg-slate-800 dark:hover:border-red-900 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         <form onSubmit={(e) => void handleSaveTranslationConfig(e)} className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+              {isCreatingNew
+                ? '新建配置（保存后自动启用）'
+                : editingProfile
+                  ? `编辑配置：${editingProfile.name}`
+                  : '新增配置'}
+            </span>
+            {isCreatingNew && savedProfiles.length > 0 && (
+              <button
+                type="button"
+                onClick={handleCancelNewProfile}
+                className="text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+              >
+                取消新建
+              </button>
+            )}
+          </div>
+
+          {/* 配置名称 */}
+          <div className="space-y-1.5">
+            <label
+              htmlFor="translate-profile-name"
+              className="text-sm font-medium text-slate-800 dark:text-slate-200"
+            >
+              配置名称
+            </label>
+            <input
+              id="translate-profile-name"
+              type="text"
+              value={profileNameInput}
+              onChange={(e) => setProfileNameInput(e.target.value)}
+              placeholder="例如：豆包翻译 / 本地 Magpie / DeepSeek（留空自动命名）"
+              className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            />
+          </div>
           {/* Base URL */}
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -782,10 +1061,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               >
                 API Key
               </label>
-              {translationStatus?.hasApiKey && (
+              {!isCreatingNew && editingProfile?.hasApiKey && (
                 <div className="flex items-center gap-2 text-xs">
                   <span className="font-mono text-emerald-700 dark:text-emerald-400">
-                    已保存 ({translationStatus.apiKeyPreview})
+                    已保存 ({editingProfile.apiKeyPreview})
                   </span>
                   <button
                     type="button"
@@ -805,9 +1084,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 value={apiKeyInput}
                 onChange={(e) => setApiKeyInput(e.target.value)}
                 placeholder={
-                  translationStatus?.hasApiKey
-                    ? '已安全保存在本地后端，留空保持不变'
-                    : '粘贴你的豆包 / API Key'
+                  !isCreatingNew && editingProfile?.hasApiKey
+                    ? '已安全保存在当前配置中，留空保持不变'
+                    : '粘贴你的 API Key'
                 }
                 className="w-full rounded-lg border border-slate-300 bg-slate-50 py-2 pr-10 pl-3.5 font-mono text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
               />
@@ -937,7 +1216,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <span>保存中…</span>
                 </>
               ) : (
-                <span>保存配置</span>
+                <span>{isCreatingNew ? '保存并启用新配置' : '保存配置'}</span>
               )}
             </button>
 

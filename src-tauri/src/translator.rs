@@ -1,7 +1,7 @@
 use crate::dictionary::clean_token;
 use crate::models::{
     FetchModelsInput, FetchModelsResult, LookupResult, SaveTranslationConfigInput,
-    TranslateWordInput, TranslationApiStatus,
+    TranslateWordInput, TranslationApiStatus, TranslationProfileSummary,
 };
 use crate::storage::atomic_write_file;
 use reqwest::Url;
@@ -12,7 +12,7 @@ use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const REQUEST_TIMEOUT_SECS: u64 = 20;
 static SHARED_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
@@ -34,6 +34,21 @@ fn shared_http_client() -> Result<&'static reqwest::Client, String> {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct StoredTranslationProfile {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    base_url: String,
+    #[serde(default)]
+    api_key: String,
+    #[serde(default)]
+    model: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct StoredTranslationConfig {
     #[serde(default)]
     base_url: String,
@@ -41,6 +56,10 @@ struct StoredTranslationConfig {
     api_key: String,
     #[serde(default)]
     model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_profile_id: Option<String>,
+    #[serde(default)]
+    profiles: Vec<StoredTranslationProfile>,
 }
 
 #[derive(Debug, Clone)]
@@ -92,6 +111,74 @@ fn read_env_var(key: &str, data_dir: Option<&Path>) -> String {
     String::new()
 }
 
+fn derive_profile_name(base_url: &str, model: &str) -> String {
+    let trimmed_model = model.trim();
+    if !trimmed_model.is_empty() {
+        return trimmed_model.to_string();
+    }
+    if let Ok(parsed) = Url::parse(base_url.trim()) {
+        if let Some(host) = parsed.host_str() {
+            return match parsed.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_string(),
+            };
+        }
+    }
+    "默认配置".to_string()
+}
+
+fn normalize_stored_config(mut cfg: StoredTranslationConfig) -> StoredTranslationConfig {
+    if cfg.profiles.is_empty()
+        && (!cfg.base_url.trim().is_empty()
+            || !cfg.api_key.trim().is_empty()
+            || !cfg.model.trim().is_empty())
+    {
+        let name = derive_profile_name(&cfg.base_url, &cfg.model);
+        cfg.profiles.push(StoredTranslationProfile {
+            id: "default".to_string(),
+            name,
+            base_url: cfg.base_url.trim().to_string(),
+            api_key: cfg.api_key.trim().to_string(),
+            model: cfg.model.trim().to_string(),
+        });
+        cfg.active_profile_id = Some("default".to_string());
+    }
+
+    for (idx, p) in cfg.profiles.iter_mut().enumerate() {
+        if p.id.trim().is_empty() {
+            p.id = format!("profile_{}", idx + 1);
+        }
+        p.base_url = p.base_url.trim().to_string();
+        p.api_key = p.api_key.trim().to_string();
+        p.model = p.model.trim().to_string();
+        if p.name.trim().is_empty() {
+            p.name = derive_profile_name(&p.base_url, &p.model);
+        } else {
+            p.name = p.name.trim().to_string();
+        }
+    }
+
+    if cfg.profiles.is_empty() {
+        cfg.active_profile_id = None;
+        cfg.base_url.clear();
+        cfg.api_key.clear();
+        cfg.model.clear();
+    } else {
+        let active_idx = cfg
+            .active_profile_id
+            .as_deref()
+            .and_then(|aid| cfg.profiles.iter().position(|p| p.id == aid))
+            .unwrap_or(0);
+        let active = cfg.profiles[active_idx].clone();
+        cfg.active_profile_id = Some(active.id);
+        cfg.base_url = active.base_url;
+        cfg.api_key = active.api_key;
+        cfg.model = active.model;
+    }
+
+    cfg
+}
+
 fn read_stored_config(config_path: &Path) -> StoredTranslationConfig {
     let Ok(raw) = fs::read_to_string(config_path) else {
         return StoredTranslationConfig::default();
@@ -99,9 +186,58 @@ fn read_stored_config(config_path: &Path) -> StoredTranslationConfig {
     let Ok(root) = serde_json::from_str::<Value>(&raw) else {
         return StoredTranslationConfig::default();
     };
-    root.get("translation")
+    let parsed = root
+        .get("translation")
         .and_then(|v| serde_json::from_value::<StoredTranslationConfig>(v.clone()).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    normalize_stored_config(parsed)
+}
+
+fn write_stored_config(config_path: &Path, stored: &StoredTranslationConfig) -> Result<(), String> {
+    let mut root_obj = fs::read_to_string(config_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let stored_val =
+        serde_json::to_value(stored).map_err(|e| format!("序列化翻译配置失败: {e}"))?;
+    root_obj.insert("translation".to_string(), stored_val);
+    let json = serde_json::to_string_pretty(&Value::Object(root_obj))
+        .map_err(|e| format!("序列化配置文件失败: {e}"))?;
+    atomic_write_file(config_path, &json)
+}
+
+fn summarize_profile(profile: &StoredTranslationProfile) -> TranslationProfileSummary {
+    let raw_base = profile.base_url.trim();
+    let model = profile.model.trim().to_string();
+    let (base_url, endpoint_host, configured) = if raw_base.is_empty() {
+        (String::new(), String::new(), false)
+    } else if let Ok(parsed) = validate_translation_endpoint(raw_base) {
+        let host = match parsed.port() {
+            Some(port) => format!("{}:{port}", parsed.host_str().unwrap_or("")),
+            None => parsed.host_str().unwrap_or("").to_string(),
+        };
+        let norm = normalize_base_url(&parsed);
+        let ok = !norm.is_empty() && !model.is_empty();
+        (norm, host, ok)
+    } else {
+        (raw_base.to_string(), String::new(), false)
+    };
+
+    TranslationProfileSummary {
+        id: profile.id.clone(),
+        name: if profile.name.trim().is_empty() {
+            derive_profile_name(&base_url, &model)
+        } else {
+            profile.name.clone()
+        },
+        base_url,
+        endpoint_host,
+        model,
+        has_api_key: !profile.api_key.trim().is_empty(),
+        api_key_preview: mask_api_key(&profile.api_key),
+        configured,
+    }
 }
 
 fn mask_api_key(key: &str) -> Option<String> {
@@ -216,7 +352,7 @@ pub fn save_translation_config(
 ) -> Result<TranslationApiStatus, String> {
     let raw_base_url = input.base_url.trim();
     let model = input.model.trim().to_string();
-    let existing = read_stored_config(config_path);
+    let mut stored = read_stored_config(config_path);
 
     let normalized_base_url = if raw_base_url.is_empty() {
         String::new()
@@ -225,37 +361,134 @@ pub fn save_translation_config(
         normalize_base_url(&parsed)
     };
 
-    let next_api_key = if input.clear_api_key {
-        String::new()
-    } else if let Some(new_key) = input.api_key {
-        let trimmed = new_key.trim();
-        if trimmed.is_empty() {
-            existing.api_key
-        } else {
-            trimmed.to_string()
+    let custom_name = input
+        .profile_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    if input.create_new {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let mut new_id = format!("p_{nanos}");
+        while stored.profiles.iter().any(|p| p.id == new_id) {
+            new_id.push('x');
         }
+        let next_key = if input.clear_api_key {
+            String::new()
+        } else {
+            input
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string()
+        };
+        let name = custom_name.unwrap_or_else(|| derive_profile_name(&normalized_base_url, &model));
+        stored.profiles.push(StoredTranslationProfile {
+            id: new_id.clone(),
+            name,
+            base_url: normalized_base_url,
+            api_key: next_key,
+            model,
+        });
+        stored.active_profile_id = Some(new_id);
     } else {
-        existing.api_key
-    };
+        let target_id = input
+            .profile_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| stored.active_profile_id.clone())
+            .unwrap_or_else(|| "default".to_string());
 
-    let mut root_obj = fs::read_to_string(config_path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
+        if let Some(existing) = stored.profiles.iter_mut().find(|p| p.id == target_id) {
+            let next_key = if input.clear_api_key {
+                String::new()
+            } else if let Some(new_key) = input.api_key {
+                let trimmed = new_key.trim();
+                if trimmed.is_empty() {
+                    existing.api_key.clone()
+                } else {
+                    trimmed.to_string()
+                }
+            } else {
+                existing.api_key.clone()
+            };
+            existing.base_url = normalized_base_url.clone();
+            existing.api_key = next_key;
+            existing.model = model.clone();
+            if let Some(name) = custom_name {
+                existing.name = name;
+            } else if existing.name.trim().is_empty() {
+                existing.name = derive_profile_name(&normalized_base_url, &model);
+            }
+        } else {
+            let next_key = if input.clear_api_key {
+                String::new()
+            } else {
+                input
+                    .api_key
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string()
+            };
+            let name =
+                custom_name.unwrap_or_else(|| derive_profile_name(&normalized_base_url, &model));
+            stored.profiles.push(StoredTranslationProfile {
+                id: target_id.clone(),
+                name,
+                base_url: normalized_base_url,
+                api_key: next_key,
+                model,
+            });
+        }
+        stored.active_profile_id = Some(target_id);
+    }
 
-    let stored = StoredTranslationConfig {
-        base_url: normalized_base_url,
-        api_key: next_api_key,
-        model,
-    };
-    let stored_val = serde_json::to_value(&stored).map_err(|e| format!("序列化翻译配置失败: {e}"))?;
-    root_obj.insert("translation".to_string(), stored_val);
+    let normalized = normalize_stored_config(stored);
+    write_stored_config(config_path, &normalized)?;
+    Ok(get_translation_status(config_path, data_dir))
+}
 
-    let json = serde_json::to_string_pretty(&Value::Object(root_obj))
-        .map_err(|e| format!("序列化配置文件失败: {e}"))?;
-    atomic_write_file(config_path, &json)?;
+pub fn select_translation_profile(
+    config_path: &Path,
+    data_dir: Option<&Path>,
+    profile_id: &str,
+) -> Result<TranslationApiStatus, String> {
+    let target_id = profile_id.trim();
+    let mut stored = read_stored_config(config_path);
+    if !stored.profiles.iter().any(|p| p.id == target_id) {
+        return Err("未找到指定的模型配置".to_string());
+    }
+    stored.active_profile_id = Some(target_id.to_string());
+    let normalized = normalize_stored_config(stored);
+    write_stored_config(config_path, &normalized)?;
+    Ok(get_translation_status(config_path, data_dir))
+}
 
+pub fn delete_translation_profile(
+    config_path: &Path,
+    data_dir: Option<&Path>,
+    profile_id: &str,
+) -> Result<TranslationApiStatus, String> {
+    let target_id = profile_id.trim();
+    let mut stored = read_stored_config(config_path);
+    let before = stored.profiles.len();
+    stored.profiles.retain(|p| p.id != target_id);
+    if stored.profiles.len() == before {
+        return Err("未找到指定的模型配置".to_string());
+    }
+    if stored.active_profile_id.as_deref() == Some(target_id) {
+        stored.active_profile_id = stored.profiles.first().map(|p| p.id.clone());
+    }
+    let normalized = normalize_stored_config(stored);
+    write_stored_config(config_path, &normalized)?;
     Ok(get_translation_status(config_path, data_dir))
 }
 
@@ -264,6 +497,10 @@ fn resolve_config(
     data_dir: Option<&Path>,
 ) -> (Option<ResolvedConfig>, TranslationApiStatus) {
     let stored = read_stored_config(config_path);
+    let profiles: Vec<TranslationProfileSummary> =
+        stored.profiles.iter().map(summarize_profile).collect();
+    let active_profile_id = stored.active_profile_id.clone();
+
     let env_base_url = read_env_var("TRANSLATE_API_BASE_URL", data_dir);
     let has_usable_env_base = env_base_url.to_lowercase().starts_with("http://")
         || env_base_url.to_lowercase().starts_with("https://");
@@ -301,6 +538,8 @@ fn resolve_config(
                 has_api_key: !api_key.is_empty(),
                 api_key_preview: mask_api_key(&api_key),
                 error: None,
+                active_profile_id,
+                profiles,
             },
         );
     }
@@ -316,6 +555,8 @@ fn resolve_config(
                 has_api_key: !api_key.is_empty(),
                 api_key_preview: mask_api_key(&api_key),
                 error: Some(err),
+                active_profile_id,
+                profiles,
             },
         ),
         Ok(parsed) => {
@@ -339,6 +580,8 @@ fn resolve_config(
                     has_api_key: !api_key.is_empty(),
                     api_key_preview: mask_api_key(&api_key),
                     error: None,
+                    active_profile_id,
+                    profiles,
                 },
             )
         }
@@ -396,12 +639,21 @@ pub async fn fetch_available_models(
     input: FetchModelsInput,
 ) -> Result<FetchModelsResult, String> {
     let (saved_cfg, _) = resolve_config(config_path, data_dir);
+    let stored = read_stored_config(config_path);
+    let target_profile = input
+        .profile_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|pid| stored.profiles.iter().find(|p| p.id == pid));
+
     let raw_base_url = input
         .base_url
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+        .or_else(|| target_profile.map(|p| p.base_url.clone()).filter(|s| !s.is_empty()))
         .or_else(|| saved_cfg.as_ref().map(|c| c.base_url.clone()))
         .unwrap_or_default();
 
@@ -411,6 +663,7 @@ pub async fn fetch_available_models(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+        .or_else(|| target_profile.map(|p| p.api_key.clone()).filter(|s| !s.is_empty()))
         .or_else(|| saved_cfg.as_ref().map(|c| c.api_key.clone()))
         .unwrap_or_default();
 
@@ -1343,5 +1596,72 @@ mod tests {
         });
         assert!(is_chat_response_incomplete(&broken_resp));
         assert!(parse_translation_payload(&broken_resp, "business activity").is_err());
+    }
+
+    #[test]
+    fn multi_profile_migration_switch_edit_and_delete() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("studyhub-config.json");
+
+        // Legacy single config auto-migrates to profiles[0] ("default")
+        fs::write(
+            &cfg_path,
+            r#"{"translation":{"baseUrl":"https://ark.cn-beijing.volces.com/api/v3","apiKey":"ark-12345678","model":"doubao-seed-translation-250915"}}"#,
+        )
+        .unwrap();
+        let migrated = get_translation_status(&cfg_path, None);
+        assert_eq!(migrated.profiles.len(), 1);
+        assert_eq!(migrated.active_profile_id.as_deref(), Some("default"));
+        assert_eq!(migrated.api_key_preview.as_deref(), Some("ark-****5678"));
+
+        // Create second profile with different Base URL and Key
+        let created = save_translation_config(
+            &cfg_path,
+            None,
+            SaveTranslationConfigInput {
+                base_url: "http://127.0.0.1:3425/v1".to_string(),
+                api_key: Some("magpie-secret-9999".to_string()),
+                clear_api_key: false,
+                model: "auto/deepseek-v4.1-flash".to_string(),
+                profile_id: None,
+                profile_name: Some("本地 Magpie".to_string()),
+                create_new: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(created.profiles.len(), 2);
+        let magpie_id = created.active_profile_id.clone().unwrap();
+        assert_eq!(created.model, "auto/deepseek-v4.1-flash");
+        assert_eq!(created.api_key_preview.as_deref(), Some("magp****9999"));
+
+        // Switch back to default profile
+        let switched = select_translation_profile(&cfg_path, None, "default").unwrap();
+        assert_eq!(switched.active_profile_id.as_deref(), Some("default"));
+        assert_eq!(switched.model, "doubao-seed-translation-250915");
+        assert_eq!(switched.api_key_preview.as_deref(), Some("ark-****5678"));
+
+        // Edit default without resending apiKey preserves its key
+        let edited = save_translation_config(
+            &cfg_path,
+            None,
+            SaveTranslationConfigInput {
+                base_url: "https://ark.cn-beijing.volces.com/api/v3".to_string(),
+                api_key: None,
+                clear_api_key: false,
+                model: "doubao-pro".to_string(),
+                profile_id: Some("default".to_string()),
+                profile_name: Some("豆包直译".to_string()),
+                create_new: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(edited.model, "doubao-pro");
+        assert_eq!(edited.api_key_preview.as_deref(), Some("ark-****5678"));
+
+        // Delete active profile falls back to remaining profile
+        let after_del = delete_translation_profile(&cfg_path, None, "default").unwrap();
+        assert_eq!(after_del.profiles.len(), 1);
+        assert_eq!(after_del.active_profile_id.as_deref(), Some(magpie_id.as_str()));
+        assert_eq!(after_del.model, "auto/deepseek-v4.1-flash");
     }
 }

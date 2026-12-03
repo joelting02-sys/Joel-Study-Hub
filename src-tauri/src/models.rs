@@ -345,6 +345,20 @@ pub struct LookupResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TranslationProfileSummary {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub endpoint_host: String,
+    pub model: String,
+    pub has_api_key: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key_preview: Option<String>,
+    pub configured: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TranslationApiStatus {
     pub configured: bool,
     pub base_url: String,
@@ -355,6 +369,10 @@ pub struct TranslationApiStatus {
     pub api_key_preview: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_profile_id: Option<String>,
+    #[serde(default)]
+    pub profiles: Vec<TranslationProfileSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -367,6 +385,12 @@ pub struct SaveTranslationConfigInput {
     pub clear_api_key: bool,
     #[serde(default)]
     pub model: String,
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub profile_name: Option<String>,
+    #[serde(default)]
+    pub create_new: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -376,6 +400,8 @@ pub struct FetchModelsInput {
     pub base_url: Option<String>,
     #[serde(default)]
     pub api_key: Option<String>,
+    #[serde(default)]
+    pub profile_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

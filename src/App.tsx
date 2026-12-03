@@ -184,6 +184,18 @@ export default function App() {
     return next;
   }, []);
 
+  const handleSelectTranslationProfile = useCallback(async (profileId: string) => {
+    const next = await studyhubApi.selectTranslationProfile(profileId);
+    setTranslationStatus(next);
+    return next;
+  }, []);
+
+  const handleDeleteTranslationProfile = useCallback(async (profileId: string) => {
+    const next = await studyhubApi.deleteTranslationProfile(profileId);
+    setTranslationStatus(next);
+    return next;
+  }, []);
+
   const handleFetchTranslationModels = useCallback((input: FetchModelsInput) => {
     return studyhubApi.fetchTranslationModels(input);
   }, []);
@@ -1148,6 +1160,8 @@ export default function App() {
                 onImportInbox={handleImportInbox}
                 onImportDictCsv={handleImportDictCsv}
                 onSaveTranslationConfig={handleSaveTranslationConfig}
+                onSelectTranslationProfile={handleSelectTranslationProfile}
+                onDeleteTranslationProfile={handleDeleteTranslationProfile}
                 onFetchTranslationModels={handleFetchTranslationModels}
                 onTestTranslate={(payload) => studyhubApi.translateWord(payload)}
               />

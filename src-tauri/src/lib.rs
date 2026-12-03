@@ -479,6 +479,24 @@ fn save_translation_config(
 }
 
 #[tauri::command]
+fn select_translation_profile(
+    state: State<'_, AppState>,
+    profile_id: String,
+) -> Result<TranslationApiStatus, String> {
+    let guard = state.storage.lock().unwrap();
+    translator::select_translation_profile(guard.config_path(), Some(guard.data_dir()), &profile_id)
+}
+
+#[tauri::command]
+fn delete_translation_profile(
+    state: State<'_, AppState>,
+    profile_id: String,
+) -> Result<TranslationApiStatus, String> {
+    let guard = state.storage.lock().unwrap();
+    translator::delete_translation_profile(guard.config_path(), Some(guard.data_dir()), &profile_id)
+}
+
+#[tauri::command]
 async fn fetch_translation_models(
     app: AppHandle,
     input: Option<FetchModelsInput>,
@@ -629,6 +647,8 @@ pub fn run() {
             import_dict_csv,
             get_translation_status,
             save_translation_config,
+            select_translation_profile,
+            delete_translation_profile,
             fetch_translation_models,
             translate_word_cmd,
             fetch_tts_audio,

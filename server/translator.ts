@@ -16,13 +16,24 @@ import type {
   SaveTranslationConfigInput,
   TranslateWordInput,
   TranslationApiStatus,
+  TranslationProfileSummary,
 } from '../src/types/studyhub.ts';
 import { cleanToken } from '../src/lib/textTokenize.ts';
+
+interface StoredTranslationProfile {
+  id: string;
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+}
 
 interface StoredTranslationConfig {
   baseUrl?: string;
   apiKey?: string;
   model?: string;
+  activeProfileId?: string;
+  profiles?: StoredTranslationProfile[];
 }
 
 interface ResolvedTranslatorConfig {
@@ -154,47 +165,83 @@ function buildApiPathUrl(baseUrl: string, suffix: string): string {
   return `${baseUrl.replace(/\/+$/, '')}/${suffix.replace(/^\/+/, '')}`;
 }
 
+function deriveProfileName(baseUrl: string, model: string): string {
+  const trimmedModel = model.trim();
+  if (trimmedModel) return trimmedModel;
+  try {
+    const parsed = new URL(baseUrl.trim());
+    if (parsed.host) return parsed.host;
+  } catch {
+    // 忽略无效 URL
+  }
+  return '默认配置';
+}
+
+function normalizeStoredConfig(cfg: StoredTranslationConfig): StoredTranslationConfig {
+  const baseUrl = (cfg.baseUrl || '').trim();
+  const apiKey = (cfg.apiKey || '').trim();
+  const model = (cfg.model || '').trim();
+  let profiles: StoredTranslationProfile[] = Array.isArray(cfg.profiles)
+    ? cfg.profiles.map((p, idx) => {
+        const pBase = typeof p?.baseUrl === 'string' ? p.baseUrl.trim() : '';
+        const pKey = typeof p?.apiKey === 'string' ? p.apiKey.trim() : '';
+        const pModel = typeof p?.model === 'string' ? p.model.trim() : '';
+        const pId = typeof p?.id === 'string' && p.id.trim() ? p.id.trim() : `profile_${idx + 1}`;
+        const pName =
+          typeof p?.name === 'string' && p.name.trim()
+            ? p.name.trim()
+            : deriveProfileName(pBase, pModel);
+        return { id: pId, name: pName, baseUrl: pBase, apiKey: pKey, model: pModel };
+      })
+    : [];
+
+  if (profiles.length === 0 && (baseUrl || apiKey || model)) {
+    profiles = [
+      {
+        id: 'default',
+        name: deriveProfileName(baseUrl, model),
+        baseUrl,
+        apiKey,
+        model,
+      },
+    ];
+  }
+
+  if (profiles.length === 0) {
+    return {
+      baseUrl: '',
+      apiKey: '',
+      model: '',
+      activeProfileId: undefined,
+      profiles: [],
+    };
+  }
+
+  const active =
+    profiles.find((p) => p.id === cfg.activeProfileId) || profiles[0];
+  return {
+    baseUrl: active.baseUrl,
+    apiKey: active.apiKey,
+    model: active.model,
+    activeProfileId: active.id,
+    profiles,
+  };
+}
+
 function readStoredConfig(configPath: string = CONFIG_FILE_PATH): StoredTranslationConfig {
   try {
-    if (!fs.existsSync(configPath)) return {};
+    if (!fs.existsSync(configPath)) return normalizeStoredConfig({});
     const parsed = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
     if (parsed && typeof parsed.translation === 'object' && parsed.translation !== null) {
-      return {
-        baseUrl: typeof parsed.translation.baseUrl === 'string' ? parsed.translation.baseUrl.trim() : '',
-        apiKey: typeof parsed.translation.apiKey === 'string' ? parsed.translation.apiKey.trim() : '',
-        model: typeof parsed.translation.model === 'string' ? parsed.translation.model.trim() : '',
-      };
+      return normalizeStoredConfig(parsed.translation as StoredTranslationConfig);
     }
   } catch {
     // 忽略损坏的配置文件
   }
-  return {};
+  return normalizeStoredConfig({});
 }
 
-export function saveTranslationConfig(
-  input: SaveTranslationConfigInput,
-  configPath: string = CONFIG_FILE_PATH,
-): TranslationApiStatus {
-  const rawBaseUrl = (input.baseUrl || '').trim();
-  const model = (input.model || '').trim();
-  const existing = readStoredConfig(configPath);
-
-  let normalizedBaseUrl = '';
-  if (rawBaseUrl) {
-    const validation = validateTranslationEndpoint(rawBaseUrl);
-    if (!validation.ok) {
-      throw new Error(validation.error);
-    }
-    normalizedBaseUrl = normalizeBaseUrlString(validation.url);
-  }
-
-  let nextApiKey = existing.apiKey || '';
-  if (input.clearApiKey) {
-    nextApiKey = '';
-  } else if (typeof input.apiKey === 'string' && input.apiKey.trim()) {
-    nextApiKey = input.apiKey.trim();
-  }
-
+function writeStoredConfig(stored: StoredTranslationConfig, configPath: string): void {
   let rootConfig: Record<string, unknown> = {};
   try {
     if (fs.existsSync(configPath)) {
@@ -207,18 +254,163 @@ export function saveTranslationConfig(
     rootConfig = {};
   }
 
-  rootConfig.translation = {
-    baseUrl: normalizedBaseUrl,
-    apiKey: nextApiKey,
-    model,
-  };
+  rootConfig.translation = stored;
 
   const dir = path.dirname(configPath);
   fs.mkdirSync(dir, { recursive: true });
   const tmpPath = `${configPath}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmpPath, JSON.stringify(rootConfig, null, 2), { encoding: 'utf-8', mode: 0o600 });
   fs.renameSync(tmpPath, configPath);
+}
 
+function summarizeProfile(p: StoredTranslationProfile): TranslationProfileSummary {
+  const rawBase = p.baseUrl.trim();
+  const model = p.model.trim();
+  let baseUrl = '';
+  let endpointHost = '';
+  let configured = false;
+  if (rawBase) {
+    const validation = validateTranslationEndpoint(rawBase);
+    if (validation.ok) {
+      baseUrl = normalizeBaseUrlString(validation.url);
+      endpointHost = validation.url.host;
+      configured = Boolean(baseUrl && model);
+    } else {
+      baseUrl = rawBase;
+    }
+  }
+  return {
+    id: p.id,
+    name: p.name.trim() || deriveProfileName(baseUrl, model),
+    baseUrl,
+    endpointHost,
+    model,
+    hasApiKey: Boolean(p.apiKey.trim()),
+    apiKeyPreview: maskApiKey(p.apiKey),
+    configured,
+  };
+}
+
+export function saveTranslationConfig(
+  input: SaveTranslationConfigInput,
+  configPath: string = CONFIG_FILE_PATH,
+): TranslationApiStatus {
+  const rawBaseUrl = (input.baseUrl || '').trim();
+  const model = (input.model || '').trim();
+  const stored = readStoredConfig(configPath);
+  const profiles = [...(stored.profiles || [])];
+
+  let normalizedBaseUrl = '';
+  if (rawBaseUrl) {
+    const validation = validateTranslationEndpoint(rawBaseUrl);
+    if (!validation.ok) {
+      throw new Error(validation.error);
+    }
+    normalizedBaseUrl = normalizeBaseUrlString(validation.url);
+  }
+
+  const customName = (input.profileName || '').trim();
+  let nextActiveId = stored.activeProfileId;
+
+  if (input.createNew) {
+    let newId = `p_${Date.now()}`;
+    while (profiles.some((p) => p.id === newId)) {
+      newId += 'x';
+    }
+    const nextKey = input.clearApiKey
+      ? ''
+      : typeof input.apiKey === 'string'
+        ? input.apiKey.trim()
+        : '';
+    profiles.push({
+      id: newId,
+      name: customName || deriveProfileName(normalizedBaseUrl, model),
+      baseUrl: normalizedBaseUrl,
+      apiKey: nextKey,
+      model,
+    });
+    nextActiveId = newId;
+  } else {
+    const targetId = (input.profileId || '').trim() || stored.activeProfileId || 'default';
+    const idx = profiles.findIndex((p) => p.id === targetId);
+    if (idx !== -1) {
+      const existing = profiles[idx];
+      let nextKey = existing.apiKey || '';
+      if (input.clearApiKey) {
+        nextKey = '';
+      } else if (typeof input.apiKey === 'string' && input.apiKey.trim()) {
+        nextKey = input.apiKey.trim();
+      }
+      profiles[idx] = {
+        ...existing,
+        name: customName || existing.name || deriveProfileName(normalizedBaseUrl, model),
+        baseUrl: normalizedBaseUrl,
+        apiKey: nextKey,
+        model,
+      };
+    } else {
+      const nextKey = input.clearApiKey
+        ? ''
+        : typeof input.apiKey === 'string'
+          ? input.apiKey.trim()
+          : '';
+      profiles.push({
+        id: targetId,
+        name: customName || deriveProfileName(normalizedBaseUrl, model),
+        baseUrl: normalizedBaseUrl,
+        apiKey: nextKey,
+        model,
+      });
+    }
+    nextActiveId = targetId;
+  }
+
+  const normalized = normalizeStoredConfig({
+    ...stored,
+    activeProfileId: nextActiveId,
+    profiles,
+  });
+  writeStoredConfig(normalized, configPath);
+
+  return getTranslationApiStatus(process.env, configPath);
+}
+
+export function selectTranslationProfile(
+  profileId: string,
+  configPath: string = CONFIG_FILE_PATH,
+): TranslationApiStatus {
+  const targetId = profileId.trim();
+  const stored = readStoredConfig(configPath);
+  const profiles = stored.profiles || [];
+  if (!profiles.some((p) => p.id === targetId)) {
+    throw new Error('未找到指定的模型配置');
+  }
+  const normalized = normalizeStoredConfig({
+    ...stored,
+    activeProfileId: targetId,
+  });
+  writeStoredConfig(normalized, configPath);
+  return getTranslationApiStatus(process.env, configPath);
+}
+
+export function deleteTranslationProfile(
+  profileId: string,
+  configPath: string = CONFIG_FILE_PATH,
+): TranslationApiStatus {
+  const targetId = profileId.trim();
+  const stored = readStoredConfig(configPath);
+  const profiles = (stored.profiles || []).filter((p) => p.id !== targetId);
+  if (profiles.length === (stored.profiles || []).length) {
+    throw new Error('未找到指定的模型配置');
+  }
+  const nextActiveId =
+    stored.activeProfileId === targetId ? profiles[0]?.id : stored.activeProfileId;
+  const normalized = normalizeStoredConfig({
+    ...stored,
+    activeProfileId: nextActiveId,
+    profiles,
+  });
+  writeStoredConfig(normalized, configPath);
   return getTranslationApiStatus(process.env, configPath);
 }
 
@@ -230,6 +422,8 @@ function readEffectiveConfig(
   status: TranslationApiStatus;
 } {
   const stored = readStoredConfig(configPath);
+  const profiles = (stored.profiles || []).map(summarizeProfile);
+  const activeProfileId = stored.activeProfileId;
   const envBaseUrl = (env.TRANSLATE_API_BASE_URL || '').trim();
   const hasUsableEnvBaseUrl = /^https?:\/\//i.test(envBaseUrl);
 
@@ -250,6 +444,8 @@ function readEffectiveConfig(
         endpointHost: '',
         hasApiKey: Boolean(apiKey),
         apiKeyPreview: maskApiKey(apiKey),
+        activeProfileId,
+        profiles,
       },
     };
   }
@@ -265,6 +461,8 @@ function readEffectiveConfig(
         hasApiKey: Boolean(apiKey),
         apiKeyPreview: maskApiKey(apiKey),
         error: validation.error,
+        activeProfileId,
+        profiles,
       },
     };
   }
@@ -285,6 +483,8 @@ function readEffectiveConfig(
       endpointHost: validation.url.host,
       hasApiKey: Boolean(apiKey),
       apiKeyPreview: maskApiKey(apiKey),
+      activeProfileId,
+      profiles,
     },
   };
 }
@@ -339,8 +539,12 @@ export async function fetchAvailableModels(
   fetchImpl: typeof fetch = fetch,
 ): Promise<FetchModelsResult> {
   const { config } = readEffectiveConfig(env, configPath);
-  const rawBaseUrl = (input.baseUrl || config?.baseUrl || '').trim();
-  const apiKey = (input.apiKey || config?.apiKey || '').trim();
+  const stored = readStoredConfig(configPath);
+  const targetProfile = input.profileId
+    ? (stored.profiles || []).find((p) => p.id === input.profileId)
+    : undefined;
+  const rawBaseUrl = (input.baseUrl || targetProfile?.baseUrl || config?.baseUrl || '').trim();
+  const apiKey = (input.apiKey || targetProfile?.apiKey || config?.apiKey || '').trim();
 
   const validation = validateTranslationEndpoint(rawBaseUrl);
   if (!validation.ok) {

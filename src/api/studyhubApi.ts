@@ -274,6 +274,26 @@ export const studyhubApi = {
     });
   },
 
+  selectTranslationProfile(profileId: string): Promise<TranslationApiStatus> {
+    if (isTauriDesktop()) {
+      return invoke<TranslationApiStatus>('select_translation_profile', { profileId });
+    }
+    return requestJson<TranslationApiStatus>('/api/translate/profiles/select', {
+      method: 'POST',
+      body: JSON.stringify({ profileId }),
+    });
+  },
+
+  deleteTranslationProfile(profileId: string): Promise<TranslationApiStatus> {
+    if (isTauriDesktop()) {
+      return invoke<TranslationApiStatus>('delete_translation_profile', { profileId });
+    }
+    return requestJson<TranslationApiStatus>(
+      `/api/translate/profiles/${encodeURIComponent(profileId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
   fetchTranslationModels(input: FetchModelsInput = {}): Promise<FetchModelsResult> {
     if (isTauriDesktop()) {
       return invoke<FetchModelsResult>('fetch_translation_models', { input });

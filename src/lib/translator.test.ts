@@ -4,11 +4,13 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import {
+  deleteTranslationProfile,
   fetchAvailableModels,
   getTranslationApiStatus,
   parseModelsListPayload,
   parseModelTranslationPayload,
   saveTranslationConfig,
+  selectTranslationProfile,
   translateWordWithApi,
   validateTranslationEndpoint,
 } from '../../server/translator.ts';
@@ -96,6 +98,76 @@ test('saveTranslationConfig persists config safely and never leaks raw API keys'
   }
 });
 
+test('multi-profile translation config supports migration, createNew, switching, editing, and deletion', () => {
+  const cfgPath = makeTempConfigPath('multiprofile');
+  try {
+    // 1. Legacy single-config auto-migrates to profiles[0] ("default")
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        translation: {
+          baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+          apiKey: 'ark-legacy-1234',
+          model: 'doubao-seed-translation-250915',
+        },
+      }),
+      'utf-8',
+    );
+    const migrated = getTranslationApiStatus({}, cfgPath);
+    assert.equal(migrated.activeProfileId, 'default');
+    assert.equal(migrated.profiles?.length, 1);
+    assert.equal(migrated.profiles?.[0].apiKeyPreview, 'ark-****1234');
+
+    // 2. Create a second profile with a different Base URL & API Key
+    const created = saveTranslationConfig(
+      {
+        createNew: true,
+        profileName: '本地 Magpie',
+        baseUrl: 'http://127.0.0.1:3425/v1',
+        apiKey: 'magpie-secret-9999',
+        model: 'auto/deepseek-v4.1-flash',
+      },
+      cfgPath,
+    );
+    assert.equal(created.profiles?.length, 2);
+    const magpieId = created.activeProfileId!;
+    assert.ok(magpieId && magpieId !== 'default');
+    assert.equal(created.baseUrl, 'http://127.0.0.1:3425/v1');
+    assert.equal(created.model, 'auto/deepseek-v4.1-flash');
+    assert.equal(created.apiKeyPreview, 'magp****9999');
+
+    // 3. Switch back to default profile
+    const switched = selectTranslationProfile('default', cfgPath);
+    assert.equal(switched.activeProfileId, 'default');
+    assert.equal(switched.baseUrl, 'https://ark.cn-beijing.volces.com/api/v3');
+    assert.equal(switched.model, 'doubao-seed-translation-250915');
+    assert.equal(switched.apiKeyPreview, 'ark-****1234');
+
+    // 4. Edit default profile without resending apiKey preserves its key
+    const edited = saveTranslationConfig(
+      {
+        profileId: 'default',
+        profileName: '豆包主力',
+        baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+        model: 'doubao-pro-32k',
+      },
+      cfgPath,
+    );
+    assert.equal(edited.model, 'doubao-pro-32k');
+    assert.equal(edited.apiKeyPreview, 'ark-****1234');
+    assert.equal(edited.profiles?.find((p) => p.id === 'default')?.name, '豆包主力');
+
+    // 5. Deleting active profile falls back cleanly to remaining profile
+    const afterDelete = deleteTranslationProfile('default', cfgPath);
+    assert.equal(afterDelete.profiles?.length, 1);
+    assert.equal(afterDelete.activeProfileId, magpieId);
+    assert.equal(afterDelete.model, 'auto/deepseek-v4.1-flash');
+    assert.equal(afterDelete.apiKeyPreview, 'magp****9999');
+  } finally {
+    fs.rmSync(path.dirname(cfgPath), { recursive: true, force: true });
+  }
+});
+
 test('parseModelsListPayload and fetchAvailableModels detect models and gracefully fallback for Volcengine Ark', async () => {
   assert.deepEqual(
     parseModelsListPayload({
@@ -145,6 +217,76 @@ test('parseModelsListPayload and fetchAvailableModels detect models and graceful
     assert.deepEqual(arkFallback.models, ['doubao-seed-translation-250915']);
     assert.equal(arkFallback.count, 1);
     assert.ok(arkFallback.note && arkFallback.note.includes('doubao') === false ? arkFallback.note.includes('豆包') : true);
+  } finally {
+    fs.rmSync(path.dirname(cfgPath), { recursive: true, force: true });
+  }
+});
+
+test('multi-profile translation config supports migration, createNew, switching, editing, and deletion', () => {
+  const cfgPath = makeTempConfigPath('multiprofile');
+  try {
+    // 1. Legacy single-config auto-migrates to profiles[0] ("default")
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        translation: {
+          baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+          apiKey: 'ark-legacy-1234',
+          model: 'doubao-seed-translation-250915',
+        },
+      }),
+      'utf-8',
+    );
+    const migrated = getTranslationApiStatus({}, cfgPath);
+    assert.equal(migrated.activeProfileId, 'default');
+    assert.equal(migrated.profiles?.length, 1);
+    assert.equal(migrated.profiles?.[0].apiKeyPreview, 'ark-****1234');
+
+    // 2. Create a second profile with a different Base URL & API Key
+    const created = saveTranslationConfig(
+      {
+        createNew: true,
+        profileName: '本地 Magpie',
+        baseUrl: 'http://127.0.0.1:3425/v1',
+        apiKey: 'magpie-secret-9999',
+        model: 'auto/deepseek-v4.1-flash',
+      },
+      cfgPath,
+    );
+    assert.equal(created.profiles?.length, 2);
+    const magpieId = created.activeProfileId!;
+    assert.ok(magpieId && magpieId !== 'default');
+    assert.equal(created.baseUrl, 'http://127.0.0.1:3425/v1');
+    assert.equal(created.model, 'auto/deepseek-v4.1-flash');
+    assert.equal(created.apiKeyPreview, 'magp****9999');
+
+    // 3. Switch back to default profile
+    const switched = selectTranslationProfile('default', cfgPath);
+    assert.equal(switched.activeProfileId, 'default');
+    assert.equal(switched.baseUrl, 'https://ark.cn-beijing.volces.com/api/v3');
+    assert.equal(switched.model, 'doubao-seed-translation-250915');
+    assert.equal(switched.apiKeyPreview, 'ark-****1234');
+
+    // 4. Edit default profile without resending apiKey preserves its key
+    const edited = saveTranslationConfig(
+      {
+        profileId: 'default',
+        profileName: '豆包主力',
+        baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+        model: 'doubao-pro-32k',
+      },
+      cfgPath,
+    );
+    assert.equal(edited.model, 'doubao-pro-32k');
+    assert.equal(edited.apiKeyPreview, 'ark-****1234');
+    assert.equal(edited.profiles?.find((p) => p.id === 'default')?.name, '豆包主力');
+
+    // 5. Deleting active profile falls back cleanly to remaining profile
+    const afterDelete = deleteTranslationProfile('default', cfgPath);
+    assert.equal(afterDelete.profiles?.length, 1);
+    assert.equal(afterDelete.activeProfileId, magpieId);
+    assert.equal(afterDelete.model, 'auto/deepseek-v4.1-flash');
+    assert.equal(afterDelete.apiKeyPreview, 'magp****9999');
   } finally {
     fs.rmSync(path.dirname(cfgPath), { recursive: true, force: true });
   }
@@ -319,6 +461,76 @@ test('translateWordWithApi routes doubao-seed-translation to /responses and gene
   }
 });
 
+test('multi-profile translation config supports migration, createNew, switching, editing, and deletion', () => {
+  const cfgPath = makeTempConfigPath('multiprofile');
+  try {
+    // 1. Legacy single-config auto-migrates to profiles[0] ("default")
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        translation: {
+          baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+          apiKey: 'ark-legacy-1234',
+          model: 'doubao-seed-translation-250915',
+        },
+      }),
+      'utf-8',
+    );
+    const migrated = getTranslationApiStatus({}, cfgPath);
+    assert.equal(migrated.activeProfileId, 'default');
+    assert.equal(migrated.profiles?.length, 1);
+    assert.equal(migrated.profiles?.[0].apiKeyPreview, 'ark-****1234');
+
+    // 2. Create a second profile with a different Base URL & API Key
+    const created = saveTranslationConfig(
+      {
+        createNew: true,
+        profileName: '本地 Magpie',
+        baseUrl: 'http://127.0.0.1:3425/v1',
+        apiKey: 'magpie-secret-9999',
+        model: 'auto/deepseek-v4.1-flash',
+      },
+      cfgPath,
+    );
+    assert.equal(created.profiles?.length, 2);
+    const magpieId = created.activeProfileId!;
+    assert.ok(magpieId && magpieId !== 'default');
+    assert.equal(created.baseUrl, 'http://127.0.0.1:3425/v1');
+    assert.equal(created.model, 'auto/deepseek-v4.1-flash');
+    assert.equal(created.apiKeyPreview, 'magp****9999');
+
+    // 3. Switch back to default profile
+    const switched = selectTranslationProfile('default', cfgPath);
+    assert.equal(switched.activeProfileId, 'default');
+    assert.equal(switched.baseUrl, 'https://ark.cn-beijing.volces.com/api/v3');
+    assert.equal(switched.model, 'doubao-seed-translation-250915');
+    assert.equal(switched.apiKeyPreview, 'ark-****1234');
+
+    // 4. Edit default profile without resending apiKey preserves its key
+    const edited = saveTranslationConfig(
+      {
+        profileId: 'default',
+        profileName: '豆包主力',
+        baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+        model: 'doubao-pro-32k',
+      },
+      cfgPath,
+    );
+    assert.equal(edited.model, 'doubao-pro-32k');
+    assert.equal(edited.apiKeyPreview, 'ark-****1234');
+    assert.equal(edited.profiles?.find((p) => p.id === 'default')?.name, '豆包主力');
+
+    // 5. Deleting active profile falls back cleanly to remaining profile
+    const afterDelete = deleteTranslationProfile('default', cfgPath);
+    assert.equal(afterDelete.profiles?.length, 1);
+    assert.equal(afterDelete.activeProfileId, magpieId);
+    assert.equal(afterDelete.model, 'auto/deepseek-v4.1-flash');
+    assert.equal(afterDelete.apiKeyPreview, 'magp****9999');
+  } finally {
+    fs.rmSync(path.dirname(cfgPath), { recursive: true, force: true });
+  }
+});
+
 test('parseModelTranslationPayload extracts context_zh, correctedFrom, plain_zh, alternatives, and synonyms cleanly', () => {
   const rich = parseModelTranslationPayload(
     {
@@ -419,6 +631,76 @@ test('pickFastReasoningEffort disables reasoning for DeepSeek Flash and retries 
   }
 });
 
+test('multi-profile translation config supports migration, createNew, switching, editing, and deletion', () => {
+  const cfgPath = makeTempConfigPath('multiprofile');
+  try {
+    // 1. Legacy single-config auto-migrates to profiles[0] ("default")
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        translation: {
+          baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+          apiKey: 'ark-legacy-1234',
+          model: 'doubao-seed-translation-250915',
+        },
+      }),
+      'utf-8',
+    );
+    const migrated = getTranslationApiStatus({}, cfgPath);
+    assert.equal(migrated.activeProfileId, 'default');
+    assert.equal(migrated.profiles?.length, 1);
+    assert.equal(migrated.profiles?.[0].apiKeyPreview, 'ark-****1234');
+
+    // 2. Create a second profile with a different Base URL & API Key
+    const created = saveTranslationConfig(
+      {
+        createNew: true,
+        profileName: '本地 Magpie',
+        baseUrl: 'http://127.0.0.1:3425/v1',
+        apiKey: 'magpie-secret-9999',
+        model: 'auto/deepseek-v4.1-flash',
+      },
+      cfgPath,
+    );
+    assert.equal(created.profiles?.length, 2);
+    const magpieId = created.activeProfileId!;
+    assert.ok(magpieId && magpieId !== 'default');
+    assert.equal(created.baseUrl, 'http://127.0.0.1:3425/v1');
+    assert.equal(created.model, 'auto/deepseek-v4.1-flash');
+    assert.equal(created.apiKeyPreview, 'magp****9999');
+
+    // 3. Switch back to default profile
+    const switched = selectTranslationProfile('default', cfgPath);
+    assert.equal(switched.activeProfileId, 'default');
+    assert.equal(switched.baseUrl, 'https://ark.cn-beijing.volces.com/api/v3');
+    assert.equal(switched.model, 'doubao-seed-translation-250915');
+    assert.equal(switched.apiKeyPreview, 'ark-****1234');
+
+    // 4. Edit default profile without resending apiKey preserves its key
+    const edited = saveTranslationConfig(
+      {
+        profileId: 'default',
+        profileName: '豆包主力',
+        baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+        model: 'doubao-pro-32k',
+      },
+      cfgPath,
+    );
+    assert.equal(edited.model, 'doubao-pro-32k');
+    assert.equal(edited.apiKeyPreview, 'ark-****1234');
+    assert.equal(edited.profiles?.find((p) => p.id === 'default')?.name, '豆包主力');
+
+    // 5. Deleting active profile falls back cleanly to remaining profile
+    const afterDelete = deleteTranslationProfile('default', cfgPath);
+    assert.equal(afterDelete.profiles?.length, 1);
+    assert.equal(afterDelete.activeProfileId, magpieId);
+    assert.equal(afterDelete.model, 'auto/deepseek-v4.1-flash');
+    assert.equal(afterDelete.apiKeyPreview, 'magp****9999');
+  } finally {
+    fs.rmSync(path.dirname(cfgPath), { recursive: true, force: true });
+  }
+});
+
 test('parseModelTranslationPayload salvages truncated JSON with complete meaning_zh and rejects broken fragments', async () => {
   const { isChatResponseIncomplete } = await import('../../server/translator.ts');
 
@@ -508,6 +790,76 @@ test('translateWordWithApi silently retries once with higher max_tokens when fir
     assert.equal(attempts[1].max_tokens, 2400);
     assert.equal(res.meaning_zh, '商业活动；业务经营');
     assert.equal(res.context_zh, '主营业务活动');
+  } finally {
+    fs.rmSync(path.dirname(cfgPath), { recursive: true, force: true });
+  }
+});
+
+test('multi-profile translation config supports migration, createNew, switching, editing, and deletion', () => {
+  const cfgPath = makeTempConfigPath('multiprofile');
+  try {
+    // 1. Legacy single-config auto-migrates to profiles[0] ("default")
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        translation: {
+          baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+          apiKey: 'ark-legacy-1234',
+          model: 'doubao-seed-translation-250915',
+        },
+      }),
+      'utf-8',
+    );
+    const migrated = getTranslationApiStatus({}, cfgPath);
+    assert.equal(migrated.activeProfileId, 'default');
+    assert.equal(migrated.profiles?.length, 1);
+    assert.equal(migrated.profiles?.[0].apiKeyPreview, 'ark-****1234');
+
+    // 2. Create a second profile with a different Base URL & API Key
+    const created = saveTranslationConfig(
+      {
+        createNew: true,
+        profileName: '本地 Magpie',
+        baseUrl: 'http://127.0.0.1:3425/v1',
+        apiKey: 'magpie-secret-9999',
+        model: 'auto/deepseek-v4.1-flash',
+      },
+      cfgPath,
+    );
+    assert.equal(created.profiles?.length, 2);
+    const magpieId = created.activeProfileId!;
+    assert.ok(magpieId && magpieId !== 'default');
+    assert.equal(created.baseUrl, 'http://127.0.0.1:3425/v1');
+    assert.equal(created.model, 'auto/deepseek-v4.1-flash');
+    assert.equal(created.apiKeyPreview, 'magp****9999');
+
+    // 3. Switch back to default profile
+    const switched = selectTranslationProfile('default', cfgPath);
+    assert.equal(switched.activeProfileId, 'default');
+    assert.equal(switched.baseUrl, 'https://ark.cn-beijing.volces.com/api/v3');
+    assert.equal(switched.model, 'doubao-seed-translation-250915');
+    assert.equal(switched.apiKeyPreview, 'ark-****1234');
+
+    // 4. Edit default profile without resending apiKey preserves its key
+    const edited = saveTranslationConfig(
+      {
+        profileId: 'default',
+        profileName: '豆包主力',
+        baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+        model: 'doubao-pro-32k',
+      },
+      cfgPath,
+    );
+    assert.equal(edited.model, 'doubao-pro-32k');
+    assert.equal(edited.apiKeyPreview, 'ark-****1234');
+    assert.equal(edited.profiles?.find((p) => p.id === 'default')?.name, '豆包主力');
+
+    // 5. Deleting active profile falls back cleanly to remaining profile
+    const afterDelete = deleteTranslationProfile('default', cfgPath);
+    assert.equal(afterDelete.profiles?.length, 1);
+    assert.equal(afterDelete.activeProfileId, magpieId);
+    assert.equal(afterDelete.model, 'auto/deepseek-v4.1-flash');
+    assert.equal(afterDelete.apiKeyPreview, 'magp****9999');
   } finally {
     fs.rmSync(path.dirname(cfgPath), { recursive: true, force: true });
   }

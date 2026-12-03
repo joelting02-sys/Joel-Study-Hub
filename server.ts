@@ -12,9 +12,11 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { StudyHubStorage, type StorageChangeEvent } from './server/storage.ts';
 import {
+  deleteTranslationProfile,
   fetchAvailableModels,
   getTranslationApiStatus,
   saveTranslationConfig,
+  selectTranslationProfile,
   translateWordWithApi,
 } from './server/translator.ts';
 import { fetchTtsAudio } from './server/tts.ts';
@@ -120,12 +122,18 @@ async function startServer() {
         apiKey?: unknown;
         clearApiKey?: unknown;
         model?: unknown;
+        profileId?: unknown;
+        profileName?: unknown;
+        createNew?: unknown;
       };
       const status = saveTranslationConfig({
         baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : '',
         apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
         clearApiKey: Boolean(body.clearApiKey),
         model: typeof body.model === 'string' ? body.model : '',
+        profileId: typeof body.profileId === 'string' ? body.profileId : undefined,
+        profileName: typeof body.profileName === 'string' ? body.profileName : undefined,
+        createNew: Boolean(body.createNew),
       });
       res.json(status);
     } catch (err) {
@@ -133,12 +141,31 @@ async function startServer() {
     }
   });
 
+  app.post('/api/translate/profiles/select', (req, res) => {
+    try {
+      const body = (req.body || {}) as { profileId?: unknown };
+      const profileId = typeof body.profileId === 'string' ? body.profileId : '';
+      res.json(selectTranslationProfile(profileId));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '切换模型配置失败' });
+    }
+  });
+
+  app.delete('/api/translate/profiles/:id', (req, res) => {
+    try {
+      res.json(deleteTranslationProfile(req.params.id));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '删除模型配置失败' });
+    }
+  });
+
   app.post('/api/translate/models', async (req, res) => {
     try {
-      const body = (req.body || {}) as { baseUrl?: unknown; apiKey?: unknown };
+      const body = (req.body || {}) as { baseUrl?: unknown; apiKey?: unknown; profileId?: unknown };
       const result = await fetchAvailableModels({
         baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : undefined,
         apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
+        profileId: typeof body.profileId === 'string' ? body.profileId : undefined,
       });
       res.json(result);
     } catch (err) {
