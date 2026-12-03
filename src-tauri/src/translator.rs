@@ -45,6 +45,8 @@ struct StoredTranslationProfile {
     api_key: String,
     #[serde(default)]
     model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -57,6 +59,8 @@ struct StoredTranslationConfig {
     #[serde(default)]
     model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     active_profile_id: Option<String>,
     #[serde(default)]
     profiles: Vec<StoredTranslationProfile>,
@@ -67,6 +71,16 @@ struct ResolvedConfig {
     base_url: String,
     api_key: String,
     model: String,
+    reasoning_effort: Option<String>,
+}
+
+fn normalize_reasoning_effort(raw: Option<&str>) -> String {
+    match raw.map(str::trim).unwrap_or("").to_lowercase().as_str() {
+        "omit" | "none" | "low" | "medium" | "high" | "auto" => {
+            raw.unwrap().trim().to_lowercase()
+        }
+        _ => "auto".to_string(),
+    }
 }
 
 fn parse_dotenv_file(path: &Path) -> HashMap<String, String> {
@@ -140,6 +154,7 @@ fn normalize_stored_config(mut cfg: StoredTranslationConfig) -> StoredTranslatio
             base_url: cfg.base_url.trim().to_string(),
             api_key: cfg.api_key.trim().to_string(),
             model: cfg.model.trim().to_string(),
+            reasoning_effort: Some(normalize_reasoning_effort(cfg.reasoning_effort.as_deref())),
         });
         cfg.active_profile_id = Some("default".to_string());
     }
@@ -151,6 +166,7 @@ fn normalize_stored_config(mut cfg: StoredTranslationConfig) -> StoredTranslatio
         p.base_url = p.base_url.trim().to_string();
         p.api_key = p.api_key.trim().to_string();
         p.model = p.model.trim().to_string();
+        p.reasoning_effort = Some(normalize_reasoning_effort(p.reasoning_effort.as_deref()));
         if p.name.trim().is_empty() {
             p.name = derive_profile_name(&p.base_url, &p.model);
         } else {
@@ -163,6 +179,7 @@ fn normalize_stored_config(mut cfg: StoredTranslationConfig) -> StoredTranslatio
         cfg.base_url.clear();
         cfg.api_key.clear();
         cfg.model.clear();
+        cfg.reasoning_effort = None;
     } else {
         let active_idx = cfg
             .active_profile_id
@@ -174,6 +191,7 @@ fn normalize_stored_config(mut cfg: StoredTranslationConfig) -> StoredTranslatio
         cfg.base_url = active.base_url;
         cfg.api_key = active.api_key;
         cfg.model = active.model;
+        cfg.reasoning_effort = active.reasoning_effort;
     }
 
     cfg
@@ -237,6 +255,7 @@ fn summarize_profile(profile: &StoredTranslationProfile) -> TranslationProfileSu
         has_api_key: !profile.api_key.trim().is_empty(),
         api_key_preview: mask_api_key(&profile.api_key),
         configured,
+        reasoning_effort: Some(normalize_reasoning_effort(profile.reasoning_effort.as_deref())),
     }
 }
 
@@ -388,12 +407,14 @@ pub fn save_translation_config(
                 .to_string()
         };
         let name = custom_name.unwrap_or_else(|| derive_profile_name(&normalized_base_url, &model));
+        let effort = normalize_reasoning_effort(input.reasoning_effort.as_deref());
         stored.profiles.push(StoredTranslationProfile {
             id: new_id.clone(),
             name,
             base_url: normalized_base_url,
             api_key: next_key,
             model,
+            reasoning_effort: Some(effort),
         });
         stored.active_profile_id = Some(new_id);
     } else {
@@ -422,6 +443,9 @@ pub fn save_translation_config(
             existing.base_url = normalized_base_url.clone();
             existing.api_key = next_key;
             existing.model = model.clone();
+            if let Some(raw_effort) = input.reasoning_effort.as_deref() {
+                existing.reasoning_effort = Some(normalize_reasoning_effort(Some(raw_effort)));
+            }
             if let Some(name) = custom_name {
                 existing.name = name;
             } else if existing.name.trim().is_empty() {
@@ -440,12 +464,14 @@ pub fn save_translation_config(
             };
             let name =
                 custom_name.unwrap_or_else(|| derive_profile_name(&normalized_base_url, &model));
+            let effort = normalize_reasoning_effort(input.reasoning_effort.as_deref());
             stored.profiles.push(StoredTranslationProfile {
                 id: target_id.clone(),
                 name,
                 base_url: normalized_base_url,
                 api_key: next_key,
                 model,
+                reasoning_effort: Some(effort),
             });
         }
         stored.active_profile_id = Some(target_id);
@@ -500,6 +526,7 @@ fn resolve_config(
     let profiles: Vec<TranslationProfileSummary> =
         stored.profiles.iter().map(summarize_profile).collect();
     let active_profile_id = stored.active_profile_id.clone();
+    let reasoning_effort = normalize_reasoning_effort(stored.reasoning_effort.as_deref());
 
     let env_base_url = read_env_var("TRANSLATE_API_BASE_URL", data_dir);
     let has_usable_env_base = env_base_url.to_lowercase().starts_with("http://")
@@ -540,6 +567,7 @@ fn resolve_config(
                 error: None,
                 active_profile_id,
                 profiles,
+                reasoning_effort: Some(reasoning_effort),
             },
         );
     }
@@ -557,6 +585,7 @@ fn resolve_config(
                 error: Some(err),
                 active_profile_id,
                 profiles,
+                reasoning_effort: Some(reasoning_effort),
             },
         ),
         Ok(parsed) => {
@@ -571,6 +600,7 @@ fn resolve_config(
                     base_url: normalized.clone(),
                     api_key: api_key.clone(),
                     model: model.clone(),
+                    reasoning_effort: Some(reasoning_effort.clone()),
                 }),
                 TranslationApiStatus {
                     configured,
@@ -582,6 +612,7 @@ fn resolve_config(
                     error: None,
                     active_profile_id,
                     profiles,
+                    reasoning_effort: Some(reasoning_effort),
                 },
             )
         }
@@ -1259,9 +1290,31 @@ fn is_dedicated_translation_model(model: &str) -> bool {
         || lower.ends_with("/translate")
 }
 
+pub fn supports_custom_temperature(model: &str) -> bool {
+    let lower = model.trim().to_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+    if lower.contains("subq") || lower.contains("gpt-5") {
+        return false;
+    }
+    let last_segment = lower.rsplit('/').next().unwrap_or(&lower);
+    if last_segment.starts_with("o1")
+        || last_segment.starts_with("o3")
+        || last_segment.starts_with("o4")
+    {
+        return false;
+    }
+    true
+}
+
 pub fn pick_fast_reasoning_effort(model: &str) -> Option<&'static str> {
     let lower = model.trim().to_lowercase();
-    if lower.is_empty() || is_dedicated_translation_model(&lower) || lower.contains("hy4flash") {
+    if lower.is_empty()
+        || is_dedicated_translation_model(&lower)
+        || lower.contains("hy4flash")
+        || lower.contains("subq")
+    {
         return None;
     }
     if lower.contains("deepseek") && !lower.contains("-max") {
@@ -1282,6 +1335,17 @@ pub fn pick_fast_reasoning_effort(model: &str) -> Option<&'static str> {
         return Some("low");
     }
     None
+}
+
+pub fn resolve_reasoning_effort(model: &str, setting: Option<&str>) -> Option<&'static str> {
+    match setting.map(str::trim).unwrap_or("auto").to_lowercase().as_str() {
+        "omit" => None,
+        "none" => Some("none"),
+        "low" => Some("low"),
+        "medium" => Some("medium"),
+        "high" => Some("high"),
+        _ => pick_fast_reasoning_effort(model),
+    }
 }
 
 pub async fn translate_word_with_api(
@@ -1368,66 +1432,70 @@ pub async fn translate_word_with_api(
         }
     }
 
-    // 2. 标准 OpenAI 兼容 /chat/completions（启用连接复用 + 精简词典提示词 + 自动关闭多余思维链）
+    // 2. 标准 OpenAI 兼容 /chat/completions（启用连接复用 + 精简词典提示词 + 自动适配 temperature 与思维链）
     let chat_url = build_api_url(&config.base_url, "chat/completions");
     let reasoning_effort = if dedicated_translator {
         None
     } else {
-        pick_fast_reasoning_effort(&config.model)
+        resolve_reasoning_effort(&config.model, config.reasoning_effort.as_deref())
     };
     let short_sentence: String = sentence.chars().take(240).collect();
 
-    let build_chat_body = |with_reasoning_control: bool, max_tokens_override: Option<u32>| -> Value {
-        if dedicated_translator {
-            return json!({
-                "model": config.model,
-                "messages": [{
-                    "role": "user",
-                    "content": cleaned_word
-                }]
-            });
-        }
-        let mut user_parts = Vec::new();
-        if short_sentence.is_empty() {
-            user_parts.push(format!("{cleaned_word} | 无原句，请生成1句简洁英文例句"));
-        } else {
-            user_parts.push(format!("{cleaned_word} | 句: {short_sentence}"));
-        }
-        if !subject.is_empty() {
-            user_parts.push(format!("课: {subject}"));
-        }
-        let mut obj = serde_json::Map::new();
-        obj.insert("model".to_string(), json!(config.model));
-        obj.insert("temperature".to_string(), json!(0.1));
-        obj.insert(
-            "messages".to_string(),
-            json!([
-                {
-                    "role": "system",
-                    "content": "英汉学习词典。先检查拼写：若拼错在word纠错并在corrected_from填原错词，无错留空。若用户提供原句(句:)，example_en留空，context_zh必须给出该原句的完整自然中文翻译。若未提供原句，在example_en生成1句简洁英文例句(<=15词)并在context_zh给出该例句的完整中文翻译。只返回完整合法单行JSON：{\"word\":\"正确词原形或短语\",\"corrected_from\":\"\",\"phonetic\":\"音标(无斜杠)\",\"pos\":\"词性\",\"example_en\":\"\",\"context_zh\":\"原句或例句的完整中文翻译\",\"meaning_zh\":\"2-3个最常用核心中文义项，；分隔\",\"plain_zh\":\"<=15字超直白口语大白话，像朋友聊天一样秒懂，禁止写'指……的过程/一种……的行为'等词典腔\",\"alternatives\":[\"2个直观中文说法\"],\"synonyms\":[\"2个英文同义词\"]}"
-                },
-                {
-                    "role": "user",
-                    "content": user_parts.join(" | ")
-                }
-            ]),
-        );
-        if with_reasoning_control {
-            if let Some(effort) = reasoning_effort {
-                obj.insert("reasoning_effort".to_string(), json!(effort));
-                if effort == "none" {
-                    obj.insert("max_tokens".to_string(), json!(max_tokens_override.unwrap_or(800)));
-                } else if effort == "low" {
-                    obj.insert("max_tokens".to_string(), json!(max_tokens_override.unwrap_or(1600)));
+    let build_chat_body =
+        |with_temperature: bool, with_reasoning_control: bool, max_tokens_override: Option<u32>| -> Value {
+            if dedicated_translator {
+                return json!({
+                    "model": config.model,
+                    "messages": [{
+                        "role": "user",
+                        "content": cleaned_word
+                    }]
+                });
+            }
+            let mut user_parts = Vec::new();
+            if short_sentence.is_empty() {
+                user_parts.push(format!("{cleaned_word} | 无原句，请生成1句简洁英文例句"));
+            } else {
+                user_parts.push(format!("{cleaned_word} | 句: {short_sentence}"));
+            }
+            if !subject.is_empty() {
+                user_parts.push(format!("课: {subject}"));
+            }
+            let mut obj = serde_json::Map::new();
+            obj.insert("model".to_string(), json!(config.model));
+            if with_temperature {
+                obj.insert("temperature".to_string(), json!(0.1));
+            }
+            obj.insert(
+                "messages".to_string(),
+                json!([
+                    {
+                        "role": "system",
+                        "content": "英汉学习词典。先检查拼写：若拼错在word纠错并在corrected_from填原错词，无错留空。若用户提供原句(句:)，example_en留空，context_zh必须给出该原句的完整自然中文翻译。若未提供原句，在example_en生成1句简洁英文例句(<=15词)并在context_zh给出该例句的完整中文翻译。只返回完整合法单行JSON：{\"word\":\"正确词原形或短语\",\"corrected_from\":\"\",\"phonetic\":\"音标(无斜杠)\",\"pos\":\"词性\",\"example_en\":\"\",\"context_zh\":\"原句或例句的完整中文翻译\",\"meaning_zh\":\"2-3个最常用核心中文义项，；分隔\",\"plain_zh\":\"<=15字超直白口语大白话，像朋友聊天一样秒懂，禁止写'指……的过程/一种……的行为'等词典腔\",\"alternatives\":[\"2个直观中文说法\"],\"synonyms\":[\"2个英文同义词\"]}"
+                    },
+                    {
+                        "role": "user",
+                        "content": user_parts.join(" | ")
+                    }
+                ]),
+            );
+            if with_reasoning_control {
+                if let Some(effort) = reasoning_effort {
+                    obj.insert("reasoning_effort".to_string(), json!(effort));
+                    let limit = max_tokens_override.unwrap_or_else(|| match effort {
+                        "none" => 800,
+                        "low" => 1600,
+                        _ => 2400,
+                    });
+                    obj.insert("max_tokens".to_string(), json!(limit));
+                } else if let Some(limit) = max_tokens_override {
+                    obj.insert("max_tokens".to_string(), json!(limit));
                 }
             } else if let Some(limit) = max_tokens_override {
                 obj.insert("max_tokens".to_string(), json!(limit));
             }
-        } else if let Some(limit) = max_tokens_override {
-            obj.insert("max_tokens".to_string(), json!(limit));
-        }
-        Value::Object(obj)
-    };
+            Value::Object(obj)
+        };
 
     let send_chat = |body: Value| {
         let mut req = client
@@ -1440,26 +1508,44 @@ pub async fn translate_word_with_api(
         req.send()
     };
 
-    let mut used_reasoning_control = reasoning_effort.is_some();
-    let mut resp = send_chat(build_chat_body(used_reasoning_control, None))
+    let mut use_temperature = !dedicated_translator && supports_custom_temperature(&config.model);
+    let mut use_reasoning_control = reasoning_effort.is_some();
+    let resp = send_chat(build_chat_body(use_temperature, use_reasoning_control, None))
         .await
         .map_err(|e| format!("调用翻译接口失败: {e}"))?;
 
-    if !resp.status().is_success()
-        && used_reasoning_control
-        && matches!(resp.status().as_u16(), 400 | 422)
-    {
-        used_reasoning_control = false;
-        resp = send_chat(build_chat_body(false, None))
-            .await
-            .map_err(|e| format!("调用翻译接口失败: {e}"))?;
-    }
-
-    let status_code = resp.status();
-    let raw_text = resp
+    let mut status_code = resp.status();
+    let mut raw_text = resp
         .text()
         .await
         .map_err(|e| format!("读取翻译接口响应失败: {e}"))?;
+
+    if !status_code.is_success()
+        && matches!(status_code.as_u16(), 400 | 422)
+        && (use_temperature || use_reasoning_control)
+    {
+        let err_lower = raw_text.to_lowercase();
+        let mentions_temp = err_lower.contains("temperature");
+        let mentions_effort = err_lower.contains("reasoning") || err_lower.contains("effort");
+        if mentions_temp {
+            use_temperature = false;
+        }
+        if mentions_effort {
+            use_reasoning_control = false;
+        }
+        if !mentions_temp && !mentions_effort {
+            use_temperature = false;
+            use_reasoning_control = false;
+        }
+        let retry_resp = send_chat(build_chat_body(use_temperature, use_reasoning_control, None))
+            .await
+            .map_err(|e| format!("调用翻译接口失败: {e}"))?;
+        status_code = retry_resp.status();
+        raw_text = retry_resp
+            .text()
+            .await
+            .map_err(|e| format!("读取翻译接口响应失败: {e}"))?;
+    }
 
     if !status_code.is_success() {
         let snippet: String = raw_text.chars().take(240).collect();
@@ -1468,12 +1554,14 @@ pub async fn translate_word_with_api(
 
     let payload = serde_json::from_str::<Value>(&raw_text).unwrap_or(Value::String(raw_text));
     if !dedicated_translator && is_chat_response_incomplete(&payload) {
-        if let Ok(mut retry_resp) = send_chat(build_chat_body(used_reasoning_control, Some(2400))).await {
+        if let Ok(mut retry_resp) =
+            send_chat(build_chat_body(use_temperature, use_reasoning_control, Some(2400))).await
+        {
             if !retry_resp.status().is_success()
-                && used_reasoning_control
+                && (use_temperature || use_reasoning_control)
                 && matches!(retry_resp.status().as_u16(), 400 | 422)
             {
-                if let Ok(fallback_retry) = send_chat(build_chat_body(false, Some(2400))).await {
+                if let Ok(fallback_retry) = send_chat(build_chat_body(false, false, Some(2400))).await {
                     retry_resp = fallback_retry;
                 }
             }
@@ -1626,6 +1714,7 @@ mod tests {
                 profile_id: None,
                 profile_name: Some("本地 Magpie".to_string()),
                 create_new: true,
+                reasoning_effort: Some("omit".to_string()),
             },
         )
         .unwrap();
@@ -1633,12 +1722,14 @@ mod tests {
         let magpie_id = created.active_profile_id.clone().unwrap();
         assert_eq!(created.model, "auto/deepseek-v4.1-flash");
         assert_eq!(created.api_key_preview.as_deref(), Some("magp****9999"));
+        assert_eq!(created.reasoning_effort.as_deref(), Some("omit"));
 
         // Switch back to default profile
         let switched = select_translation_profile(&cfg_path, None, "default").unwrap();
         assert_eq!(switched.active_profile_id.as_deref(), Some("default"));
         assert_eq!(switched.model, "doubao-seed-translation-250915");
         assert_eq!(switched.api_key_preview.as_deref(), Some("ark-****5678"));
+        assert_eq!(switched.reasoning_effort.as_deref(), Some("auto"));
 
         // Edit default without resending apiKey preserves its key
         let edited = save_translation_config(
@@ -1652,6 +1743,7 @@ mod tests {
                 profile_id: Some("default".to_string()),
                 profile_name: Some("豆包直译".to_string()),
                 create_new: false,
+                reasoning_effort: None,
             },
         )
         .unwrap();
@@ -1663,5 +1755,19 @@ mod tests {
         assert_eq!(after_del.profiles.len(), 1);
         assert_eq!(after_del.active_profile_id.as_deref(), Some(magpie_id.as_str()));
         assert_eq!(after_del.model, "auto/deepseek-v4.1-flash");
+        assert_eq!(after_del.reasoning_effort.as_deref(), Some("omit"));
+    }
+
+    #[test]
+    fn subq_temperature_and_reasoning_effort_resolution() {
+        assert!(!supports_custom_temperature("subq/subq-savant-1.4"));
+        assert!(!supports_custom_temperature("openai/o3-mini"));
+        assert!(!supports_custom_temperature("gpt-5-mini"));
+        assert!(supports_custom_temperature("auto/deepseek-v4.1-flash"));
+
+        assert_eq!(resolve_reasoning_effort("subq/subq-savant-1.4", Some("auto")), None);
+        assert_eq!(resolve_reasoning_effort("auto/deepseek-v4.1-flash", Some("auto")), Some("none"));
+        assert_eq!(resolve_reasoning_effort("auto/deepseek-v4.1-flash", Some("omit")), None);
+        assert_eq!(resolve_reasoning_effort("subq/subq-savant-1.4", Some("low")), Some("low"));
     }
 }

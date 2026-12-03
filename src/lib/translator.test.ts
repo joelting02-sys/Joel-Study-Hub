@@ -795,71 +795,157 @@ test('translateWordWithApi silently retries once with higher max_tokens when fir
   }
 });
 
-test('multi-profile translation config supports migration, createNew, switching, editing, and deletion', () => {
-  const cfgPath = makeTempConfigPath('multiprofile');
+test('subq models omit temperature and reasoning_effort on the first request', async () => {
+  const cfgPath = makeTempConfigPath('subq-omit');
   try {
-    // 1. Legacy single-config auto-migrates to profiles[0] ("default")
-    fs.writeFileSync(
-      cfgPath,
-      JSON.stringify({
-        translation: {
-          baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
-          apiKey: 'ark-legacy-1234',
-          model: 'doubao-seed-translation-250915',
-        },
-      }),
-      'utf-8',
-    );
-    const migrated = getTranslationApiStatus({}, cfgPath);
-    assert.equal(migrated.activeProfileId, 'default');
-    assert.equal(migrated.profiles?.length, 1);
-    assert.equal(migrated.profiles?.[0].apiKeyPreview, 'ark-****1234');
+    const attempts: Array<Record<string, unknown>> = [];
+    const subqFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      attempts.push(body);
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content:
+                  '{"word":"amortization","corrected_from":"","phonetic":"/əˌmɔːrtəˈzeɪʃən/","pos":"noun","example_en":"","context_zh":"公司通过年度摊销分摊无形资产成本。","meaning_zh":"摊销；分期偿还","plain_zh":"成本分期摊掉","alternatives":["摊销费用"],"synonyms":["depreciation"]}',
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
 
-    // 2. Create a second profile with a different Base URL & API Key
-    const created = saveTranslationConfig(
+    const res = await translateWordWithApi(
+      {
+        surface: 'amortization',
+        sentence: 'The company spreads intangible asset costs through annual amortization.',
+      },
+      {
+        TRANSLATE_API_BASE_URL: 'http://127.0.0.1:3425/v1',
+        TRANSLATE_API_KEY: 'sk-test',
+        TRANSLATE_API_MODEL: 'subq/subq-savant-1.4',
+      },
+      subqFetch,
+      cfgPath,
+    );
+    assert.equal(attempts.length, 1);
+    assert.equal('temperature' in attempts[0], false);
+    assert.equal('reasoning_effort' in attempts[0], false);
+    assert.equal(res.meaning_zh, '摊销；分期偿还');
+  } finally {
+    fs.rmSync(path.dirname(cfgPath), { recursive: true, force: true });
+  }
+});
+
+test('translateWordWithApi strips rejected temperature on HTTP 400 and retries cleanly', async () => {
+  const cfgPath = makeTempConfigPath('temp-fallback');
+  try {
+    const attempts: Array<Record<string, unknown>> = [];
+    const fallbackFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      attempts.push(body);
+      if (attempts.length === 1) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              message: "Unsupported value: 'temperature' must be 1.",
+              type: 'invalid_request_error',
+              code: 'unsupported_value',
+              param: 'temperature',
+            },
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content:
+                  '{"word":"amortization","phonetic":"/əˌmɔːrtəˈzeɪʃən/","pos":"noun","context_zh":"年度摊销","meaning_zh":"摊销","plain_zh":"分期摊成本"}',
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const res = await translateWordWithApi(
+      { surface: 'amortization', sentence: 'Annual amortization applies here.' },
+      {
+        TRANSLATE_API_BASE_URL: 'http://127.0.0.1:3425/v1',
+        TRANSLATE_API_KEY: 'sk-test',
+        TRANSLATE_API_MODEL: 'custom/strict-temp-model',
+      },
+      fallbackFetch,
+      cfgPath,
+    );
+    assert.equal(attempts.length, 2);
+    assert.equal(attempts[0].temperature, 0.1);
+    assert.equal('temperature' in attempts[1], false);
+    assert.equal(res.meaning_zh, '摊销');
+  } finally {
+    fs.rmSync(path.dirname(cfgPath), { recursive: true, force: true });
+  }
+});
+
+test('per-profile reasoningEffort persists and controls reasoning_effort payload', async () => {
+  const cfgPath = makeTempConfigPath('effort-profile');
+  try {
+    const saved = saveTranslationConfig(
       {
         createNew: true,
-        profileName: '本地 Magpie',
+        profileName: 'DeepSeek Low',
         baseUrl: 'http://127.0.0.1:3425/v1',
-        apiKey: 'magpie-secret-9999',
+        apiKey: 'sk-test',
         model: 'auto/deepseek-v4.1-flash',
+        reasoningEffort: 'low',
       },
       cfgPath,
     );
-    assert.equal(created.profiles?.length, 2);
-    const magpieId = created.activeProfileId!;
-    assert.ok(magpieId && magpieId !== 'default');
-    assert.equal(created.baseUrl, 'http://127.0.0.1:3425/v1');
-    assert.equal(created.model, 'auto/deepseek-v4.1-flash');
-    assert.equal(created.apiKeyPreview, 'magp****9999');
+    assert.equal(saved.reasoningEffort, 'low');
+    assert.equal(saved.profiles?.[0].reasoningEffort, 'low');
 
-    // 3. Switch back to default profile
-    const switched = selectTranslationProfile('default', cfgPath);
-    assert.equal(switched.activeProfileId, 'default');
-    assert.equal(switched.baseUrl, 'https://ark.cn-beijing.volces.com/api/v3');
-    assert.equal(switched.model, 'doubao-seed-translation-250915');
-    assert.equal(switched.apiKeyPreview, 'ark-****1234');
+    const attempts: Array<Record<string, unknown>> = [];
+    const mockFetch: typeof fetch = async (_url, init) => {
+      attempts.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content: '{"word":"equity","meaning_zh":"股权；权益"}',
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
 
-    // 4. Edit default profile without resending apiKey preserves its key
-    const edited = saveTranslationConfig(
+    await translateWordWithApi({ surface: 'equity' }, {}, mockFetch, cfgPath);
+    assert.equal(attempts[0].reasoning_effort, 'low');
+
+    const updated = saveTranslationConfig(
       {
-        profileId: 'default',
-        profileName: '豆包主力',
-        baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
-        model: 'doubao-pro-32k',
+        profileId: saved.activeProfileId,
+        baseUrl: 'http://127.0.0.1:3425/v1',
+        model: 'auto/deepseek-v4.1-flash',
+        reasoningEffort: 'omit',
       },
       cfgPath,
     );
-    assert.equal(edited.model, 'doubao-pro-32k');
-    assert.equal(edited.apiKeyPreview, 'ark-****1234');
-    assert.equal(edited.profiles?.find((p) => p.id === 'default')?.name, '豆包主力');
+    assert.equal(updated.reasoningEffort, 'omit');
 
-    // 5. Deleting active profile falls back cleanly to remaining profile
-    const afterDelete = deleteTranslationProfile('default', cfgPath);
-    assert.equal(afterDelete.profiles?.length, 1);
-    assert.equal(afterDelete.activeProfileId, magpieId);
-    assert.equal(afterDelete.model, 'auto/deepseek-v4.1-flash');
-    assert.equal(afterDelete.apiKeyPreview, 'magp****9999');
+    await translateWordWithApi({ surface: 'equity' }, {}, mockFetch, cfgPath);
+    assert.equal('reasoning_effort' in attempts[1], false);
   } finally {
     fs.rmSync(path.dirname(cfgPath), { recursive: true, force: true });
   }

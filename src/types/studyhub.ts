@@ -160,6 +160,8 @@ export interface LookupResult {
 
 export type TranslationMode = 'auto_fallback' | 'always_api' | 'manual';
 
+export type ReasoningEffortSetting = 'auto' | 'omit' | 'none' | 'low' | 'medium' | 'high';
+
 export interface TranslationProfileSummary {
   id: string;
   name: string;
@@ -169,6 +171,7 @@ export interface TranslationProfileSummary {
   hasApiKey: boolean;
   apiKeyPreview?: string;
   configured: boolean;
+  reasoningEffort?: ReasoningEffortSetting;
 }
 
 export interface TranslationApiStatus {
@@ -181,6 +184,7 @@ export interface TranslationApiStatus {
   error?: string;
   activeProfileId?: string;
   profiles?: TranslationProfileSummary[];
+  reasoningEffort?: ReasoningEffortSetting;
 }
 
 export interface SaveTranslationConfigInput {
@@ -192,6 +196,7 @@ export interface SaveTranslationConfigInput {
   profileId?: string;
   profileName?: string;
   createNew?: boolean;
+  reasoningEffort?: ReasoningEffortSetting;
 }
 
 export interface FetchModelsInput {

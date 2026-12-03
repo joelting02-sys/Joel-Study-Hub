@@ -41,6 +41,7 @@ import type {
   FontScale,
   LookupResult,
   QuizResultFile,
+  ReasoningEffortSetting,
   SaveTranslationConfigInput,
   SpeechAccent,
   SpeechEngine,
@@ -123,6 +124,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
   const [modelInput, setModelInput] = useState(translationStatus?.model || '');
+  const [reasoningEffortInput, setReasoningEffortInput] = useState<ReasoningEffortSetting>(
+    translationStatus?.reasoningEffort || 'auto',
+  );
   const [detectedModels, setDetectedModels] = useState<string[]>([]);
   const [customModelMode, setCustomModelMode] = useState(false);
   const [detectingModels, setDetectingModels] = useState(false);
@@ -173,11 +177,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setProfileNameInput(target.name);
       setBaseUrlInput(target.baseUrl);
       setModelInput(target.model);
+      setReasoningEffortInput(target.reasoningEffort || 'auto');
     } else {
       setEditingProfileId(null);
       setProfileNameInput('');
       setBaseUrlInput((prev) => (prev ? prev : translationStatus.baseUrl || ''));
       setModelInput((prev) => (prev ? prev : translationStatus.model || ''));
+      setReasoningEffortInput(translationStatus.reasoningEffort || 'auto');
     }
   }, [translationStatus, isCreatingNew, editingProfileId]);
 
@@ -188,6 +194,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setBaseUrlInput('');
     setApiKeyInput('');
     setModelInput('');
+    setReasoningEffortInput('auto');
     setDetectedModels([]);
     setDetectNote('');
     setConfigError('');
@@ -204,6 +211,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setProfileNameInput(fallback.name);
       setBaseUrlInput(fallback.baseUrl);
       setModelInput(fallback.model);
+      setReasoningEffortInput(fallback.reasoningEffort || 'auto');
       setApiKeyInput('');
     }
     setConfigError('');
@@ -217,6 +225,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setProfileNameInput(target.name);
     setBaseUrlInput(target.baseUrl);
     setModelInput(target.model);
+    setReasoningEffortInput(target.reasoningEffort || 'auto');
     setApiKeyInput('');
     setDetectedModels([]);
     setDetectNote('');
@@ -239,6 +248,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         setProfileNameInput(active.name);
         setBaseUrlInput(active.baseUrl);
         setModelInput(active.model);
+        setReasoningEffortInput(active.reasoningEffort || 'auto');
         setApiKeyInput('');
         setConfigMsg(`已切换到「${active.name}」（${active.endpointHost || '未填地址'} · ${active.model || '未选模型'}）`);
       }
@@ -263,10 +273,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         setProfileNameInput(active.name);
         setBaseUrlInput(active.baseUrl);
         setModelInput(active.model);
+        setReasoningEffortInput(active.reasoningEffort || 'auto');
       } else {
         setProfileNameInput('');
         setBaseUrlInput('');
         setModelInput('');
+        setReasoningEffortInput('auto');
       }
       setApiKeyInput('');
       setConfigMsg('已删除该模型配置。');
@@ -335,6 +347,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         baseUrl: baseUrlInput.trim(),
         apiKey: apiKeyInput.trim() || undefined,
         model: modelInput.trim(),
+        reasoningEffort: reasoningEffortInput,
       });
       setIsCreatingNew(false);
       setEditingProfileId(next.activeProfileId || null);
@@ -342,6 +355,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setProfileNameInput(active?.name || '');
       setBaseUrlInput(next.baseUrl);
       setModelInput(next.model);
+      setReasoningEffortInput(active?.reasoningEffort || next.reasoningEffort || 'auto');
       setApiKeyInput('');
       setConfigMsg(
         next.configured
@@ -368,6 +382,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         profileName: profileNameInput.trim() || editingProfile.name,
         baseUrl: baseUrlInput.trim(),
         model: modelInput.trim(),
+        reasoningEffort: reasoningEffortInput,
         clearApiKey: true,
       });
       setApiKeyInput('');
@@ -392,6 +407,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         profileNameInput.trim() !== targetRef.name ||
         baseUrlInput.trim() !== targetRef.baseUrl ||
         modelInput.trim() !== targetRef.model ||
+        reasoningEffortInput !== (targetRef.reasoningEffort || 'auto') ||
         apiKeyInput.trim().length > 0;
       if (hasPendingChanges) {
         const saved = await onSaveTranslationConfig({
@@ -401,6 +417,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           baseUrl: baseUrlInput.trim(),
           apiKey: apiKeyInput.trim() || undefined,
           model: modelInput.trim(),
+          reasoningEffort: reasoningEffortInput,
         });
         setIsCreatingNew(false);
         setEditingProfileId(saved.activeProfileId || null);
@@ -408,6 +425,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         setProfileNameInput(active?.name || '');
         setBaseUrlInput(saved.baseUrl);
         setModelInput(saved.model);
+        setReasoningEffortInput(active?.reasoningEffort || saved.reasoningEffort || 'auto');
         setApiKeyInput('');
       }
       const res = await onTestTranslate({
@@ -944,6 +962,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             使用中
                           </span>
                         )}
+                        {p.reasoningEffort && p.reasoningEffort !== 'auto' && (
+                          <span className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                            effort: {p.reasoningEffort === 'omit' ? '无' : p.reasoningEffort}
+                          </span>
+                        )}
                       </div>
                       <p className="truncate font-mono text-xs text-slate-500 dark:text-slate-400">
                         {p.endpointHost || '未填地址'} · {p.model || '未选模型'} ·{' '}
@@ -1201,6 +1224,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 })()}
               </div>
             )}
+          </div>
+
+          {/* 思考强度（Reasoning Effort） */}
+          <div className="space-y-1.5">
+            <label
+              htmlFor="translate-reasoning-effort"
+              className="text-sm font-medium text-slate-800 dark:text-slate-200"
+            >
+              思考强度（Reasoning Effort）
+            </label>
+            <select
+              id="translate-reasoning-effort"
+              value={reasoningEffortInput}
+              onChange={(e) => setReasoningEffortInput(e.target.value as ReasoningEffortSetting)}
+              className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            >
+              <option value="auto">自动（按模型推荐；SubQ 自动不传）</option>
+              <option value="omit">无（不发送 effort 参数）</option>
+              <option value="none">none（关闭思考）</option>
+              <option value="low">low（低思考）</option>
+              <option value="medium">medium（中思考）</option>
+              <option value="high">high（高思考）</option>
+            </select>
+            <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              对 <span className="font-mono">SubQ</span> 等隐藏思考过程的极速模型，保持「自动」或选择「无」即可，软件也会自动跳过不兼容的 <span className="font-mono">temperature</span> 参数。
+            </p>
           </div>
 
           {/* 保存与一键测试 */}

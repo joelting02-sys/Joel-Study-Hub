@@ -355,6 +355,8 @@ pub struct TranslationProfileSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key_preview: Option<String>,
     pub configured: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -373,6 +375,8 @@ pub struct TranslationApiStatus {
     pub active_profile_id: Option<String>,
     #[serde(default)]
     pub profiles: Vec<TranslationProfileSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -391,6 +395,8 @@ pub struct SaveTranslationConfigInput {
     pub profile_name: Option<String>,
     #[serde(default)]
     pub create_new: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

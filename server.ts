@@ -125,6 +125,7 @@ async function startServer() {
         profileId?: unknown;
         profileName?: unknown;
         createNew?: unknown;
+        reasoningEffort?: unknown;
       };
       const status = saveTranslationConfig({
         baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : '',
@@ -134,6 +135,10 @@ async function startServer() {
         profileId: typeof body.profileId === 'string' ? body.profileId : undefined,
         profileName: typeof body.profileName === 'string' ? body.profileName : undefined,
         createNew: Boolean(body.createNew),
+        reasoningEffort:
+          typeof body.reasoningEffort === 'string'
+            ? (body.reasoningEffort as import('./src/types/studyhub.ts').ReasoningEffortSetting)
+            : undefined,
       });
       res.json(status);
     } catch (err) {

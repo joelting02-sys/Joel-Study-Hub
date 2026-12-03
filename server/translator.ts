@@ -13,6 +13,7 @@ import type {
   FetchModelsInput,
   FetchModelsResult,
   LookupResult,
+  ReasoningEffortSetting,
   SaveTranslationConfigInput,
   TranslateWordInput,
   TranslationApiStatus,
@@ -26,12 +27,14 @@ interface StoredTranslationProfile {
   baseUrl: string;
   apiKey: string;
   model: string;
+  reasoningEffort?: ReasoningEffortSetting;
 }
 
 interface StoredTranslationConfig {
   baseUrl?: string;
   apiKey?: string;
   model?: string;
+  reasoningEffort?: ReasoningEffortSetting;
   activeProfileId?: string;
   profiles?: StoredTranslationProfile[];
 }
@@ -41,6 +44,22 @@ interface ResolvedTranslatorConfig {
   endpointHost: string;
   apiKey: string;
   model: string;
+  reasoningEffort: ReasoningEffortSetting;
+}
+
+function normalizeReasoningEffort(raw: unknown): ReasoningEffortSetting {
+  const val = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (
+    val === 'omit' ||
+    val === 'none' ||
+    val === 'low' ||
+    val === 'medium' ||
+    val === 'high' ||
+    val === 'auto'
+  ) {
+    return val;
+  }
+  return 'auto';
 }
 
 const REQUEST_TIMEOUT_MS = 20_000;
@@ -191,7 +210,15 @@ function normalizeStoredConfig(cfg: StoredTranslationConfig): StoredTranslationC
           typeof p?.name === 'string' && p.name.trim()
             ? p.name.trim()
             : deriveProfileName(pBase, pModel);
-        return { id: pId, name: pName, baseUrl: pBase, apiKey: pKey, model: pModel };
+        const pEffort = normalizeReasoningEffort(p?.reasoningEffort);
+        return {
+          id: pId,
+          name: pName,
+          baseUrl: pBase,
+          apiKey: pKey,
+          model: pModel,
+          reasoningEffort: pEffort,
+        };
       })
     : [];
 
@@ -203,6 +230,7 @@ function normalizeStoredConfig(cfg: StoredTranslationConfig): StoredTranslationC
         baseUrl,
         apiKey,
         model,
+        reasoningEffort: normalizeReasoningEffort(cfg.reasoningEffort),
       },
     ];
   }
@@ -212,6 +240,7 @@ function normalizeStoredConfig(cfg: StoredTranslationConfig): StoredTranslationC
       baseUrl: '',
       apiKey: '',
       model: '',
+      reasoningEffort: 'auto',
       activeProfileId: undefined,
       profiles: [],
     };
@@ -223,6 +252,7 @@ function normalizeStoredConfig(cfg: StoredTranslationConfig): StoredTranslationC
     baseUrl: active.baseUrl,
     apiKey: active.apiKey,
     model: active.model,
+    reasoningEffort: normalizeReasoningEffort(active.reasoningEffort),
     activeProfileId: active.id,
     profiles,
   };
@@ -288,6 +318,7 @@ function summarizeProfile(p: StoredTranslationProfile): TranslationProfileSummar
     hasApiKey: Boolean(p.apiKey.trim()),
     apiKeyPreview: maskApiKey(p.apiKey),
     configured,
+    reasoningEffort: normalizeReasoningEffort(p.reasoningEffort),
   };
 }
 
@@ -328,6 +359,7 @@ export function saveTranslationConfig(
       baseUrl: normalizedBaseUrl,
       apiKey: nextKey,
       model,
+      reasoningEffort: normalizeReasoningEffort(input.reasoningEffort),
     });
     nextActiveId = newId;
   } else {
@@ -347,6 +379,10 @@ export function saveTranslationConfig(
         baseUrl: normalizedBaseUrl,
         apiKey: nextKey,
         model,
+        reasoningEffort:
+          input.reasoningEffort !== undefined
+            ? normalizeReasoningEffort(input.reasoningEffort)
+            : normalizeReasoningEffort(existing.reasoningEffort),
       };
     } else {
       const nextKey = input.clearApiKey
@@ -360,6 +396,7 @@ export function saveTranslationConfig(
         baseUrl: normalizedBaseUrl,
         apiKey: nextKey,
         model,
+        reasoningEffort: normalizeReasoningEffort(input.reasoningEffort),
       });
     }
     nextActiveId = targetId;
@@ -424,6 +461,7 @@ function readEffectiveConfig(
   const stored = readStoredConfig(configPath);
   const profiles = (stored.profiles || []).map(summarizeProfile);
   const activeProfileId = stored.activeProfileId;
+  const reasoningEffort = normalizeReasoningEffort(stored.reasoningEffort);
   const envBaseUrl = (env.TRANSLATE_API_BASE_URL || '').trim();
   const hasUsableEnvBaseUrl = /^https?:\/\//i.test(envBaseUrl);
 
@@ -446,6 +484,7 @@ function readEffectiveConfig(
         apiKeyPreview: maskApiKey(apiKey),
         activeProfileId,
         profiles,
+        reasoningEffort,
       },
     };
   }
@@ -463,6 +502,7 @@ function readEffectiveConfig(
         error: validation.error,
         activeProfileId,
         profiles,
+        reasoningEffort,
       },
     };
   }
@@ -475,6 +515,7 @@ function readEffectiveConfig(
       endpointHost: validation.url.host,
       apiKey,
       model,
+      reasoningEffort,
     },
     status: {
       configured: Boolean(normalizedBaseUrl && model),
@@ -485,6 +526,7 @@ function readEffectiveConfig(
       apiKeyPreview: maskApiKey(apiKey),
       activeProfileId,
       profiles,
+      reasoningEffort,
     },
   };
 }
@@ -1020,9 +1062,31 @@ function isDedicatedTranslationModel(model: string): boolean {
   );
 }
 
+export function supportsCustomTemperature(model: string): boolean {
+  const lower = model.trim().toLowerCase();
+  if (!lower) return true;
+  if (lower.includes('subq') || lower.includes('gpt-5')) {
+    return false;
+  }
+  const lastSegment = lower.split('/').pop() || lower;
+  if (
+    lastSegment.startsWith('o1') ||
+    lastSegment.startsWith('o3') ||
+    lastSegment.startsWith('o4')
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function pickFastReasoningEffort(model: string): 'none' | 'low' | undefined {
   const lower = model.trim().toLowerCase();
-  if (!lower || isDedicatedTranslationModel(lower) || lower.includes('hy4flash')) {
+  if (
+    !lower ||
+    isDedicatedTranslationModel(lower) ||
+    lower.includes('hy4flash') ||
+    lower.includes('subq')
+  ) {
     return undefined;
   }
   if (lower.includes('deepseek') && !lower.includes('-max')) {
@@ -1044,6 +1108,24 @@ export function pickFastReasoningEffort(model: string): 'none' | 'low' | undefin
     return 'low';
   }
   return undefined;
+}
+
+export function resolveReasoningEffort(
+  model: string,
+  setting?: ReasoningEffortSetting,
+): 'none' | 'low' | 'medium' | 'high' | undefined {
+  switch (setting) {
+    case 'omit':
+      return undefined;
+    case 'none':
+    case 'low':
+    case 'medium':
+    case 'high':
+      return setting;
+    case 'auto':
+    default:
+      return pickFastReasoningEffort(model);
+  }
 }
 
 async function postJsonWithTimeout(
@@ -1153,12 +1235,15 @@ export async function translateWordWithApi(
     }
   }
 
-  // 2. 标准 OpenAI 兼容 /chat/completions（专用翻译通道回退时仅发纯单词，通用大模型则附带精简词典提示并关闭不必要的推理思考）
+  // 2. 标准 OpenAI 兼容 /chat/completions（专用翻译通道回退时仅发纯单词，通用大模型则附带精简词典提示并自动适配 temperature 与思考强度）
   const chatUrl = buildApiPathUrl(config.baseUrl, 'chat/completions');
-  const reasoningEffort = dedicatedTranslator ? undefined : pickFastReasoningEffort(config.model);
+  const reasoningEffort = dedicatedTranslator
+    ? undefined
+    : resolveReasoningEffort(config.model, config.reasoningEffort);
   const shortSentence = sentence.slice(0, 240);
 
   const buildChatPayload = (
+    withTemperature: boolean,
     withReasoningControl: boolean,
     maxTokensOverride?: number,
   ): Record<string, unknown> => {
@@ -1178,7 +1263,7 @@ export async function translateWordWithApi(
       .join(' | ');
     const payload: Record<string, unknown> = {
       model: config.model,
-      temperature: 0.1,
+      ...(withTemperature ? { temperature: 0.1 } : {}),
       messages: [
         {
           role: 'system',
@@ -1197,6 +1282,8 @@ export async function translateWordWithApi(
         payload.max_tokens = maxTokensOverride ?? 800;
       } else if (reasoningEffort === 'low') {
         payload.max_tokens = maxTokensOverride ?? 1600;
+      } else {
+        payload.max_tokens = maxTokensOverride ?? 2400;
       }
     } else if (maxTokensOverride !== undefined) {
       payload.max_tokens = maxTokensOverride;
@@ -1204,16 +1291,34 @@ export async function translateWordWithApi(
     return payload;
   };
 
-  let usedReasoningControl = Boolean(reasoningEffort);
+  let useTemperature = !dedicatedTranslator && supportsCustomTemperature(config.model);
+  let useReasoningControl = Boolean(reasoningEffort);
   let chatResp = await postJsonWithTimeout(
     chatUrl,
     headers,
-    buildChatPayload(usedReasoningControl),
+    buildChatPayload(useTemperature, useReasoningControl),
     fetchImpl,
   );
-  if (!chatResp.ok && usedReasoningControl && (chatResp.status === 400 || chatResp.status === 422)) {
-    usedReasoningControl = false;
-    chatResp = await postJsonWithTimeout(chatUrl, headers, buildChatPayload(false), fetchImpl);
+  if (
+    !chatResp.ok &&
+    (useTemperature || useReasoningControl) &&
+    (chatResp.status === 400 || chatResp.status === 422)
+  ) {
+    const errLower = chatResp.rawText.toLowerCase();
+    const mentionsTemp = errLower.includes('temperature');
+    const mentionsEffort = errLower.includes('reasoning') || errLower.includes('effort');
+    if (mentionsTemp) useTemperature = false;
+    if (mentionsEffort) useReasoningControl = false;
+    if (!mentionsTemp && !mentionsEffort) {
+      useTemperature = false;
+      useReasoningControl = false;
+    }
+    chatResp = await postJsonWithTimeout(
+      chatUrl,
+      headers,
+      buildChatPayload(useTemperature, useReasoningControl),
+      fetchImpl,
+    );
   }
   if (!chatResp.ok) {
     const snippet = chatResp.rawText.slice(0, 240);
@@ -1225,18 +1330,18 @@ export async function translateWordWithApi(
       let retryResp = await postJsonWithTimeout(
         chatUrl,
         headers,
-        buildChatPayload(usedReasoningControl, 2400),
+        buildChatPayload(useTemperature, useReasoningControl, 2400),
         fetchImpl,
       );
       if (
         !retryResp.ok &&
-        usedReasoningControl &&
+        (useTemperature || useReasoningControl) &&
         (retryResp.status === 400 || retryResp.status === 422)
       ) {
         retryResp = await postJsonWithTimeout(
           chatUrl,
           headers,
-          buildChatPayload(false, 2400),
+          buildChatPayload(false, false, 2400),
           fetchImpl,
         );
       }
