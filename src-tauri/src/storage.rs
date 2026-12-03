@@ -2,9 +2,9 @@ use crate::dictionary::{
     build_dictionary_index, load_builtin_records, lookup_word, DictionaryIndex,
 };
 use crate::models::{
-    AddVocabInput, AddVocabResponse, EcdictRecord, FolderStatus, LookupOptionsInput, LookupResult,
-    QuizFile, QuizResultFile, StorageChangeEvent, UpdateVocabPatch, VocabEntry, VocabFile,
-    VocabInboxFile, VocabInboxItem,
+    AddVocabInput, AddVocabResponse, EcdictRecord, FlashcardDeckFile, FolderStatus,
+    LookupOptionsInput, LookupResult, QuizFile, QuizResultFile, StorageChangeEvent,
+    UpdateVocabPatch, VocabEntry, VocabFile, VocabInboxFile, VocabInboxItem,
 };
 use crate::vocab::{
     add_or_increment_vocab, calculate_next_review, export_vocab_to_markdown, format_today_ymd,
@@ -157,9 +157,10 @@ impl StudyHubStorage {
         &self.config_path
     }
 
-    pub fn watch_dirs(&self) -> (PathBuf, PathBuf, PathBuf) {
+    pub fn watch_dirs(&self) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
         (
             self.data_dir.join("quizzes"),
+            self.data_dir.join("flashcards"),
             self.data_dir.join("vocab_inbox"),
             self.data_dir.join("dict"),
         )
@@ -170,7 +171,7 @@ impl StudyHubStorage {
     }
 
     fn initialize_data_dir(&mut self) {
-        let subdirs = ["vocab_inbox", "quizzes", "results", "dict", "exports"];
+        let subdirs = ["vocab_inbox", "quizzes", "flashcards", "results", "dict", "exports"];
         let _ = fs::create_dir_all(&self.data_dir);
         for sub in subdirs {
             let _ = fs::create_dir_all(self.data_dir.join(sub));
@@ -633,6 +634,62 @@ impl StudyHubStorage {
         quizzes
     }
 
+    fn normalize_flashcard_deck(mut raw: FlashcardDeckFile, filename: String) -> FlashcardDeckFile {
+        if raw.title.trim().is_empty() {
+            raw.title = raw.deck_id.clone();
+        }
+        raw.subject = normalize_subject(Some(&raw.subject));
+        raw.cards
+            .retain(|c| !c.front.trim().is_empty() && !c.back.trim().is_empty());
+        for (idx, c) in raw.cards.iter_mut().enumerate() {
+            if c.id.trim().is_empty() {
+                c.id = format!("c{}", idx + 1);
+            }
+        }
+        raw.filename = Some(filename);
+        raw
+    }
+
+    pub fn list_flashcards(&self) -> Vec<FlashcardDeckFile> {
+        let flashcards_dir = self.data_dir.join("flashcards");
+        let Ok(entries) = fs::read_dir(&flashcards_dir) else {
+            return Vec::new();
+        };
+
+        let mut files: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                if !p.is_file() {
+                    return None;
+                }
+                let name = p.file_name()?.to_str()?.to_string();
+                let lower = name.to_lowercase();
+                if lower.ends_with(".json") && !lower.contains(".tmp.") {
+                    Some(name)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        files.sort();
+
+        let mut decks = Vec::new();
+        for f in files {
+            if let Ok(raw) = fs::read_to_string(flashcards_dir.join(&f)) {
+                if let Ok(parsed) = serde_json::from_str::<FlashcardDeckFile>(&raw) {
+                    if !parsed.deck_id.is_empty() && !parsed.cards.is_empty() {
+                        let normalized = Self::normalize_flashcard_deck(parsed, f);
+                        if !normalized.cards.is_empty() {
+                            decks.push(normalized);
+                        }
+                    }
+                }
+            }
+        }
+        decks
+    }
+
     pub fn import_quiz(
         &mut self,
         filename: &str,
@@ -722,6 +779,7 @@ impl StudyHubStorage {
         let learning_count = vocab.words.iter().filter(|w| w.status == "learning").count();
         let learned_count = vocab.words.iter().filter(|w| w.status == "learned").count();
         let quizzes = self.list_quizzes();
+        let flashcards = self.list_flashcards();
         let results = self.list_results();
         let export_path = self.data_dir.join("exports").join("单词库.md");
 
@@ -733,6 +791,7 @@ impl StudyHubStorage {
             learning_count,
             learned_count,
             quiz_count: quizzes.len(),
+            flashcard_deck_count: flashcards.len(),
             result_count: results.len(),
             ecdict_entries_count: self.dict_index.by_word.len(),
             has_external_ecdict: self.has_external_ecdict,
@@ -830,5 +889,20 @@ mod tests {
         assert_eq!(added, 1);
         assert_eq!(vocab.words.len(), 1);
         assert!(!data_dir.join("vocab_inbox").join("batch.json").exists());
+
+        // Agent drops a flashcard deck
+        assert_eq!(store.list_flashcards().len(), 0);
+        let deck_json = serde_json::json!({
+            "deck_id": "rust-fc-1",
+            "title": "Rust Flashcards",
+            "subject": "Information Systems & Organisations",
+            "cards": [
+                { "id": "c1", "front": "What is ERP?", "back": "Enterprise Resource Planning" }
+            ]
+        })
+        .to_string();
+        atomic_write_file(&data_dir.join("flashcards").join("rust-fc-1.json"), &deck_json).unwrap();
+        assert_eq!(store.list_flashcards().len(), 1);
+        assert_eq!(store.get_status().flashcard_deck_count, 1);
     }
 }

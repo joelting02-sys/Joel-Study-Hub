@@ -8,11 +8,11 @@ pub mod vocab;
 
 use models::{
     ActionResult, AddVocabInput, AddVocabResponse, AppUpdateState, ExportMarkdownResponse,
-    FetchModelsInput, FetchModelsResult, FolderStatus, ImportInboxResponse, ImportQuizResponse,
-    LookupOptionsInput, LookupResult, PickDataDirResponse, QuizFile, QuizResultFile,
-    QuizzesResponse, ResultsResponse, SaveResultResponse, SaveTranslationConfigInput,
-    StorageChangeEvent, TranslateWordInput, TranslationApiStatus, TtsAudioInput, TtsAudioResult,
-    UpdateVocabPatch, VocabFile, VocabInboxFile,
+    FetchModelsInput, FetchModelsResult, FlashcardsResponse, FolderStatus, ImportInboxResponse,
+    ImportQuizResponse, LookupOptionsInput, LookupResult, PickDataDirResponse, QuizFile,
+    QuizResultFile, QuizzesResponse, ResultsResponse, SaveResultResponse,
+    SaveTranslationConfigInput, StorageChangeEvent, TranslateWordInput, TranslationApiStatus,
+    TtsAudioInput, TtsAudioResult, UpdateVocabPatch, VocabFile, VocabInboxFile,
 };
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::Path;
@@ -39,7 +39,7 @@ fn restart_watcher(
     storage: &Arc<Mutex<StudyHubStorage>>,
     watcher_slot: &Mutex<Option<RecommendedWatcher>>,
 ) {
-    let (quizzes_dir, inbox_dir, dict_dir) = {
+    let (quizzes_dir, flashcards_dir, inbox_dir, dict_dir) = {
         let guard = storage.lock().unwrap();
         guard.watch_dirs()
     };
@@ -47,9 +47,11 @@ fn restart_watcher(
     let app_handle = app.clone();
     let storage_ref = Arc::clone(storage);
     let last_quiz_emit = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(10)));
+    let last_flashcard_emit = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(10)));
     let last_dict_emit = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(10)));
 
     let quizzes_watch = quizzes_dir.clone();
+    let flashcards_watch = flashcards_dir.clone();
     let inbox_watch = inbox_dir.clone();
     let dict_watch = dict_dir.clone();
 
@@ -64,11 +66,13 @@ fn restart_watcher(
             handle_fs_event(
                 &path,
                 &quizzes_dir,
+                &flashcards_dir,
                 &inbox_dir,
                 &dict_dir,
                 &storage_ref,
                 &app_handle,
                 &last_quiz_emit,
+                &last_flashcard_emit,
                 &last_dict_emit,
             );
         }
@@ -76,6 +80,7 @@ fn restart_watcher(
 
     if let Ok(mut watcher) = watcher_res {
         let _ = watcher.watch(&quizzes_watch, RecursiveMode::NonRecursive);
+        let _ = watcher.watch(&flashcards_watch, RecursiveMode::NonRecursive);
         let _ = watcher.watch(&inbox_watch, RecursiveMode::NonRecursive);
         let _ = watcher.watch(&dict_watch, RecursiveMode::NonRecursive);
         let mut slot = watcher_slot.lock().unwrap();
@@ -87,11 +92,13 @@ fn restart_watcher(
 fn handle_fs_event(
     path: &Path,
     quizzes_dir: &Path,
+    flashcards_dir: &Path,
     inbox_dir: &Path,
     dict_dir: &Path,
     storage: &Arc<Mutex<StudyHubStorage>>,
     app: &AppHandle,
     last_quiz_emit: &Arc<Mutex<Instant>>,
+    last_flashcard_emit: &Arc<Mutex<Instant>>,
     last_dict_emit: &Arc<Mutex<Instant>>,
 ) {
     let lower = path.to_string_lossy().to_lowercase();
@@ -121,6 +128,22 @@ fn handle_fs_event(
                 StorageChangeEvent {
                     event_type: "quizzes_updated".to_string(),
                     message: Some("检测到测验文件更新".to_string()),
+                    added_count: None,
+                },
+            );
+        }
+    } else if path.starts_with(flashcards_dir) && lower.ends_with(".json") {
+        let mut last = last_flashcard_emit.lock().unwrap();
+        if last.elapsed() >= Duration::from_millis(250) {
+            *last = Instant::now();
+            if let Ok(mut guard) = storage.lock() {
+                guard.touch_synced();
+            }
+            emit_storage_event(
+                app,
+                StorageChangeEvent {
+                    event_type: "flashcards_updated".to_string(),
+                    message: Some("检测到闪卡文件更新".to_string()),
                     added_count: None,
                 },
             );
@@ -171,6 +194,14 @@ fn set_data_dir(
         &app,
         StorageChangeEvent {
             event_type: "quizzes_updated".to_string(),
+            message: None,
+            added_count: None,
+        },
+    );
+    emit_storage_event(
+        &app,
+        StorageChangeEvent {
+            event_type: "flashcards_updated".to_string(),
             message: None,
             added_count: None,
         },
@@ -354,6 +385,13 @@ fn import_inbox(
 fn get_quizzes(state: State<'_, AppState>) -> QuizzesResponse {
     QuizzesResponse {
         quizzes: state.storage.lock().unwrap().list_quizzes(),
+    }
+}
+
+#[tauri::command]
+fn get_flashcards(state: State<'_, AppState>) -> FlashcardsResponse {
+    FlashcardsResponse {
+        decks: state.storage.lock().unwrap().list_flashcards(),
     }
 }
 
@@ -583,6 +621,7 @@ pub fn run() {
             export_markdown,
             import_inbox,
             get_quizzes,
+            get_flashcards,
             import_quiz,
             get_results,
             save_result,

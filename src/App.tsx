@@ -7,6 +7,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookOpen,
   ClipboardCheck,
   Layers,
   Library,
@@ -21,6 +22,7 @@ import type {
   AppPreferences,
   AppUpdateState,
   FetchModelsInput,
+  FlashcardDeckFile,
   FolderStatus,
   LookupResult,
   QuizFile,
@@ -55,11 +57,12 @@ import {
   type ActiveLookupState,
 } from './components/WordLookupPopover';
 import { QuizView } from './components/QuizView';
+import { FlashcardsView } from './components/FlashcardsView';
 import { VocabView } from './components/VocabView';
 import { ReviewView } from './components/ReviewView';
 import { SettingsView } from './components/SettingsView';
 
-type NavTab = 'quiz' | 'vocab' | 'review' | 'settings';
+type NavTab = 'quiz' | 'flashcards' | 'vocab' | 'review' | 'settings';
 
 const PREFS_STORAGE_KEY = 'studyhub_preferences_v1';
 
@@ -114,6 +117,7 @@ export default function App() {
   const [preferences, setPreferences] = useState<AppPreferences>(loadPreferences);
   const [words, setWords] = useState<VocabEntry[]>([]);
   const [quizzes, setQuizzes] = useState<QuizFile[]>([]);
+  const [flashcards, setFlashcards] = useState<FlashcardDeckFile[]>([]);
   const [results, setResults] = useState<QuizResultFile[]>([]);
   const [folderStatus, setFolderStatus] = useState<FolderStatus | null>(null);
   const [translationStatus, setTranslationStatus] = useState<TranslationApiStatus | null>(null);
@@ -187,9 +191,10 @@ export default function App() {
   const refreshAll = useCallback(async () => {
     setLoadError('');
     try {
-      const [vocabRes, quizRes, resultRes, statusRes, tStatus, fileCache] = await Promise.all([
+      const [vocabRes, quizRes, flashcardRes, resultRes, statusRes, tStatus, fileCache] = await Promise.all([
         studyhubApi.getVocab(),
         studyhubApi.getQuizzes(),
+        studyhubApi.getFlashcards().catch(() => ({ decks: [] as FlashcardDeckFile[] })),
         studyhubApi.getResults(),
         studyhubApi.getStatus(),
         studyhubApi.getTranslationStatus(),
@@ -200,6 +205,7 @@ export default function App() {
       }
       setWords(vocabRes.words);
       setQuizzes(quizRes.quizzes);
+      setFlashcards(flashcardRes.decks);
       setResults(resultRes.results);
       setFolderStatus(statusRes);
       setTranslationStatus(tStatus);
@@ -237,6 +243,9 @@ export default function App() {
     const unsubEvents = studyhubApi.subscribeEvents((data) => {
       if (data.type === 'quizzes_updated') {
         void studyhubApi.getQuizzes().then((r) => setQuizzes(r.quizzes)).catch(() => {});
+        void studyhubApi.getStatus().then(setFolderStatus).catch(() => {});
+      } else if (data.type === 'flashcards_updated') {
+        void studyhubApi.getFlashcards().then((r) => setFlashcards(r.decks)).catch(() => {});
         void studyhubApi.getStatus().then(setFolderStatus).catch(() => {});
       } else if (data.type === 'vocab_updated' || data.type === 'inbox_merged') {
         void studyhubApi.getVocab().then((r) => setWords(r.words)).catch(() => {});
@@ -845,6 +854,7 @@ export default function App() {
     count?: number;
   }> = [
     { id: 'quiz', label: '测验', icon: ClipboardCheck, count: quizzes.length },
+    { id: 'flashcards', label: '闪卡', icon: BookOpen, count: flashcards.length },
     { id: 'vocab', label: '单词库', icon: Library, count: learningCount },
     { id: 'review', label: '复习', icon: Layers, count: dueReviewCount },
     { id: 'settings', label: '设置', icon: Settings },
@@ -1060,6 +1070,16 @@ export default function App() {
                 isPopoverOpen={Boolean(activeLookup)}
                 onWordClick={(p) => void handleWordClick(p)}
                 onSaveResult={handleSaveResult}
+              />
+            )}
+
+            {activeTab === 'flashcards' && (
+              <FlashcardsView
+                decks={flashcards}
+                vocabLookupMap={vocabLookupMap}
+                fontScale={preferences.fontScale}
+                isPopoverOpen={Boolean(activeLookup)}
+                onWordClick={(p) => void handleWordClick(p)}
               />
             )}
 

@@ -1,0 +1,576 @@
+/**
+ * 闪卡学习模式页面
+ * - 自动读取 StudyHub/flashcards/*.json（支持实时监听更新）
+ * - 二级科目导航：全部科目 → 指定科目下的闪卡套组列表 → 背卡翻页
+ * - 正面与背面均支持点词查义、本句中文翻译、发音与划词工具栏
+ * - 支持空格翻面、左右方向键切换、1/2 快速标记「还需复习 / 已掌握」、随机打乱与错题重刷
+ */
+
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  BookOpen,
+  CheckCircle2,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  FolderOpen,
+  RotateCcw,
+  Shuffle,
+} from 'lucide-react';
+import type {
+  FlashcardDeckFile,
+  FlashcardItem,
+  FontScale,
+  SubjectCode,
+  VocabEntry,
+} from '../types/studyhub';
+import type { WordClickPayload } from './InteractiveText';
+import { MarkdownContent } from './MarkdownContent';
+
+interface FlashcardsViewProps {
+  decks: FlashcardDeckFile[];
+  vocabLookupMap: Map<string, VocabEntry>;
+  fontScale: FontScale;
+  isPopoverOpen: boolean;
+  onWordClick: (payload: WordClickPayload) => void;
+}
+
+const READING_SIZE_CLASS: Record<FontScale, string> = {
+  normal: 'text-[17px] leading-[1.75]',
+  large: 'text-[19px] leading-[1.8]',
+  xlarge: 'text-[21px] leading-[1.85]',
+};
+
+function shuffleArray<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
+  decks,
+  vocabLookupMap,
+  fontScale,
+  isPopoverOpen,
+  onWordClick,
+}) => {
+  const [selectedSubject, setSelectedSubject] = useState<SubjectCode | null>(null);
+  const [activeDeck, setActiveDeck] = useState<FlashcardDeckFile | null>(null);
+  const [sessionCards, setSessionCards] = useState<FlashcardItem[]>([]);
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [isFlipped, setIsFlipped] = useState(false);
+  const [isShuffled, setIsShuffled] = useState(false);
+  const [masteredIds, setMasteredIds] = useState<string[]>([]);
+  const [needsReviewIds, setNeedsReviewIds] = useState<string[]>([]);
+  const [sessionDone, setSessionDone] = useState(false);
+
+  const subjectGroups = useMemo(() => {
+    const map = new Map<
+      SubjectCode,
+      {
+        subject: SubjectCode;
+        decks: FlashcardDeckFile[];
+        totalCards: number;
+      }
+    >();
+    for (const d of decks) {
+      const subj = d.subject || '未分类';
+      let group = map.get(subj);
+      if (!group) {
+        group = { subject: subj, decks: [], totalCards: 0 };
+        map.set(subj, group);
+      }
+      group.decks.push(d);
+      group.totalCards += d.cards.length;
+    }
+    return Array.from(map.values());
+  }, [decks]);
+
+  useEffect(() => {
+    if (selectedSubject !== null && !subjectGroups.some((g) => g.subject === selectedSubject)) {
+      setSelectedSubject(null);
+    }
+  }, [selectedSubject, subjectGroups]);
+
+  const startDeck = useCallback(
+    (deck: FlashcardDeckFile, subsetCards?: FlashcardItem[], shuffleMode = false) => {
+      const baseCards = subsetCards && subsetCards.length > 0 ? subsetCards : deck.cards;
+      setActiveDeck(deck);
+      setSessionCards(shuffleMode ? shuffleArray(baseCards) : [...baseCards]);
+      setCurrentIndex(0);
+      setIsFlipped(false);
+      setIsShuffled(shuffleMode);
+      setMasteredIds([]);
+      setNeedsReviewIds([]);
+      setSessionDone(false);
+    },
+    [],
+  );
+
+  const toggleShuffle = useCallback(() => {
+    if (!activeDeck) return;
+    const nextShuffled = !isShuffled;
+    const nextOrder = nextShuffled ? shuffleArray(sessionCards) : [...activeDeck.cards];
+    setSessionCards(nextOrder);
+    setCurrentIndex(0);
+    setIsFlipped(false);
+    setIsShuffled(nextShuffled);
+    setMasteredIds([]);
+    setNeedsReviewIds([]);
+    setSessionDone(false);
+  }, [activeDeck, isShuffled, sessionCards]);
+
+  const currentCard = activeDeck && !sessionDone ? sessionCards[currentIndex] ?? null : null;
+
+  const goPrev = useCallback(() => {
+    if (!activeDeck || currentIndex <= 0) return;
+    setCurrentIndex((i) => i - 1);
+    setIsFlipped(false);
+  }, [activeDeck, currentIndex]);
+
+  const goNext = useCallback(() => {
+    if (!activeDeck) return;
+    if (currentIndex + 1 < sessionCards.length) {
+      setCurrentIndex((i) => i + 1);
+      setIsFlipped(false);
+    } else {
+      setSessionDone(true);
+    }
+  }, [activeDeck, currentIndex, sessionCards.length]);
+
+  const markCard = useCallback(
+    (mastered: boolean) => {
+      if (!currentCard) return;
+      const cid = currentCard.id;
+      if (mastered) {
+        setMasteredIds((prev) => (prev.includes(cid) ? prev : [...prev, cid]));
+        setNeedsReviewIds((prev) => prev.filter((id) => id !== cid));
+      } else {
+        setNeedsReviewIds((prev) => (prev.includes(cid) ? prev : [...prev, cid]));
+        setMasteredIds((prev) => prev.filter((id) => id !== cid));
+      }
+      goNext();
+    },
+    [currentCard, goNext],
+  );
+
+  // 键盘快捷键：Space 翻面，左右方向键切卡，1/2 标记
+  useEffect(() => {
+    if (!activeDeck || sessionDone || !currentCard) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      if (isPopoverOpen) return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setIsFlipped((prev) => !prev);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        goPrev();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        goNext();
+      } else if (isFlipped && e.key === '1') {
+        e.preventDefault();
+        markCard(false);
+      } else if (isFlipped && e.key === '2') {
+        e.preventDefault();
+        markCard(true);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activeDeck, sessionDone, currentCard, isPopoverOpen, isFlipped, goPrev, goNext, markCard]);
+
+  // ==================== 视图 1：本轮背卡总结 ====================
+  if (activeDeck && sessionDone) {
+    const reviewSubset = sessionCards.filter((c) => needsReviewIds.includes(c.id));
+    return (
+      <div className="mx-auto max-w-4xl space-y-8">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-5 dark:border-slate-800">
+          <div>
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              {activeDeck.subject} · 本轮闪卡完成
+            </p>
+            <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+              {activeDeck.title}
+            </h1>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            {reviewSubset.length > 0 && (
+              <button
+                type="button"
+                onClick={() => startDeck(activeDeck, reviewSubset, false)}
+                className="inline-flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-800 transition-colors hover:bg-amber-100 whitespace-nowrap dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300 dark:hover:bg-amber-950/70"
+              >
+                <RotateCcw className="h-4 w-4" />
+                <span>只复习未掌握的 {reviewSubset.length} 张</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => startDeck(activeDeck, undefined, false)}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <RotateCcw className="h-4 w-4" />
+              <span>重新开始整套</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveDeck(null);
+                setSessionDone(false);
+              }}
+              className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>返回闪卡列表</span>
+            </button>
+          </div>
+        </div>
+
+        <section className="grid grid-cols-1 gap-6 rounded-xl border border-slate-200 bg-white p-6 sm:grid-cols-3 dark:border-slate-800 dark:bg-[#131C31]">
+          <div>
+            <p className="text-sm text-slate-500 dark:text-slate-400">本轮卡片总数</p>
+            <p className="mt-2 font-mono text-4xl font-bold tabular-nums text-slate-900 dark:text-slate-50">
+              {sessionCards.length}
+            </p>
+          </div>
+          <div>
+            <p className="text-sm text-slate-500 dark:text-slate-400">已掌握</p>
+            <p className="mt-2 font-mono text-4xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+              {masteredIds.length}
+            </p>
+          </div>
+          <div>
+            <p className="text-sm text-slate-500 dark:text-slate-400">还需复习</p>
+            <p className="mt-2 font-mono text-4xl font-bold tabular-nums text-amber-600 dark:text-amber-400">
+              {needsReviewIds.length}
+            </p>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  // ==================== 视图 2：背卡翻面进行中 ====================
+  if (activeDeck && currentCard) {
+    const progressPercent = Math.round(((currentIndex + 1) / sessionCards.length) * 100);
+    const cardSource = `${activeDeck.title} · C${currentIndex + 1}`;
+
+    return (
+      <div className="mx-auto max-w-4xl space-y-6">
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <button
+              type="button"
+              onClick={() => setActiveDeck(null)}
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>返回列表</span>
+            </button>
+
+            <div className="flex flex-wrap items-center gap-3 text-sm text-slate-600 dark:text-slate-300">
+              <span className="font-medium text-slate-900 dark:text-slate-100">
+                {activeDeck.title}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">
+                第 {currentIndex + 1} / {sessionCards.length} 张
+              </span>
+              <button
+                type="button"
+                onClick={toggleShuffle}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  isShuffled
+                    ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
+                    : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Shuffle className="h-3.5 w-3.5" />
+                <span>{isShuffled ? '已打乱' : '随机打乱'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => startDeck(activeDeck, undefined, false)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>重置</span>
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800"
+            role="progressbar"
+            aria-valuenow={progressPercent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="闪卡进度"
+          >
+            <div
+              className="h-full rounded-full bg-blue-600 transition-transform duration-200 dark:bg-blue-500"
+              style={{ width: `${progressPercent}%` }}
+            />
+          </div>
+        </div>
+
+        {/* 闪卡主面板 */}
+        <div
+          onClick={(e) => {
+            const target = e.target as HTMLElement;
+            if (target.closest('button') || target.closest('[data-study-word]')) return;
+            const sel = window.getSelection()?.toString().trim();
+            if (sel) return;
+            setIsFlipped((prev) => !prev);
+          }}
+          className="cursor-pointer rounded-xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-[#131C31]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <span>
+              正面 · 问题（点单词查义 · 点击卡片空白处或按空格翻面）
+            </span>
+            {currentCard.source && <span>{currentCard.source}</span>}
+          </div>
+
+          <div
+            data-study-selectable="true"
+            data-study-source={cardSource}
+            data-study-subject={activeDeck.subject}
+            className={`mt-5 font-medium text-slate-900 dark:text-slate-50 ${READING_SIZE_CLASS[fontScale]}`}
+          >
+            <MarkdownContent
+              text={currentCard.front}
+              interactive
+              glossary={activeDeck.glossary}
+              source={cardSource}
+              subject={activeDeck.subject}
+              vocabLookupMap={vocabLookupMap}
+              onWordClick={onWordClick}
+            />
+          </div>
+
+          {isFlipped && (
+            <div className="mt-6 border-t border-slate-200 pt-6 dark:border-slate-800">
+              <div className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                背面 · 答案
+              </div>
+              <div
+                data-study-selectable="true"
+                data-study-source={cardSource}
+                data-study-subject={activeDeck.subject}
+                className={`mt-3 text-slate-800 dark:text-slate-100 ${READING_SIZE_CLASS[fontScale]}`}
+              >
+                <MarkdownContent
+                  text={currentCard.back}
+                  interactive
+                  glossary={activeDeck.glossary}
+                  source={cardSource}
+                  subject={activeDeck.subject}
+                  vocabLookupMap={vocabLookupMap}
+                  onWordClick={onWordClick}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* 底部控制栏 */}
+          <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-5 dark:border-slate-800">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={currentIndex === 0}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  goPrev();
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                <span>上一张</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsFlipped((prev) => !prev);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                {isFlipped ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                <span>{isFlipped ? '收起答案 (空格)' : '显示答案 (空格)'}</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {isFlipped ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      markCard(false);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-800 transition-colors hover:bg-amber-100 whitespace-nowrap dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300 dark:hover:bg-amber-950/70"
+                  >
+                    <span>还需复习 (1)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      markCard(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 whitespace-nowrap dark:bg-emerald-500 dark:hover:bg-emerald-600"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    <span>已掌握 (2)</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    goNext();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+                >
+                  <span>{currentIndex + 1 < sessionCards.length ? '下一张' : '结束本轮'}</span>
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== 视图 3B：指定科目下的闪卡套组列表 ====================
+  const activeGroup = selectedSubject
+    ? subjectGroups.find((g) => g.subject === selectedSubject) ?? null
+    : null;
+
+  if (activeGroup) {
+    return (
+      <div className="mx-auto max-w-5xl space-y-6">
+        <div className="space-y-3 border-b border-slate-200 pb-5 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setSelectedSubject(null)}
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span>返回全部科目</span>
+          </button>
+
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+              {activeGroup.subject}
+            </h1>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+              {activeGroup.decks.length} 套闪卡 · 共 {activeGroup.totalCards} 张
+            </p>
+          </div>
+        </div>
+
+        <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-[#131C31]">
+          {activeGroup.decks.map((deck) => (
+            <div
+              key={deck.deck_id}
+              className="flex flex-col justify-between gap-4 p-6 sm:flex-row sm:items-center"
+            >
+              <div className="min-w-0 space-y-1.5">
+                <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-50">
+                  {deck.title}
+                </h2>
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-slate-500 dark:text-slate-400">
+                  <span className="font-medium text-slate-700 dark:text-slate-300">
+                    {deck.subject}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">{deck.cards.length} 张卡片</span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => startDeck(deck)}
+                className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+              >
+                <BookOpen className="h-4 w-4" />
+                <span>开始背卡</span>
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== 视图 3A：全部科目入口 ====================
+  return (
+    <div className="mx-auto max-w-5xl space-y-6">
+      <div className="border-b border-slate-200 pb-5 dark:border-slate-800">
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+          全部科目
+        </h1>
+        <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+          选择一个科目进入对应的闪卡列表 · 自动监听本地 flashcards/ 文件夹
+        </p>
+      </div>
+
+      {decks.length === 0 ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-[#131C31]">
+          <p className="text-base font-medium text-slate-800 dark:text-slate-200">
+            暂无闪卡
+          </p>
+          <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
+            正在实时监听本地 <span className="font-mono">flashcards/</span> 目录，写入闪卡 JSON 后会自动出现在这里。
+          </p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          {subjectGroups.map((group) => (
+            <button
+              key={group.subject}
+              type="button"
+              onClick={() => setSelectedSubject(group.subject)}
+              className="group flex items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-6 text-left transition-colors hover:border-blue-400 hover:bg-slate-50/70 dark:border-slate-800 dark:bg-[#131C31] dark:hover:border-blue-500/60 dark:hover:bg-slate-800/40"
+            >
+              <div className="min-w-0 space-y-1.5">
+                <div className="flex items-center gap-2.5">
+                  <FolderOpen className="h-5 w-5 shrink-0 text-blue-600 dark:text-blue-400" />
+                  <h2 className="truncate text-lg font-semibold text-slate-900 dark:text-slate-50">
+                    {group.subject}
+                  </h2>
+                </div>
+                <p className="text-sm text-slate-500 dark:text-slate-400 tabular-nums">
+                  {group.decks.length} 套闪卡 · 共 {group.totalCards} 张
+                </p>
+              </div>
+              <ChevronRight className="h-5 w-5 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-blue-600 dark:text-slate-500 dark:group-hover:text-blue-400" />
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};

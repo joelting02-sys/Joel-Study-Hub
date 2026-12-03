@@ -13,6 +13,7 @@ Default Windows path: `C:\Users\<username>\Documents\StudyHub\` (or the custom p
 | Path | Agent Permission | Purpose |
 | --- | --- | --- |
 | `quizzes/*.json` | **WRITE** | Put new quiz files here. StudyHub detects them live without restart. |
+| `flashcards/*.json` | **WRITE** | Put new flashcard deck files here. StudyHub detects them live without restart. |
 | `vocab_inbox/*.json` | **WRITE** | Suggest new vocabulary here. StudyHub deduplicates, merges into `vocab.json`, updates `exports/单词库.md`, and **automatically deletes** the inbox file. |
 | `vocab.json` | **READ-ONLY** | Joel's vocabulary database. **NEVER write directly to `vocab.json`** (StudyHub is the sole writer). Read it to see `learning` vs `learned` words and high `lookup_count` weak spots. |
 | `results/*.json` | **READ-ONLY** | Written automatically by StudyHub each time Joel finishes a quiz. Read these to analyze mistakes, skipped questions, hints used, and `words_looked_up`. |
@@ -65,17 +66,22 @@ Write UTF-8 JSON with the following structure:
 ```
 
 ### Field Rules
-- `subject`: Any subject/course string defined by the Agent (defaults to `"未分类"` if omitted). Subject filter tabs appear dynamically from your files.
+- `subject`: Use the **full course name** (e.g., `"Business English"`, `"Business Organisations"`, `"Entrepreneurship Skills"`, `"Information Systems & Organisations"`) rather than short abbreviations (`BE`, `BO`, `ES`, `ICT`). Subject cards appear dynamically from your files.
 - `pass_rate`: Number 0–100 (defaults to `80` if omitted).
 - `glossary`: Optional key-value map of domain phrases (lowercase recommended). Click-to-translate prioritizes `glossary` with **longest-phrase match first**.
 - `questions[].type`: Only `"multiple_choice"` (4 options) or `"true_false"` (`["True", "False"]`).
 - `questions[].correct_index`: 0-based integer index into `options`.
 
 ### Question Formatting & Markdown Rules (Important — Strictly Follow)
-StudyHub renders `stem`, `options`, `hint`, and `explanation_zh` using a native Markdown AST renderer. Do **not** pack multi-step or multi-item text onto a single line, and do **not** leave raw unclosed symbols exposed:
+StudyHub renders `stem`, `options`, `hint`, and `explanation_zh` using a native Markdown AST renderer.
 
-1. **Multi-Step & Numbered List Line Breaks（步骤与编号必须逐行换行）**:
-   - Whenever a `stem`, `option`, `hint`, or `explanation_zh` contains multiple steps or numbered points (`Step 1` / `步骤 1` / `1.` / `2.` / `3.` / `4.`), **NEVER** string them together in one sentence or separate them inline with semicolons (`;`).
+1. **Concise English-Only Options（选项仅英文且简短单行，无需滚动即可看完）**:
+   - `options` MUST be **English-only** — **NEVER** include Chinese translations or `\n【中文】` blocks inside `options`. Joel can click any English word in an option to see both the word's meaning and the full-sentence Chinese translation.
+   - Keep every option **short and on a single line** (target **≤ 100 characters**, no `\n` multi-line lists or sub-bullets inside `options`) so all 4 options and the stem fit comfortably on one screen without vertical scrolling.
+   - Put detailed multi-line breakdowns and bilingual `【中文】` explanations inside `explanation_zh` (or `stem`/`hint` when necessary), never inside `options`.
+
+2. **Multi-Step & Numbered List Line Breaks（解析/题干中的步骤与编号逐行换行）**:
+   - Whenever a `stem`, `hint`, or `explanation_zh` contains multiple steps or numbered points (`Step 1` / `步骤 1` / `1.` / `2.` / `3.` / `4.`), **NEVER** string them together in one sentence or separate them inline with semicolons (`;`).
    - Always put **each step or item on its own line** (`\n`):
      ```markdown
      1. Define the objective
@@ -91,25 +97,10 @@ StudyHub renders `stem`, `options`, `hint`, and `explanation_zh` using a native 
      步骤 4：得出结论并采取行动
      ```
 
-2. **Sub-Items Inside Options (`A / B / C` 选项内分项也必须逐行换行)**:
-   - If a single option contains sub-items such as `A / B / C`, `Pros / Cons`, `Price / Quality / Timing`, or paired concepts, **NEVER** squeeze them into one run-on sentence.
-   - Format each sub-item on its own line with clean Markdown:
-     ```markdown
-     A. First sub-item
-     B. Second sub-item
-     C. Third sub-item
-     ```
-     or:
-     ```markdown
-     - **Price**: Show long-term cost savings
-     - **Quality**: Provide samples and client references
-     - **Timing**: Confirm expected decision date politely
-     ```
-
 3. **Clean Standard Markdown Only（纯正 Markdown 显示，禁止裸露符号）**:
    - Use standard Markdown syntax: `**bold**`, `*italic*`, `` `inline code` ``, `- ` bullet lists, `1. ` numbered lists, `> ` blockquotes, tables, and fenced code blocks.
    - **NEVER** emit decorative raw stars (`***`, `******`), raw `•` bullets, `1)` without newlines, unspaced headings/lists (`###Title`, `-item`), or unclosed `**`.
-   - When providing bilingual English + Chinese content, separate the English block and Chinese block cleanly onto separate lines (e.g. `<English>\n【中文】<Chinese>`). StudyHub automatically renders `【中文】` / `【中文提示】` as a clean visual divider badge.
+   - When providing bilingual English + Chinese content in `stem`, `hint`, or `explanation_zh`, separate the English block and Chinese block cleanly onto separate lines (e.g. `<English>\n【中文】<Chinese>`). StudyHub automatically renders `【中文】` / `【中文提示】` as a clean visual divider badge.
 
 ---
 
@@ -136,6 +127,29 @@ Drop a JSON file into `vocab_inbox/` to recommend words/phrases for Joel's vocab
 - Deduplication is case-insensitive on `word`: if the word already exists in `vocab.json`, it is skipped without overwriting Joel's status or review schedule.
 - Newly merged words start with `status: "learning"`, `lookup_count: 1`, and `review.interval_days: 1`.
 - StudyHub deletes the `vocab_inbox/*.json` file immediately after merging.
+
+---
+
+## 3B. Schema: `flashcards/<deck_id>.json` (Agent Writes)
+
+Drop a UTF-8 JSON deck into `flashcards/` (using the same `.tmp.` atomic write rule):
+
+```json
+{
+  "deck_id": "<unique-slug-id>",
+  "title": "<display title>",
+  "subject": "<full course name>",
+  "glossary": {},
+  "cards": [
+    {
+      "id": "c1",
+      "front": "<concise English prompt or question>",
+      "back": "<concise English answer>",
+      "source": "<optional source label>"
+    }
+  ]
+}
+```
 
 ---
 

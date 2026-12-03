@@ -275,6 +275,10 @@ async function startServer() {
     res.json({ quizzes: storage.listQuizzes() });
   });
 
+  app.get('/api/flashcards', (_req, res) => {
+    res.json({ decks: storage.listFlashcards() });
+  });
+
   app.post('/api/quizzes/import', (req, res) => {
     try {
       const { filename, quiz } = req.body;

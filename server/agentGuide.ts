@@ -18,6 +18,7 @@ Default Windows path: \`C:\\Users\\<username>\\Documents\\StudyHub\\\` (or the c
 | Path | Agent Permission | Purpose |
 | --- | --- | --- |
 | \`quizzes/*.json\` | **WRITE** | Put new quiz files here. StudyHub detects them live without restart. |
+| \`flashcards/*.json\` | **WRITE** | Put new flashcard deck files here. StudyHub detects them live without restart. |
 | \`vocab_inbox/*.json\` | **WRITE** | Suggest new vocabulary here. StudyHub deduplicates, merges into \`vocab.json\`, updates \`exports/单词库.md\`, and **automatically deletes** the inbox file. |
 | \`vocab.json\` | **READ-ONLY** | Joel's vocabulary database. **NEVER write directly to \`vocab.json\`** (StudyHub is the sole writer). Read it to see \`learning\` vs \`learned\` words and high \`lookup_count\` weak spots. |
 | \`results/*.json\` | **READ-ONLY** | Written automatically by StudyHub each time Joel finishes a quiz. Read these to analyze mistakes, skipped questions, hints used, and \`words_looked_up\`. |
@@ -141,6 +142,29 @@ Drop a JSON file into \`vocab_inbox/\` to recommend words/phrases for Joel's voc
 - Deduplication is case-insensitive on \`word\`: if the word already exists in \`vocab.json\`, it is skipped without overwriting Joel's status or review schedule.
 - Newly merged words start with \`status: "learning"\`, \`lookup_count: 1\`, and \`review.interval_days: 1\`.
 - StudyHub deletes the \`vocab_inbox/*.json\` file immediately after merging.
+
+---
+
+## 3B. Schema: \`flashcards/<deck_id>.json\` (Agent Writes)
+
+Drop a UTF-8 JSON deck into \`flashcards/\` (using the same \`.tmp.\` atomic write rule):
+
+\`\`\`json
+{
+  "deck_id": "<unique-slug-id>",
+  "title": "<display title>",
+  "subject": "<full course name>",
+  "glossary": {},
+  "cards": [
+    {
+      "id": "c1",
+      "front": "<concise English prompt or question>",
+      "back": "<concise English answer>",
+      "source": "<optional source label>"
+    }
+  ]
+}
+\`\`\`
 
 ---
 

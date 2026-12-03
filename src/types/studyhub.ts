@@ -87,6 +87,24 @@ export interface QuizFile {
   _filename?: string;
 }
 
+export interface FlashcardItem {
+  id: string;
+  front: string;
+  back: string;
+  hint?: string;
+  source?: string;
+}
+
+export interface FlashcardDeckFile {
+  deck_id: string;
+  title: string;
+  subject: SubjectCode;
+  glossary?: Record<string, string>;
+  cards: FlashcardItem[];
+  /** 文件名（由服务端加载时补充，方便展示） */
+  _filename?: string;
+}
+
 export interface QuizAnswerRecord {
   id: string;
   chosen_index: number;
@@ -225,6 +243,7 @@ export interface FolderStatus {
   learningCount: number;
   learnedCount: number;
   quizCount: number;
+  flashcardDeckCount?: number;
   resultCount: number;
   ecdictEntriesCount: number;
   hasExternalEcdict: boolean;

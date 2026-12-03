@@ -10,6 +10,7 @@ import type {
   AppUpdateState,
   FetchModelsInput,
   FetchModelsResult,
+  FlashcardDeckFile,
   FolderStatus,
   LookupResult,
   QuizFile,
@@ -27,7 +28,13 @@ import type {
 import { lookupWord as localLookupWord } from '../lib/dictionary';
 
 export interface StudyHubEventPayload {
-  type?: 'vocab_updated' | 'quizzes_updated' | 'inbox_merged' | 'dict_updated' | 'results_updated';
+  type?:
+    | 'vocab_updated'
+    | 'quizzes_updated'
+    | 'flashcards_updated'
+    | 'inbox_merged'
+    | 'dict_updated'
+    | 'results_updated';
   message?: string;
   addedCount?: number;
 }
@@ -174,6 +181,11 @@ export const studyhubApi = {
   getQuizzes(): Promise<{ quizzes: QuizFile[] }> {
     if (isTauriDesktop()) return invoke<{ quizzes: QuizFile[] }>('get_quizzes');
     return requestJson('/api/quizzes');
+  },
+
+  getFlashcards(): Promise<{ decks: FlashcardDeckFile[] }> {
+    if (isTauriDesktop()) return invoke<{ decks: FlashcardDeckFile[] }>('get_flashcards');
+    return requestJson('/api/flashcards');
   },
 
   importQuiz(filename: string, quiz: QuizFile): Promise<{ quiz: QuizFile; quizzes: QuizFile[] }> {

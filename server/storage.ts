@@ -12,6 +12,7 @@ import { EventEmitter } from 'events';
 import chokidar, { type FSWatcher } from 'chokidar';
 import type {
   EcdictRecord,
+  FlashcardDeckFile,
   FolderStatus,
   LookupResult,
   QuizFile,
@@ -43,7 +44,13 @@ import { AGENT_GUIDE_CONTENT } from './agentGuide.ts';
 const CONFIG_FILE_PATH = path.resolve(process.cwd(), 'studyhub-config.json');
 
 export interface StorageChangeEvent {
-  type: 'vocab_updated' | 'quizzes_updated' | 'inbox_merged' | 'dict_updated' | 'results_updated';
+  type:
+    | 'vocab_updated'
+    | 'quizzes_updated'
+    | 'flashcards_updated'
+    | 'inbox_merged'
+    | 'dict_updated'
+    | 'results_updated';
   message?: string;
   addedCount?: number;
 }
@@ -159,6 +166,7 @@ export class StudyHubStorage extends EventEmitter {
       this.dataDir,
       this.getSubPath('vocab_inbox'),
       this.getSubPath('quizzes'),
+      this.getSubPath('flashcards'),
       this.getSubPath('results'),
       this.getSubPath('dict'),
       this.getSubPath('exports'),
@@ -221,6 +229,7 @@ export class StudyHubStorage extends EventEmitter {
     this.startWatching();
     this.notify({ type: 'vocab_updated', message: '已切换数据目录' });
     this.notify({ type: 'quizzes_updated' });
+    this.notify({ type: 'flashcards_updated' });
     return this.getStatus();
   }
 
@@ -238,6 +247,7 @@ export class StudyHubStorage extends EventEmitter {
 
     const watchTargets = [
       this.getSubPath('quizzes'),
+      this.getSubPath('flashcards'),
       this.getSubPath('vocab_inbox'),
       this.getSubPath('dict'),
     ];
@@ -252,6 +262,7 @@ export class StudyHubStorage extends EventEmitter {
     });
 
     const quizzesDir = path.resolve(this.getSubPath('quizzes'));
+    const flashcardsDir = path.resolve(this.getSubPath('flashcards'));
     const inboxDir = path.resolve(this.getSubPath('vocab_inbox'));
     const dictDir = path.resolve(this.getSubPath('dict'));
 
@@ -265,6 +276,9 @@ export class StudyHubStorage extends EventEmitter {
       } else if (resolved.startsWith(quizzesDir) && lower.endsWith('.json')) {
         this.lastSyncedAt = new Date().toISOString();
         this.notify({ type: 'quizzes_updated', message: '检测到测验文件更新' });
+      } else if (resolved.startsWith(flashcardsDir) && lower.endsWith('.json')) {
+        this.lastSyncedAt = new Date().toISOString();
+        this.notify({ type: 'flashcards_updated', message: '检测到闪卡文件更新' });
       } else if (resolved.startsWith(dictDir) && (lower.endsWith('.csv') || lower.endsWith('.json'))) {
         this.loadExternalDictionary();
         this.notify({ type: 'dict_updated', message: '离线词典已重载' });
@@ -602,6 +616,55 @@ export class StudyHubStorage extends EventEmitter {
     return quizzes;
   }
 
+  private normalizeFlashcardDeck(raw: FlashcardDeckFile, filename: string): FlashcardDeckFile {
+    const cards = (Array.isArray(raw.cards) ? raw.cards : [])
+      .filter((c) => c && String(c.front || '').trim() && String(c.back || '').trim())
+      .map((c, idx) => ({
+        id: c.id || `c${idx + 1}`,
+        front: String(c.front).trim(),
+        back: String(c.back).trim(),
+        ...(c.hint ? { hint: String(c.hint).trim() } : {}),
+        ...(c.source ? { source: String(c.source).trim() } : {}),
+      }));
+
+    return {
+      ...raw,
+      title: raw.title || raw.deck_id,
+      subject: normalizeSubject(raw.subject),
+      glossary: raw.glossary && typeof raw.glossary === 'object' ? raw.glossary : {},
+      cards,
+      _filename: filename,
+    };
+  }
+
+  public listFlashcards(): FlashcardDeckFile[] {
+    const flashcardsDir = this.getSubPath('flashcards');
+    if (!fs.existsSync(flashcardsDir)) return [];
+
+    const files = fs
+      .readdirSync(flashcardsDir)
+      .filter((f) => f.toLowerCase().endsWith('.json') && !f.includes('.tmp.'))
+      .sort();
+
+    const decks: FlashcardDeckFile[] = [];
+    for (const f of files) {
+      try {
+        const parsed = JSON.parse(
+          fs.readFileSync(path.join(flashcardsDir, f), 'utf-8'),
+        ) as FlashcardDeckFile;
+        if (parsed && parsed.deck_id && Array.isArray(parsed.cards) && parsed.cards.length > 0) {
+          const normalized = this.normalizeFlashcardDeck(parsed, f);
+          if (normalized.cards.length > 0) {
+            decks.push(normalized);
+          }
+        }
+      } catch (err) {
+        console.error(`[StudyHub] 解析闪卡文件失败 (${f}):`, err);
+      }
+    }
+    return decks;
+  }
+
   public importQuiz(filename: string, quiz: QuizFile): QuizFile {
     if (!quiz || !quiz.quiz_id || !Array.isArray(quiz.questions) || quiz.questions.length === 0) {
       throw new Error('测验 JSON 格式无效：需要包含 quiz_id 和非空的 questions 数组');
@@ -658,6 +721,7 @@ export class StudyHubStorage extends EventEmitter {
     const learningCount = vocab.words.filter((w) => w.status === 'learning').length;
     const learnedCount = vocab.words.filter((w) => w.status === 'learned').length;
     const quizzes = this.listQuizzes();
+    const flashcards = this.listFlashcards();
     const results = this.listResults();
     const exportPath = this.getSubPath('exports', '单词库.md');
 
@@ -669,6 +733,7 @@ export class StudyHubStorage extends EventEmitter {
       learningCount,
       learnedCount,
       quizCount: quizzes.length,
+      flashcardDeckCount: flashcards.length,
       resultCount: results.length,
       ecdictEntriesCount: this.dictIndex.byWord.size,
       hasExternalEcdict: this.hasExternalEcdict,

@@ -149,6 +149,7 @@ test('Fresh StudyHub data directory starts blank and auto-generates AGENT_GUIDE.
   try {
     assert.equal(store.readVocabFile().words.length, 0);
     assert.equal(store.listQuizzes().length, 0);
+    assert.equal(store.listFlashcards().length, 0);
     assert.equal(store.listResults().length, 0);
 
     const guidePath = path.join(tmpDir, 'AGENT_GUIDE.md');
@@ -159,6 +160,18 @@ test('Fresh StudyHub data directory starts blank and auto-generates AGENT_GUIDE.
     });
     assert.equal(inboxRes.addedCount, 1);
     assert.equal(fs.existsSync(path.join(tmpDir, 'vocab_inbox', 'agent_batch.json')), false);
+
+    fs.writeFileSync(
+      path.join(tmpDir, 'flashcards', 'demo-fc.json'),
+      JSON.stringify({
+        deck_id: 'demo-fc',
+        title: 'Demo Flashcards',
+        subject: 'Business English',
+        cards: [{ id: 'c1', front: 'Block Format', back: 'All elements flush left' }],
+      }),
+    );
+    assert.equal(store.listFlashcards().length, 1);
+    assert.equal(store.getStatus().flashcardDeckCount, 1);
   } finally {
     await store.close();
     if (prevEnv === undefined) {

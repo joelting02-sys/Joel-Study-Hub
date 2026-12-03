@@ -212,6 +212,40 @@ pub struct QuizzesResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlashcardItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub front: String,
+    #[serde(default)]
+    pub back: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlashcardDeckFile {
+    pub deck_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub glossary: HashMap<String, String>,
+    #[serde(default)]
+    pub cards: Vec<FlashcardItem>,
+    #[serde(rename = "_filename", default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlashcardsResponse {
+    pub decks: Vec<FlashcardDeckFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportQuizResponse {
     pub quiz: QuizFile,
     pub quizzes: Vec<QuizFile>,
@@ -388,6 +422,7 @@ pub struct FolderStatus {
     pub learning_count: usize,
     pub learned_count: usize,
     pub quiz_count: usize,
+    pub flashcard_deck_count: usize,
     pub result_count: usize,
     pub ecdict_entries_count: usize,
     pub has_external_ecdict: bool,
