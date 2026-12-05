@@ -126,6 +126,26 @@ export interface QuizResultFile {
   _filename?: string;
 }
 
+export interface QuizProgressAnswer {
+  chosen_index: number;
+  used_hint: boolean;
+}
+
+export interface QuizProgressEntry {
+  quiz_id: string;
+  current_index: number;
+  answers: Record<string, QuizProgressAnswer>;
+  revealed_hints: string[];
+  words_looked_up: string[];
+  started_at: string;
+  updated_at: string;
+}
+
+export interface QuizProgressFile {
+  version: 1;
+  entries: Record<string, QuizProgressEntry>;
+}
+
 export type LookupSource = 'glossary' | 'acronym' | 'ecdict' | 'api' | 'not_found';
 
 export interface LookupResult {

@@ -26,6 +26,8 @@ import type {
   FolderStatus,
   LookupResult,
   QuizFile,
+  QuizProgressEntry,
+  QuizProgressFile,
   QuizResultFile,
   SaveTranslationConfigInput,
   TranslationApiStatus,
@@ -65,6 +67,32 @@ import { SettingsView } from './components/SettingsView';
 type NavTab = 'quiz' | 'flashcards' | 'vocab' | 'review' | 'settings';
 
 const PREFS_STORAGE_KEY = 'studyhub_preferences_v1';
+const QUIZ_PROGRESS_STORAGE_KEY = 'studyhub_quiz_progress_v1';
+
+function normalizeQuizProgressFile(raw: unknown): QuizProgressFile {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const obj = raw as { entries?: unknown };
+    if (obj.entries && typeof obj.entries === 'object' && !Array.isArray(obj.entries)) {
+      return {
+        version: 1,
+        entries: obj.entries as Record<string, QuizProgressEntry>,
+      };
+    }
+  }
+  return { version: 1, entries: {} };
+}
+
+function loadLocalQuizProgress(): QuizProgressFile {
+  try {
+    const raw = localStorage.getItem(QUIZ_PROGRESS_STORAGE_KEY);
+    if (raw) {
+      return normalizeQuizProgressFile(JSON.parse(raw));
+    }
+  } catch {
+    // 忽略本地测验断点缓存异常
+  }
+  return { version: 1, entries: {} };
+}
 
 function loadPreferences(): AppPreferences {
   try {
@@ -119,6 +147,9 @@ export default function App() {
   const [quizzes, setQuizzes] = useState<QuizFile[]>([]);
   const [flashcards, setFlashcards] = useState<FlashcardDeckFile[]>([]);
   const [results, setResults] = useState<QuizResultFile[]>([]);
+  const [quizProgress, setQuizProgress] = useState<QuizProgressFile>(loadLocalQuizProgress);
+  const quizProgressRef = useRef<QuizProgressFile>(quizProgress);
+  quizProgressRef.current = quizProgress;
   const [folderStatus, setFolderStatus] = useState<FolderStatus | null>(null);
   const [translationStatus, setTranslationStatus] = useState<TranslationApiStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -203,7 +234,7 @@ export default function App() {
   const refreshAll = useCallback(async () => {
     setLoadError('');
     try {
-      const [vocabRes, quizRes, flashcardRes, resultRes, statusRes, tStatus, fileCache] = await Promise.all([
+      const [vocabRes, quizRes, flashcardRes, resultRes, statusRes, tStatus, fileCache, diskProgress] = await Promise.all([
         studyhubApi.getVocab(),
         studyhubApi.getQuizzes(),
         studyhubApi.getFlashcards().catch(() => ({ decks: [] as FlashcardDeckFile[] })),
@@ -211,9 +242,20 @@ export default function App() {
         studyhubApi.getStatus(),
         studyhubApi.getTranslationStatus(),
         studyhubApi.getTranslationCache().catch(() => ({ version: 4, entries: {} })),
+        studyhubApi.getQuizProgress().catch(() => null),
       ]);
       if (fileCache && fileCache.version === 4 && fileCache.entries) {
         persistentCacheRef.current?.importEntries(fileCache.entries);
+      }
+      if (diskProgress && typeof diskProgress === 'object' && diskProgress.entries) {
+        const normalizedProgress = normalizeQuizProgressFile(diskProgress);
+        quizProgressRef.current = normalizedProgress;
+        setQuizProgress(normalizedProgress);
+        try {
+          localStorage.setItem(QUIZ_PROGRESS_STORAGE_KEY, JSON.stringify(normalizedProgress));
+        } catch {
+          // 忽略存储配额异常
+        }
       }
       setWords(vocabRes.words);
       setQuizzes(quizRes.quizzes);
@@ -830,6 +872,30 @@ export default function App() {
     void studyhubApi.getStatus().then(setFolderStatus);
   }, []);
 
+  const handleUpdateQuizProgress = useCallback(
+    (quizId: string, entry: QuizProgressEntry | null) => {
+      const nextEntries = { ...quizProgressRef.current.entries };
+      if (entry) {
+        nextEntries[quizId] = entry;
+      } else {
+        delete nextEntries[quizId];
+      }
+      const next: QuizProgressFile = {
+        version: 1,
+        entries: nextEntries,
+      };
+      quizProgressRef.current = next;
+      setQuizProgress(next);
+      try {
+        localStorage.setItem(QUIZ_PROGRESS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // 忽略存储配额异常
+      }
+      void studyhubApi.saveQuizProgress(next).catch(() => {});
+    },
+    [],
+  );
+
   const handleChangeDataDir = useCallback(
     async (dir: string) => {
       const nextStatus = await studyhubApi.setDataDir(dir);
@@ -1077,11 +1143,13 @@ export default function App() {
               <QuizView
                 quizzes={quizzes}
                 results={results}
+                quizProgress={quizProgress.entries}
                 vocabLookupMap={vocabLookupMap}
                 fontScale={preferences.fontScale}
                 isPopoverOpen={Boolean(activeLookup)}
                 onWordClick={(p) => void handleWordClick(p)}
                 onSaveResult={handleSaveResult}
+                onUpdateQuizProgress={handleUpdateQuizProgress}
               />
             )}
 

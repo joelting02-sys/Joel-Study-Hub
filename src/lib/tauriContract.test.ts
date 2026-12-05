@@ -172,6 +172,54 @@ test('Fresh StudyHub data directory starts blank and auto-generates AGENT_GUIDE.
     );
     assert.equal(store.listFlashcards().length, 1);
     assert.equal(store.getStatus().flashcardDeckCount, 1);
+
+    // Quiz progress read/write round-trip
+    const defaultProgress = store.readQuizProgress();
+    assert.equal(defaultProgress.version, 1);
+    const progressPayload = {
+      version: 1,
+      entries: {
+        'q-demo': {
+          quiz_id: 'q-demo',
+          current_index: 1,
+          answers: { q1: { chosen_index: 0, used_hint: false } },
+          revealed_hints: [],
+          words_looked_up: [],
+          started_at: '2026-12-06T01:00:00Z',
+          updated_at: '2026-12-06T01:01:00Z',
+        },
+      },
+    };
+    store.writeQuizProgress(progressPayload);
+    assert.deepEqual(store.readQuizProgress(), progressPayload);
+
+    // listResults sorts by finished_at descending across different quiz_ids
+    store.saveQuizResult('z-quiz_20261206_010000.json', {
+      quiz_id: 'z-quiz',
+      title: 'Z',
+      subject: 'ICT',
+      finished_at: '2026-12-06T01:00:00Z',
+      score: 1,
+      total: 2,
+      percent: 50,
+      answers: [],
+      words_looked_up: [],
+    });
+    store.saveQuizResult('a-quiz_20261206_020000.json', {
+      quiz_id: 'a-quiz',
+      title: 'A',
+      subject: 'ICT',
+      finished_at: '2026-12-06T02:00:00Z',
+      score: 2,
+      total: 2,
+      percent: 100,
+      answers: [],
+      words_looked_up: [],
+    });
+    const listedResults = store.listResults();
+    assert.equal(listedResults.length, 2);
+    assert.equal(listedResults[0].quiz_id, 'a-quiz');
+    assert.equal(listedResults[1].quiz_id, 'z-quiz');
   } finally {
     await store.close();
     if (prevEnv === undefined) {

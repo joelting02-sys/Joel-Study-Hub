@@ -357,6 +357,24 @@ async function startServer() {
     }
   });
 
+  app.get('/api/quiz-progress', (_req, res) => {
+    res.json(storage.readQuizProgress());
+  });
+
+  app.put('/api/quiz-progress', (req, res) => {
+    try {
+      const body = req.body;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({ error: '测验进度格式无效' });
+        return;
+      }
+      storage.writeQuizProgress(body as Record<string, unknown>);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '保存测验进度失败' });
+    }
+  });
+
   // ==================== 前端静态资源 / Vite 中间件 ====================
   const distDir = path.resolve(process.cwd(), 'dist');
   const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(path.join(distDir, 'index.html'));

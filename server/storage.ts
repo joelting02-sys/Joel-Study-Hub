@@ -698,12 +698,10 @@ export class StudyHubStorage extends EventEmitter {
 
     const files = fs
       .readdirSync(resultsDir)
-      .filter((f) => f.toLowerCase().endsWith('.json') && !f.includes('.tmp.'))
-      .sort()
-      .reverse();
+      .filter((f) => f.toLowerCase().endsWith('.json') && !f.includes('.tmp.'));
 
     const results: QuizResultFile[] = [];
-    for (const f of files.slice(0, 50)) {
+    for (const f of files) {
       try {
         const parsed = JSON.parse(fs.readFileSync(path.join(resultsDir, f), 'utf-8')) as QuizResultFile;
         if (parsed && parsed.quiz_id) {
@@ -713,6 +711,11 @@ export class StudyHubStorage extends EventEmitter {
         // 跳过无法解析的文件
       }
     }
+    results.sort((a, b) => {
+      const timeCmp = (b.finished_at || '').localeCompare(a.finished_at || '');
+      if (timeCmp !== 0) return timeCmp;
+      return (b._filename || '').localeCompare(a._filename || '');
+    });
     return results;
   }
 
@@ -760,6 +763,26 @@ export class StudyHubStorage extends EventEmitter {
 
   public writeTranslationCache(payload: Record<string, unknown>): void {
     const filePath = path.join(this.dataDir, 'translation_cache.json');
+    atomicWriteFileSync(filePath, JSON.stringify(payload, null, 2));
+  }
+
+  public readQuizProgress(): Record<string, unknown> {
+    const filePath = path.join(this.dataDir, 'quiz_progress.json');
+    try {
+      if (fs.existsSync(filePath)) {
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, unknown>;
+        }
+      }
+    } catch {
+      // ignore corrupted progress file
+    }
+    return { version: 1, entries: {} };
+  }
+
+  public writeQuizProgress(payload: Record<string, unknown>): void {
+    const filePath = path.join(this.dataDir, 'quiz_progress.json');
     atomicWriteFileSync(filePath, JSON.stringify(payload, null, 2));
   }
 }

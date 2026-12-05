@@ -606,6 +606,27 @@ fn save_translation_cache(
     })
 }
 
+#[tauri::command]
+fn get_quiz_progress(state: State<'_, AppState>) -> serde_json::Value {
+    state.storage.lock().unwrap().read_quiz_progress()
+}
+
+#[tauri::command]
+fn save_quiz_progress(
+    state: State<'_, AppState>,
+    payload: serde_json::Value,
+) -> Result<ActionResult, String> {
+    state
+        .storage
+        .lock()
+        .unwrap()
+        .write_quiz_progress(&payload)?;
+    Ok(ActionResult {
+        ok: true,
+        error: None,
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -658,7 +679,9 @@ pub fn run() {
             quit_and_install,
             open_releases_page,
             get_translation_cache,
-            save_translation_cache
+            save_translation_cache,
+            get_quiz_progress,
+            save_quiz_progress
         ])
         .run(tauri::generate_context!())
         .expect("error while running StudyHub Tauri application");

@@ -14,6 +14,7 @@ import type {
   FolderStatus,
   LookupResult,
   QuizFile,
+  QuizProgressFile,
   QuizResultFile,
   SaveTranslationConfigInput,
   TranslateWordInput,
@@ -336,6 +337,23 @@ export const studyhubApi = {
       return invoke<{ ok: boolean }>('save_translation_cache', { payload });
     }
     return requestJson<{ ok: boolean }>('/api/translation-cache', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getQuizProgress(): Promise<QuizProgressFile> {
+    if (isTauriDesktop()) {
+      return invoke<QuizProgressFile>('get_quiz_progress');
+    }
+    return requestJson<QuizProgressFile>('/api/quiz-progress');
+  },
+
+  saveQuizProgress(payload: QuizProgressFile): Promise<{ ok: boolean }> {
+    if (isTauriDesktop()) {
+      return invoke<{ ok: boolean }>('save_quiz_progress', { payload });
+    }
+    return requestJson<{ ok: boolean }>('/api/quiz-progress', {
       method: 'PUT',
       body: JSON.stringify(payload),
     });

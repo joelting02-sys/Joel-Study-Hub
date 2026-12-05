@@ -741,7 +741,7 @@ impl StudyHubStorage {
             return Vec::new();
         };
 
-        let mut files: Vec<String> = entries
+        let files: Vec<String> = entries
             .flatten()
             .filter_map(|e| {
                 let p = e.path();
@@ -757,11 +757,9 @@ impl StudyHubStorage {
                 }
             })
             .collect();
-        files.sort();
-        files.reverse();
 
         let mut results = Vec::new();
-        for f in files.into_iter().take(50) {
+        for f in files {
             if let Ok(raw) = fs::read_to_string(results_dir.join(&f)) {
                 if let Ok(mut parsed) = serde_json::from_str::<QuizResultFile>(&raw) {
                     if !parsed.quiz_id.is_empty() {
@@ -771,6 +769,11 @@ impl StudyHubStorage {
                 }
             }
         }
+        results.sort_by(|a, b| {
+            b.finished_at
+                .cmp(&a.finished_at)
+                .then_with(|| b.filename.cmp(&a.filename))
+        });
         results
     }
 
@@ -824,6 +827,32 @@ impl StudyHubStorage {
         let path = self.translation_cache_path();
         let text = serde_json::to_string_pretty(payload)
             .map_err(|e| format!("序列化翻译缓存失败: {e}"))?;
+        atomic_write_file(&path, &text)
+    }
+
+    pub fn quiz_progress_path(&self) -> PathBuf {
+        self.data_dir.join("quiz_progress.json")
+    }
+
+    pub fn read_quiz_progress(&self) -> serde_json::Value {
+        let path = self.quiz_progress_path();
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if parsed.is_object() {
+                    return parsed;
+                }
+            }
+        }
+        serde_json::json!({
+            "version": 1,
+            "entries": {}
+        })
+    }
+
+    pub fn write_quiz_progress(&self, payload: &serde_json::Value) -> Result<(), String> {
+        let path = self.quiz_progress_path();
+        let text = serde_json::to_string_pretty(payload)
+            .map_err(|e| format!("序列化测验进度失败: {e}"))?;
         atomic_write_file(&path, &text)
     }
 }
@@ -904,5 +933,58 @@ mod tests {
         atomic_write_file(&data_dir.join("flashcards").join("rust-fc-1.json"), &deck_json).unwrap();
         assert_eq!(store.list_flashcards().len(), 1);
         assert_eq!(store.get_status().flashcard_deck_count, 1);
+
+        // Quiz progress read/write round-trip
+        let default_progress = store.read_quiz_progress();
+        assert_eq!(default_progress["version"], 1);
+        let progress_payload = serde_json::json!({
+            "version": 1,
+            "entries": {
+                "rust-parity-q1": {
+                    "quiz_id": "rust-parity-q1",
+                    "current_index": 0,
+                    "answers": { "q1": { "chosen_index": 0, "used_hint": false } },
+                    "revealed_hints": [],
+                    "words_looked_up": [],
+                    "started_at": "2026-12-06T01:00:00Z",
+                    "updated_at": "2026-12-06T01:01:00Z"
+                }
+            }
+        });
+        store.write_quiz_progress(&progress_payload).unwrap();
+        let loaded_progress = store.read_quiz_progress();
+        assert_eq!(loaded_progress["entries"]["rust-parity-q1"]["answers"]["q1"]["chosen_index"], 0);
+
+        // Results sorted descending by finished_at across different quiz_ids
+        let r_older = QuizResultFile {
+            quiz_id: "z-quiz".to_string(),
+            title: "Z".to_string(),
+            subject: "ICT".to_string(),
+            finished_at: "2026-12-06T01:00:00Z".to_string(),
+            score: 1,
+            total: 2,
+            percent: 50.0,
+            answers: vec![],
+            words_looked_up: vec![],
+            filename: None,
+        };
+        let r_newer = QuizResultFile {
+            quiz_id: "a-quiz".to_string(),
+            title: "A".to_string(),
+            subject: "ICT".to_string(),
+            finished_at: "2026-12-06T02:00:00Z".to_string(),
+            score: 2,
+            total: 2,
+            percent: 100.0,
+            answers: vec![],
+            words_looked_up: vec![],
+            filename: None,
+        };
+        store.save_quiz_result("z-quiz_20261206_010000.json", r_older).unwrap();
+        store.save_quiz_result("a-quiz_20261206_020000.json", r_newer).unwrap();
+        let listed_results = store.list_results();
+        assert_eq!(listed_results.len(), 2);
+        assert_eq!(listed_results[0].quiz_id, "a-quiz");
+        assert_eq!(listed_results[1].quiz_id, "z-quiz");
     }
 }
