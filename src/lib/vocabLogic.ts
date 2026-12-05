@@ -34,6 +34,92 @@ export function normalizeWordKey(word: string): string {
   return word.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
+/**
+ * 在单词库映射中查找匹配词条：优先精确匹配，未命中时自动尝试常见英文词形还原
+ * （如 preventing -> prevent, concentrating -> concentrate, disparities -> disparity）
+ */
+export function findVocabEntryForWord(
+  rawKey: string,
+  vocabLookupMap?: Map<string, VocabEntry>,
+): VocabEntry | undefined {
+  if (!vocabLookupMap || vocabLookupMap.size === 0) return undefined;
+  const key = normalizeWordKey(rawKey);
+  if (!key) return undefined;
+
+  const exact = vocabLookupMap.get(key);
+  if (exact) return exact;
+
+  if (!/^[a-z]{4,}$/.test(key)) return undefined;
+
+  const candidates: string[] = [];
+  const pushCandidate = (candidate: string) => {
+    if (candidate.length >= 2 && !candidates.includes(candidate)) {
+      candidates.push(candidate);
+    }
+  };
+
+  if (key.endsWith('ing') && key.length >= 5) {
+    if (key.endsWith('ying')) {
+      pushCandidate(`${key.slice(0, -4)}ie`);
+    }
+    const stem = key.slice(0, -3);
+    pushCandidate(stem);
+    pushCandidate(`${stem}e`);
+    if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) {
+      pushCandidate(stem.slice(0, -1));
+    }
+  }
+
+  if (key.endsWith('ied') && key.length >= 5) {
+    pushCandidate(`${key.slice(0, -3)}y`);
+  }
+
+  if (key.endsWith('ed') && key.length >= 4) {
+    const stem = key.slice(0, -2);
+    pushCandidate(stem);
+    pushCandidate(`${stem}e`);
+    if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) {
+      pushCandidate(stem.slice(0, -1));
+    }
+  }
+
+  if (key.endsWith('ies') && key.length >= 5) {
+    pushCandidate(`${key.slice(0, -3)}y`);
+  }
+
+  if (key.endsWith('es') && key.length >= 4) {
+    pushCandidate(key.slice(0, -2));
+    pushCandidate(key.slice(0, -1));
+  }
+
+  if (key.endsWith('s') && !key.endsWith('ss') && key.length >= 4) {
+    pushCandidate(key.slice(0, -1));
+  }
+
+  if (key.endsWith('ier') && key.length >= 5) {
+    pushCandidate(`${key.slice(0, -3)}y`);
+  }
+  if (key.endsWith('iest') && key.length >= 6) {
+    pushCandidate(`${key.slice(0, -4)}y`);
+  }
+  if (key.endsWith('er') && key.length >= 5) {
+    const stem = key.slice(0, -2);
+    pushCandidate(stem);
+    pushCandidate(`${stem}e`);
+  }
+  if (key.endsWith('est') && key.length >= 6) {
+    const stem = key.slice(0, -3);
+    pushCandidate(stem);
+    pushCandidate(`${stem}e`);
+  }
+
+  for (const candidate of candidates) {
+    const match = vocabLookupMap.get(candidate);
+    if (match) return match;
+  }
+  return undefined;
+}
+
 export function normalizeSubject(subject?: string): SubjectCode {
   const trimmed = subject?.trim();
   return trimmed ? trimmed : '未分类';

@@ -5,10 +5,12 @@ import {
   calculateNextReview,
   exportVocabToMarkdown,
   filterAndSortVocab,
+  findVocabEntryForWord,
   getDueReviewWords,
   getReviewStageInfo,
   markWordStatus,
   mergeInboxWords,
+  normalizeWordKey,
 } from './vocabLogic';
 
 test('addOrIncrementVocab avoids duplicates and increments lookup_count', () => {
@@ -156,4 +158,23 @@ test('exportVocabToMarkdown produces clean Markdown table', () => {
   const md = exportVocabToMarkdown(words);
   assert.match(md, /\| 单词 \| 中文 \| 原句 \| 科目 \| 状态 \|/);
   assert.match(md, /\| hybrid cloud \| 混合云 \| A hybrid cloud links private & public clouds\. \| ICT \| 学习中 \|/);
+});
+
+test('findVocabEntryForWord matches exact keys and common English inflections', () => {
+  const now = new Date('2026-12-05T10:00:00Z');
+  let words: ReturnType<typeof addOrIncrementVocab>['words'] = [];
+  for (const w of ['prevent', 'concentrate', 'disparity', 'study', 'stop', 'run', 'focus']) {
+    words = addOrIncrementVocab(words, { word: w, meaning_zh: w }, { now, idFactory: () => w }).words;
+  }
+  const map = new Map(words.map((w) => [normalizeWordKey(w.word), w]));
+
+  assert.equal(findVocabEntryForWord('Preventing', map)?.word, 'prevent');
+  assert.equal(findVocabEntryForWord('Concentrating', map)?.word, 'concentrate');
+  assert.equal(findVocabEntryForWord('disparities', map)?.word, 'disparity');
+  assert.equal(findVocabEntryForWord('studied', map)?.word, 'study');
+  assert.equal(findVocabEntryForWord('stopped', map)?.word, 'stop');
+  assert.equal(findVocabEntryForWord('running', map)?.word, 'run');
+  assert.equal(findVocabEntryForWord('focuses', map)?.word, 'focus');
+  assert.equal(findVocabEntryForWord('prevent', map)?.word, 'prevent');
+  assert.equal(findVocabEntryForWord('unknownword', map), undefined);
 });

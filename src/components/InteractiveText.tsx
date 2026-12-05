@@ -7,7 +7,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef } from 'react';
 import { cleanToken, extractSentenceAt, segmentEnglishText } from '../lib/textTokenize';
-import { normalizeWordKey } from '../lib/vocabLogic';
+import { findVocabEntryForWord, normalizeWordKey } from '../lib/vocabLogic';
 import type { VocabEntry, WordLookupTrigger } from '../types/studyhub';
 
 const HOVER_OPEN_DELAY_MS = 240;
@@ -168,7 +168,7 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
         const keyToCheck = seg.glossaryKey
           ? normalizeWordKey(seg.glossaryKey)
           : normalizeWordKey(cleanToken(seg.text));
-        const savedEntry = vocabLookupMap?.get(keyToCheck);
+        const savedEntry = findVocabEntryForWord(keyToCheck, vocabLookupMap);
         const isLearning = savedEntry?.status === 'learning';
 
         const tokenClass = [
