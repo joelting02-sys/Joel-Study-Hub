@@ -85,6 +85,7 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
   onSelectSynonym,
   onAddVocab,
   onUpdateExistingMeaning,
+  onToggleWordStatus,
   onClose,
   onMouseEnter,
   onMouseLeave,
