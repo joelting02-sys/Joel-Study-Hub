@@ -1412,6 +1412,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             </button>
           </div>
+
+          <div className="flex flex-col gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
+            <div>
+              <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                测验防误点作答
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                开启后仅点左侧 A/B/C/D 按钮或按键盘作答，点选项空白处不会误交卷
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-label="测验防误点作答"
+              aria-checked={preferences.quizSafeAnswerMode}
+              onClick={() =>
+                onUpdatePreferences({
+                  quizSafeAnswerMode: !preferences.quizSafeAnswerMode,
+                })
+              }
+              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors ${
+                preferences.quizSafeAnswerMode
+                  ? 'bg-blue-600 dark:bg-blue-500'
+                  : 'bg-slate-300 dark:bg-slate-700'
+              }`}
+            >
+              <span
+                className={`pointer-events-none mt-0.5 inline-block h-5 w-5 rounded-full bg-white shadow-xs transition-transform ${
+                  preferences.quizSafeAnswerMode ? 'translate-x-5.5' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </div>
         </div>
       </section>
 

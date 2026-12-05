@@ -7,7 +7,7 @@
  */
 
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Check, Languages, Loader2, Plus, RefreshCw, X } from 'lucide-react';
+import { Check, CheckCircle2, Languages, Loader2, Plus, RefreshCw, RotateCcw, X } from 'lucide-react';
 import type {
   LookupResult,
   SpeechAccent,
@@ -15,6 +15,7 @@ import type {
   SpeechRate,
   VocabAiCache,
   VocabEntry,
+  VocabStatus,
 } from '../types/studyhub';
 import { extractErrorMessage } from '../lib/errors';
 import { formatPhoneticDisplay, isDedicatedTranslationModel } from '../lib/lookupHelpers';
@@ -57,6 +58,7 @@ interface WordLookupPopoverProps {
     ai_cache?: VocabAiCache;
   }) => Promise<void>;
   onUpdateExistingMeaning: (id: string, meaningZh: string) => Promise<void>;
+  onToggleWordStatus?: (id: string, status: VocabStatus) => Promise<void>;
   onClose: () => void;
   onMouseEnter?: () => void;
   onMouseLeave?: () => void;
@@ -91,6 +93,7 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
   const [manualMeaning, setManualMeaning] = useState('');
   const [saving, setSaving] = useState(false);
   const [updatingMeaning, setUpdatingMeaning] = useState(false);
+  const [togglingStatus, setTogglingStatus] = useState(false);
   const [updatedNotice, setUpdatedNotice] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [position, setPosition] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
@@ -100,6 +103,7 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
     setErrorMsg('');
     setSaving(false);
     setUpdatingMeaning(false);
+    setTogglingStatus(false);
     setUpdatedNotice(false);
   }, [lookup?.result?.word, lookup?.result?.surface]);
 
@@ -144,6 +148,27 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
       if (cardRef.current && cardRef.current.contains(target)) return;
       // 如果点击的是另一个英文单词，让该单词自己的 click 接管，不先闪关
       if (target.closest('[data-study-word]')) return;
+
+      // 关闭弹窗时，若指针落在测验选项行空白处（非左侧字母按钮），吞掉紧随其后的 click 防止误交卷
+      const suppressRowClick =
+        Boolean(target.closest('[data-quiz-option-row]')) &&
+        !target.closest('[data-quiz-option-letter]');
+      if (suppressRowClick) {
+        let timerId: number | null = null;
+        const blockOnce = (clickEvt: MouseEvent) => {
+          clickEvt.stopPropagation();
+          clickEvt.preventDefault();
+          window.removeEventListener('click', blockOnce, true);
+          if (timerId !== null) {
+            window.clearTimeout(timerId);
+          }
+        };
+        window.addEventListener('click', blockOnce, true);
+        timerId = window.setTimeout(() => {
+          window.removeEventListener('click', blockOnce, true);
+        }, 400);
+      }
+
       onClose();
     };
 
@@ -205,6 +230,19 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
       setErrorMsg(extractErrorMessage(err, '更新释义失败'));
     } finally {
       setUpdatingMeaning(false);
+    }
+  };
+
+  const handleToggleStatus = async (nextStatus: VocabStatus) => {
+    if (!existingEntry || !onToggleWordStatus) return;
+    setTogglingStatus(true);
+    setErrorMsg('');
+    try {
+      await onToggleWordStatus(existingEntry.id, nextStatus);
+    } catch (err) {
+      setErrorMsg(extractErrorMessage(err, '切换单词状态失败'));
+    } finally {
+      setTogglingStatus(false);
     }
   };
 
@@ -505,27 +543,70 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
             )}
 
             {existingEntry ? (
-              canUpdateExistingMeaning ? (
-                <button
-                  type="button"
-                  onClick={() => void handleSyncMeaning()}
-                  disabled={updatingMeaning}
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
-                >
-                  <Check className="h-4 w-4" />
-                  <span>{updatingMeaning ? '更新中…' : '更新词库释义'}</span>
-                </button>
+              existingEntry.status === 'learning' ? (
+                canUpdateExistingMeaning ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleSyncMeaning()}
+                      disabled={updatingMeaning || togglingStatus}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+                    >
+                      <Check className="h-4 w-4" />
+                      <span>{updatingMeaning ? '更新中…' : '更新词库释义'}</span>
+                    </button>
+                    {onToggleWordStatus && (
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleStatus('learned')}
+                        disabled={togglingStatus || updatingMeaning}
+                        title="标为已学会后，页面黄色高亮将立即取消"
+                        className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap dark:bg-emerald-500 dark:hover:bg-emerald-600"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>{togglingStatus ? '处理中…' : '标为已学会'}</span>
+                      </button>
+                    )}
+                  </>
+                ) : onToggleWordStatus ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleStatus('learned')}
+                    disabled={togglingStatus}
+                    title="标为已学会后，页面黄色高亮将立即取消"
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap dark:bg-emerald-500 dark:hover:bg-emerald-600"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    <span>{togglingStatus ? '处理中…' : '标为已学会（取消高亮）'}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled
+                    className="inline-flex flex-1 cursor-default items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800 whitespace-nowrap dark:border-emerald-800/60 dark:bg-emerald-950/50 dark:text-emerald-300"
+                  >
+                    <Check className="h-4 w-4" />
+                    <span>已在单词库（学习中）✓</span>
+                  </button>
+                )
               ) : (
-                <button
-                  type="button"
-                  disabled
-                  className="inline-flex flex-1 cursor-default items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800 whitespace-nowrap dark:border-emerald-800/60 dark:bg-emerald-950/50 dark:text-emerald-300"
-                >
-                  <Check className="h-4 w-4" />
-                  <span>
-                    已在单词库（{existingEntry.status === 'learned' ? '已学会' : '学习中'}）✓
+                <>
+                  <span className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800 whitespace-nowrap dark:border-emerald-800/60 dark:bg-emerald-950/50 dark:text-emerald-300">
+                    <CheckCircle2 className="h-4 w-4" />
+                    <span>已学会 ✓</span>
                   </span>
-                </button>
+                  {onToggleWordStatus && (
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleStatus('learning')}
+                      disabled={togglingStatus}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>{togglingStatus ? '处理中…' : '重回学习中'}</span>
+                    </button>
+                  )}
+                </>
               )
             ) : (
               <button

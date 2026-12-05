@@ -2,6 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { QuizFile, QuizProgressEntry, QuizResultFile } from '../types/studyhub';
 import {
+  buildQuizSubset,
+  buildSessionOrders,
+  getLatestWrongQuestionIds,
+  getOptionOrderForQuestion,
+  getOrderedQuestions,
   getQuizProgressMetrics,
   gradeQuiz,
   resolveResumeIndex,
@@ -200,4 +205,152 @@ test('summarizeQuizAttempts orders chronologically, computes deltas, detects ful
   // 传入重复 pendingResult 不应重复计数
   const deduped = summarizeQuizAttempts('ict-final-core-mcq', [r2, r1, r3], r3);
   assert.equal(deduped.attemptCount, 3);
+});
+
+test('getQuizProgressMetrics tracks skippedCount separately and resolveResumeIndex revisits skipped questions', () => {
+  const skippedDraft: QuizProgressEntry = {
+    quiz_id: 'ict-3q',
+    current_index: 2,
+    answers: {
+      q1: { chosen_index: 0, used_hint: false },
+      q2: { chosen_index: -1, used_hint: false },
+      q3: { chosen_index: 2, used_hint: false },
+    },
+    revealed_hints: [],
+    words_looked_up: [],
+    started_at: '2026-12-06T01:00:00Z',
+    updated_at: '2026-12-06T01:02:00Z',
+  };
+
+  const metrics = getQuizProgressMetrics(threeQuestionQuiz, skippedDraft);
+  assert.ok(metrics);
+  assert.equal(metrics.answeredCount, 2);
+  assert.equal(metrics.skippedCount, 1);
+  assert.equal(metrics.correctCount, 2);
+  assert.equal(metrics.percent, 67);
+  assert.equal(metrics.resumeIndex, 1);
+  assert.equal(metrics.resumeQuestionNumber, 2);
+});
+
+test('buildSessionOrders handles shuffling, preserves true_false options, and supports subsetIds', () => {
+  const mixedQuiz: QuizFile = {
+    quiz_id: 'mixed',
+    title: 'Mixed',
+    subject: 'ICT',
+    pass_rate: 80,
+    questions: [
+      ...threeQuestionQuiz.questions,
+      {
+        id: 'q4',
+        type: 'true_false',
+        stem: 'TF',
+        options: ['True', 'False'],
+        correct_index: 0,
+        explanation_zh: 'tf',
+      },
+    ],
+  };
+
+  let seed = 0.25;
+  const fixedRng = () => {
+    seed = (seed + 0.37) % 1;
+    return seed;
+  };
+
+  const { questionOrder, optionOrders } = buildSessionOrders(mixedQuiz, {
+    shuffleQuestions: true,
+    shuffleOptions: true,
+    rng: fixedRng,
+  });
+
+  assert.equal(questionOrder.length, 4);
+  assert.deepEqual([...questionOrder].sort(), ['q1', 'q2', 'q3', 'q4']);
+  assert.equal(optionOrders.q4, undefined);
+  assert.equal(optionOrders.q1?.length, 4);
+  assert.deepEqual([...(optionOrders.q1 ?? [])].sort(), [0, 1, 2, 3]);
+
+  const ordered = getOrderedQuestions(mixedQuiz, questionOrder);
+  assert.deepEqual(
+    ordered.map((q) => q.id),
+    questionOrder,
+  );
+  assert.deepEqual(getOptionOrderForQuestion(mixedQuiz.questions[3], optionOrders), [0, 1]);
+
+  const subset = buildSessionOrders(mixedQuiz, {
+    shuffleQuestions: false,
+    shuffleOptions: false,
+    subsetIds: ['q3', 'q1', 'missing', 'q3'],
+  });
+  assert.deepEqual(subset.questionOrder, ['q3', 'q1']);
+});
+
+test('sanitizeQuizProgressEntry retains valid shuffle permutations and drops invalid ones', () => {
+  const validShuffle: QuizProgressEntry = {
+    quiz_id: 'ict-3q',
+    current_index: 1,
+    answers: { q3: { chosen_index: 2, used_hint: false } },
+    revealed_hints: [],
+    words_looked_up: [],
+    started_at: '2026-12-06T01:00:00Z',
+    updated_at: '2026-12-06T01:02:00Z',
+    question_order: ['q3', 'q1', 'q2'],
+    option_orders: {
+      q1: [3, 2, 1, 0],
+      q2: [0, 1, 2, 99],
+      missing: [0, 1, 2, 3],
+    },
+  };
+
+  const sanitized = sanitizeQuizProgressEntry(threeQuestionQuiz, validShuffle);
+  assert.ok(sanitized);
+  assert.deepEqual(sanitized.question_order, ['q3', 'q1', 'q2']);
+  assert.deepEqual(sanitized.option_orders, { q1: [3, 2, 1, 0] });
+  assert.equal(resolveResumeIndex(threeQuestionQuiz, sanitized), 1);
+
+  const invalidQuestionOrder = sanitizeQuizProgressEntry(threeQuestionQuiz, {
+    ...validShuffle,
+    question_order: ['q1', 'q1', 'q2'],
+  });
+  assert.ok(invalidQuestionOrder);
+  assert.equal(invalidQuestionOrder.question_order, undefined);
+});
+
+test('buildQuizSubset and getLatestWrongQuestionIds extract latest wrong questions accurately', () => {
+  const older: QuizResultFile = {
+    quiz_id: 'ict-3q',
+    title: 'ICT 3Q',
+    subject: 'ICT',
+    finished_at: '2026-12-06T01:00:00Z',
+    score: 1,
+    total: 3,
+    percent: 33,
+    answers: [
+      { id: 'q1', chosen_index: 1, correct: false, used_hint: false },
+      { id: 'q2', chosen_index: 1, correct: true, used_hint: false },
+      { id: 'q3', chosen_index: 0, correct: false, used_hint: false },
+    ],
+    words_looked_up: [],
+  };
+  const latest: QuizResultFile = {
+    quiz_id: 'ict-3q',
+    title: 'ICT 3Q',
+    subject: 'ICT',
+    finished_at: '2026-12-06T02:00:00Z',
+    score: 2,
+    total: 3,
+    percent: 67,
+    answers: [
+      { id: 'q1', chosen_index: 0, correct: true, used_hint: false },
+      { id: 'q2', chosen_index: -1, correct: false, used_hint: false },
+      { id: 'q3', chosen_index: 2, correct: true, used_hint: false },
+    ],
+    words_looked_up: [],
+  };
+
+  const wrongIds = getLatestWrongQuestionIds(threeQuestionQuiz, [latest, older]);
+  assert.deepEqual(wrongIds, ['q2']);
+
+  const subQuiz = buildQuizSubset(threeQuestionQuiz, wrongIds);
+  assert.equal(subQuiz.questions.length, 1);
+  assert.equal(subQuiz.questions[0].id, 'q2');
 });

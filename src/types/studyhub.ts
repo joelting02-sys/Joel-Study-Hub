@@ -139,6 +139,8 @@ export interface QuizProgressEntry {
   words_looked_up: string[];
   started_at: string;
   updated_at: string;
+  question_order?: string[];
+  option_orders?: Record<string, number[]>;
 }
 
 export interface QuizProgressFile {
@@ -275,6 +277,9 @@ export interface AppPreferences {
   speechRate: SpeechRate;
   speechEngine: SpeechEngine;
   speechVoiceName?: string;
+  quizSafeAnswerMode: boolean;
+  quizShuffleQuestions: boolean;
+  quizShuffleOptions: boolean;
 }
 
 export interface FolderStatus {

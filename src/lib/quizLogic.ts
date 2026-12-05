@@ -34,6 +34,7 @@ export interface QuizAttemptsOverview {
 
 export interface QuizProgressMetrics {
   answeredCount: number;
+  skippedCount: number;
   correctCount: number;
   total: number;
   resumeIndex: number;
@@ -143,6 +144,198 @@ export function gradeQuiz(
 }
 
 /**
+ * Fisher-Yates 洗牌，返回新数组（支持注入 rng 便于单测）
+ */
+export function shuffleArray<T>(items: readonly T[], rng: () => number = Math.random): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+/**
+ * 校验 question_order 是否为当前测验全部题目的完整排列
+ */
+export function isValidQuestionPermutation(quiz: QuizFile, order: unknown): order is string[] {
+  if (!Array.isArray(order) || order.length !== quiz.questions.length) {
+    return false;
+  }
+  const expected = new Set(quiz.questions.map((q) => q.id));
+  if (expected.size !== quiz.questions.length) {
+    return false;
+  }
+  const seen = new Set<string>();
+  for (const item of order) {
+    if (typeof item !== 'string' || !expected.has(item) || seen.has(item)) {
+      return false;
+    }
+    seen.add(item);
+  }
+  return seen.size === expected.size;
+}
+
+/**
+ * 校验 option_orders[qid] 是否为 0..optionCount-1 的完整排列
+ */
+export function isValidOptionPermutation(optionCount: number, perm: unknown): perm is number[] {
+  if (!Array.isArray(perm) || perm.length !== optionCount || optionCount <= 0) {
+    return false;
+  }
+  const seen = new Set<number>();
+  for (const item of perm) {
+    if (!Number.isInteger(item) || item < 0 || item >= optionCount || seen.has(item)) {
+      return false;
+    }
+    seen.add(item);
+  }
+  return seen.size === optionCount;
+}
+
+/**
+ * 按指定题序返回测验题目列表；若题序不合法则回退原始顺序
+ */
+export function getOrderedQuestions(quiz: QuizFile, questionOrder?: string[]): QuizQuestion[] {
+  if (!questionOrder || !isValidQuestionPermutation(quiz, questionOrder)) {
+    return quiz.questions;
+  }
+  const byId = new Map<string, QuizQuestion>();
+  for (const q of quiz.questions) {
+    byId.set(q.id, q);
+  }
+  return questionOrder.map((id) => byId.get(id)!);
+}
+
+/**
+ * 返回某道题的选项展示顺序（数组元素为原始 options 下标）
+ */
+export function getOptionOrderForQuestion(
+  question: QuizQuestion,
+  optionOrders?: Record<string, number[]>,
+): number[] {
+  const count = question.options.length;
+  const candidate = optionOrders?.[question.id];
+  if (isValidOptionPermutation(count, candidate)) {
+    return candidate;
+  }
+  return Array.from({ length: count }, (_, idx) => idx);
+}
+
+/**
+ * 为一次测验会话生成题目顺序与选项映射（判断题与 <=2 选项不打乱选项）
+ */
+export function buildSessionOrders(
+  quiz: QuizFile,
+  options?: {
+    shuffleQuestions?: boolean;
+    shuffleOptions?: boolean;
+    subsetIds?: string[];
+    rng?: () => number;
+  },
+): { questionOrder: string[]; optionOrders: Record<string, number[]> } {
+  const rng = options?.rng ?? Math.random;
+  const questionById = new Map<string, QuizQuestion>();
+  for (const q of quiz.questions) {
+    questionById.set(q.id, q);
+  }
+
+  let questionOrder: string[];
+  if (options?.subsetIds && options.subsetIds.length > 0) {
+    const seen = new Set<string>();
+    questionOrder = [];
+    for (const id of options.subsetIds) {
+      if (questionById.has(id) && !seen.has(id)) {
+        seen.add(id);
+        questionOrder.push(id);
+      }
+    }
+  } else {
+    questionOrder = quiz.questions.map((q) => q.id);
+  }
+
+  if (options?.shuffleQuestions && questionOrder.length > 1) {
+    questionOrder = shuffleArray(questionOrder, rng);
+  }
+
+  const optionOrders: Record<string, number[]> = {};
+  if (options?.shuffleOptions) {
+    for (const qid of questionOrder) {
+      const q = questionById.get(qid);
+      if (!q || q.type === 'true_false' || q.options.length <= 2) {
+        continue;
+      }
+      const indices = Array.from({ length: q.options.length }, (_, i) => i);
+      optionOrders[qid] = shuffleArray(indices, rng);
+    }
+  }
+
+  return { questionOrder, optionOrders };
+}
+
+/**
+ * 按指定题目 ID 列表构建子集测验（用于错题专项练习判分）
+ */
+export function buildQuizSubset(quiz: QuizFile, questionIds: string[]): QuizFile {
+  const questionById = new Map<string, QuizQuestion>();
+  for (const q of quiz.questions) {
+    questionById.set(q.id, q);
+  }
+  const seen = new Set<string>();
+  const questions: QuizQuestion[] = [];
+  for (const id of questionIds) {
+    const q = questionById.get(id);
+    if (q && !seen.has(id)) {
+      seen.add(id);
+      questions.push(q);
+    }
+  }
+  return {
+    ...quiz,
+    questions,
+  };
+}
+
+/**
+ * 获取某套测验最近一次作答中的错题 / 未答 / 跳过题目 ID 列表
+ */
+export function getLatestWrongQuestionIds(quiz: QuizFile, results: QuizResultFile[]): string[] {
+  const matching = results.filter((r) => r.quiz_id === quiz.quiz_id);
+  if (matching.length === 0) {
+    return [];
+  }
+
+  const sorted = [...matching].sort((a, b) => {
+    const ta = Date.parse(a.finished_at || '');
+    const tb = Date.parse(b.finished_at || '');
+    const validA = Number.isFinite(ta);
+    const validB = Number.isFinite(tb);
+    if (validA && validB && ta !== tb) {
+      return ta - tb;
+    }
+    const isoCmp = (a.finished_at || '').localeCompare(b.finished_at || '');
+    if (isoCmp !== 0) return isoCmp;
+    return (a._filename || '').localeCompare(b._filename || '');
+  });
+
+  const latest = sorted[sorted.length - 1];
+  if (!latest || !Array.isArray(latest.answers)) {
+    return [];
+  }
+
+  const validIds = new Set(quiz.questions.map((q) => q.id));
+  const seen = new Set<string>();
+  const wrongIds: string[] = [];
+  for (const ans of latest.answers) {
+    if (!ans.correct && validIds.has(ans.id) && !seen.has(ans.id)) {
+      seen.add(ans.id);
+      wrongIds.push(ans.id);
+    }
+  }
+  return wrongIds;
+}
+
+/**
  * 校验并清洗本地保存的测验断点记录，过滤失效题号，避免空草稿干扰展示
  */
 export function sanitizeQuizProgressEntry(
@@ -193,6 +386,25 @@ export function sanitizeQuizProgressEntry(
       )
     : [];
 
+  const validQuestionOrder = isValidQuestionPermutation(quiz, entry.question_order)
+    ? [...entry.question_order]
+    : undefined;
+
+  let validOptionOrders: Record<string, number[]> | undefined;
+  if (entry.option_orders && typeof entry.option_orders === 'object' && !Array.isArray(entry.option_orders)) {
+    const cleaned: Record<string, number[]> = {};
+    for (const [qid, perm] of Object.entries(entry.option_orders)) {
+      const q = questionById.get(qid);
+      if (!q) continue;
+      if (isValidOptionPermutation(q.options.length, perm)) {
+        cleaned[qid] = [...perm];
+      }
+    }
+    if (Object.keys(cleaned).length > 0) {
+      validOptionOrders = cleaned;
+    }
+  }
+
   const rawIndex = Number.isInteger(entry.current_index) ? entry.current_index : 0;
   const clampedIndex = Math.max(0, Math.min(quiz.questions.length - 1, rawIndex));
 
@@ -208,30 +420,49 @@ export function sanitizeQuizProgressEntry(
     words_looked_up: wordsLookedUp,
     started_at: typeof entry.started_at === 'string' ? entry.started_at : '',
     updated_at: typeof entry.updated_at === 'string' ? entry.updated_at : '',
+    ...(validQuestionOrder ? { question_order: validQuestionOrder } : {}),
+    ...(validOptionOrders ? { option_orders: validOptionOrders } : {}),
   };
 }
 
 /**
- * 计算断点续答时应当落到的题目下标（优先停在当前未作答题，其次找下一道未作答题）
+ * 计算断点续答时应当落到的题目下标：
+ * 1) 优先停在当前未作答题
+ * 2) 其次从当前向后/从头找第一道未作答题
+ * 3) 若全部已访问过，则优先找第一道已跳过（chosen_index === -1）的题方便补答
+ * 4) 否则停在最后一题
  */
 export function resolveResumeIndex(quiz: QuizFile, entry: QuizProgressEntry): number {
-  const total = quiz.questions.length;
+  const ordered = getOrderedQuestions(quiz, entry.question_order);
+  const total = ordered.length;
   if (total === 0) return 0;
 
   const clamped = Math.max(0, Math.min(total - 1, Number(entry.current_index) || 0));
-  const currentQ = quiz.questions[clamped];
+  const currentQ = ordered[clamped];
   if (currentQ && entry.answers[currentQ.id] === undefined) {
     return clamped;
   }
 
   for (let i = clamped + 1; i < total; i++) {
-    if (entry.answers[quiz.questions[i].id] === undefined) {
+    if (entry.answers[ordered[i].id] === undefined) {
       return i;
     }
   }
 
   for (let i = 0; i < clamped; i++) {
-    if (entry.answers[quiz.questions[i].id] === undefined) {
+    if (entry.answers[ordered[i].id] === undefined) {
+      return i;
+    }
+  }
+
+  for (let i = clamped; i < total; i++) {
+    if (entry.answers[ordered[i].id]?.chosen_index === -1) {
+      return i;
+    }
+  }
+
+  for (let i = 0; i < clamped; i++) {
+    if (entry.answers[ordered[i].id]?.chosen_index === -1) {
       return i;
     }
   }
@@ -251,14 +482,19 @@ export function getQuizProgressMetrics(
 
   const total = quiz.questions.length;
   let answeredCount = 0;
+  let skippedCount = 0;
   let correctCount = 0;
 
   for (const q of quiz.questions) {
     const ans = sanitized.answers[q.id];
     if (ans !== undefined) {
-      answeredCount++;
-      if (ans.chosen_index === q.correct_index) {
-        correctCount++;
+      if (ans.chosen_index === -1) {
+        skippedCount++;
+      } else if (ans.chosen_index >= 0) {
+        answeredCount++;
+        if (ans.chosen_index === q.correct_index) {
+          correctCount++;
+        }
       }
     }
   }
@@ -268,6 +504,7 @@ export function getQuizProgressMetrics(
 
   return {
     answeredCount,
+    skippedCount,
     correctCount,
     total,
     resumeIndex,

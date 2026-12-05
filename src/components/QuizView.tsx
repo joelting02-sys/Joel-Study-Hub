@@ -21,25 +21,37 @@ import {
   FolderOpen,
   HelpCircle,
   History,
+  LayoutGrid,
   Play,
   RotateCcw,
+  ShieldCheck,
+  Shuffle,
   SkipForward,
+  Target,
   Trophy,
   XCircle,
 } from 'lucide-react';
 import type {
+  AppPreferences,
   FontScale,
   QuizFile,
   QuizProgressAnswer,
   QuizProgressEntry,
+  QuizQuestion,
   QuizResultFile,
   SubjectCode,
   VocabEntry,
+  WordLookupTrigger,
 } from '../types/studyhub';
 import {
+  buildQuizSubset,
+  buildSessionOrders,
   formatAttemptTimestamp,
+  getLatestWrongQuestionIds,
+  getOptionOrderForQuestion,
   getQuizProgressMetrics,
   gradeQuiz,
+  isValidQuestionPermutation,
   summarizeQuizAttempts,
   type QuizAttemptsOverview,
   type QuizGradeSummary,
@@ -55,6 +67,11 @@ interface QuizViewProps {
   quizProgress: Record<string, QuizProgressEntry>;
   vocabLookupMap: Map<string, VocabEntry>;
   fontScale: FontScale;
+  wordLookupTrigger: WordLookupTrigger;
+  quizSafeAnswerMode: boolean;
+  quizShuffleQuestions: boolean;
+  quizShuffleOptions: boolean;
+  onUpdatePreferences: (patch: Partial<AppPreferences>) => void;
   isPopoverOpen: boolean;
   onWordClick: (payload: WordClickPayload) => void;
   onSaveResult: (filename: string, result: QuizResultFile) => Promise<void>;
@@ -75,6 +92,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
   quizProgress,
   vocabLookupMap,
   fontScale,
+  wordLookupTrigger,
+  quizSafeAnswerMode,
+  quizShuffleQuestions,
+  quizShuffleOptions,
+  onUpdatePreferences,
   isPopoverOpen,
   onWordClick,
   onSaveResult,
@@ -85,6 +107,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const [expandedHistoryByQuiz, setExpandedHistoryByQuiz] = useState<Record<string, boolean>>({});
 
   const [activeQuiz, setActiveQuiz] = useState<QuizFile | null>(null);
+  const [sessionMode, setSessionMode] = useState<'standard' | 'wrong_only'>('standard');
+  const [questionOrder, setQuestionOrder] = useState<string[]>([]);
+  const [optionOrders, setOptionOrders] = useState<Record<string, number[]>>({});
+  const [showNavigator, setShowNavigator] = useState(false);
+  const [showSubmitWarning, setShowSubmitWarning] = useState(false);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answersMap, setAnswersMap] = useState<Record<string, QuizProgressAnswer>>({});
   const [hintRevealedMap, setHintRevealedMap] = useState<Record<string, boolean>>({});
@@ -193,7 +220,12 @@ export const QuizView: React.FC<QuizViewProps> = ({
       nextHints: Record<string, boolean>,
       nextLookedUp: string[],
       startedAt: string,
+      nextQuestionOrder?: string[],
+      nextOptionOrders?: Record<string, number[]>,
     ) => {
+      if (sessionMode !== 'standard') {
+        return;
+      }
       if (Object.keys(nextAnswers).length === 0 && nextIndex === 0) {
         return;
       }
@@ -201,6 +233,15 @@ export const QuizView: React.FC<QuizViewProps> = ({
       const revealedHints = Object.entries(nextHints)
         .filter(([, revealed]) => revealed)
         .map(([qid]) => qid);
+
+      const orderToSave = nextQuestionOrder ?? questionOrder;
+      const defaultOrder = quiz.questions.map((q) => q.id);
+      const isCustomOrder =
+        isValidQuestionPermutation(quiz, orderToSave) &&
+        orderToSave.some((id, i) => id !== defaultOrder[i]);
+
+      const optionsToSave = nextOptionOrders ?? optionOrders;
+      const hasOptionOrders = Object.keys(optionsToSave).length > 0;
 
       onUpdateQuizProgress(quiz.quiz_id, {
         quiz_id: quiz.quiz_id,
@@ -210,15 +251,20 @@ export const QuizView: React.FC<QuizViewProps> = ({
         words_looked_up: nextLookedUp,
         started_at: startedAt || nowIso,
         updated_at: nowIso,
+        ...(isCustomOrder ? { question_order: orderToSave } : {}),
+        ...(hasOptionOrders ? { option_orders: optionsToSave } : {}),
       });
     },
-    [onUpdateQuizProgress],
+    [onUpdateQuizProgress, sessionMode, questionOrder, optionOrders],
   );
 
   const startQuiz = useCallback(
     (quiz: QuizFile, options?: { resume?: boolean }) => {
       const targetSubject = quiz.subject || '未分类';
       setSelectedSubject(targetSubject);
+      setSessionMode('standard');
+      setShowNavigator(false);
+      setShowSubmitWarning(false);
 
       const resumeMetrics = options?.resume ? progressByQuizId.get(quiz.quiz_id) : undefined;
       if (resumeMetrics) {
@@ -226,7 +272,18 @@ export const QuizView: React.FC<QuizViewProps> = ({
         for (const qid of resumeMetrics.entry.revealed_hints) {
           restoredHints[qid] = true;
         }
+        const restoredOrder =
+          resumeMetrics.entry.question_order &&
+          isValidQuestionPermutation(quiz, resumeMetrics.entry.question_order)
+            ? [...resumeMetrics.entry.question_order]
+            : quiz.questions.map((q) => q.id);
+        const restoredOptionOrders = resumeMetrics.entry.option_orders
+          ? { ...resumeMetrics.entry.option_orders }
+          : {};
+
         setActiveQuiz(quiz);
+        setQuestionOrder(restoredOrder);
+        setOptionOrders(restoredOptionOrders);
         setCurrentIndex(resumeMetrics.resumeIndex);
         setAnswersMap({ ...resumeMetrics.entry.answers });
         setHintRevealedMap(restoredHints);
@@ -237,8 +294,15 @@ export const QuizView: React.FC<QuizViewProps> = ({
         return;
       }
 
+      const { questionOrder: nextQOrder, optionOrders: nextOptOrders } = buildSessionOrders(quiz, {
+        shuffleQuestions: quizShuffleQuestions,
+        shuffleOptions: quizShuffleOptions,
+      });
+
       onUpdateQuizProgress(quiz.quiz_id, null);
       setActiveQuiz(quiz);
+      setQuestionOrder(nextQOrder);
+      setOptionOrders(nextOptOrders);
       setCurrentIndex(0);
       setAnswersMap({});
       setHintRevealedMap({});
@@ -247,8 +311,93 @@ export const QuizView: React.FC<QuizViewProps> = ({
       setGradeSummary(null);
       setSaveNotice('');
     },
-    [progressByQuizId, onUpdateQuizProgress],
+    [progressByQuizId, onUpdateQuizProgress, quizShuffleQuestions, quizShuffleOptions],
   );
+
+  const startWrongPractice = useCallback(
+    (quiz: QuizFile, wrongIds: string[]) => {
+      const { questionOrder: nextQOrder, optionOrders: nextOptOrders } = buildSessionOrders(quiz, {
+        shuffleQuestions: quizShuffleQuestions,
+        shuffleOptions: quizShuffleOptions,
+        subsetIds: wrongIds,
+      });
+      if (nextQOrder.length === 0) return;
+
+      const targetSubject = quiz.subject || '未分类';
+      setSelectedSubject(targetSubject);
+      setSessionMode('wrong_only');
+      setShowNavigator(false);
+      setShowSubmitWarning(false);
+      setActiveQuiz(quiz);
+      setQuestionOrder(nextQOrder);
+      setOptionOrders(nextOptOrders);
+      setCurrentIndex(0);
+      setAnswersMap({});
+      setHintRevealedMap({});
+      setLookedUpWords([]);
+      setSessionStartedAt(new Date().toISOString());
+      setGradeSummary(null);
+      setSaveNotice('');
+    },
+    [quizShuffleQuestions, quizShuffleOptions],
+  );
+
+  const sessionQuestions = useMemo(() => {
+    if (!activeQuiz) return [] as QuizQuestion[];
+    if (questionOrder.length === 0) return activeQuiz.questions;
+    const byId = new Map<string, QuizQuestion>();
+    for (const q of activeQuiz.questions) {
+      byId.set(q.id, q);
+    }
+    const list = questionOrder
+      .map((id) => byId.get(id))
+      .filter((q): q is QuizQuestion => Boolean(q));
+    return list.length > 0 ? list : activeQuiz.questions;
+  }, [activeQuiz, questionOrder]);
+
+  const currentQuestion = sessionQuestions[currentIndex] ?? null;
+  const currentAnswer = currentQuestion ? answersMap[currentQuestion.id] : undefined;
+  const isSkipped = currentAnswer?.chosen_index === -1;
+  const isLockedAnswered = currentAnswer !== undefined && currentAnswer.chosen_index >= 0;
+
+  const displayOptionOrder = useMemo(
+    () => (currentQuestion ? getOptionOrderForQuestion(currentQuestion, optionOrders) : []),
+    [currentQuestion, optionOrders],
+  );
+
+  const sessionStats = useMemo(() => {
+    let answeredCount = 0;
+    let correctCount = 0;
+    let wrongCount = 0;
+    let skippedCount = 0;
+    const pendingIndices: number[] = [];
+
+    sessionQuestions.forEach((q, idx) => {
+      const ans = answersMap[q.id];
+      if (ans === undefined) {
+        pendingIndices.push(idx);
+      } else if (ans.chosen_index === -1) {
+        skippedCount++;
+        pendingIndices.push(idx);
+      } else if (ans.chosen_index >= 0) {
+        answeredCount++;
+        if (ans.chosen_index === q.correct_index) {
+          correctCount++;
+        } else {
+          wrongCount++;
+        }
+      }
+    });
+
+    return {
+      answeredCount,
+      correctCount,
+      wrongCount,
+      skippedCount,
+      pendingIndices,
+      allAnswered: sessionQuestions.length > 0 && pendingIndices.length === 0,
+    };
+  }, [sessionQuestions, answersMap]);
 
   const handleQuizWordClick = useCallback(
     (payload: WordClickPayload) => {
@@ -256,7 +405,12 @@ export const QuizView: React.FC<QuizViewProps> = ({
       setLookedUpWords((prev) => {
         if (prev.includes(token)) return prev;
         const nextLookedUp = [...prev, token];
-        if (activeQuiz && !gradeSummary && (Object.keys(answersMap).length > 0 || currentIndex > 0)) {
+        if (
+          activeQuiz &&
+          !gradeSummary &&
+          sessionMode === 'standard' &&
+          (Object.keys(answersMap).length > 0 || currentIndex > 0)
+        ) {
           persistCheckpoint(
             activeQuiz,
             currentIndex,
@@ -274,6 +428,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
       onWordClick,
       activeQuiz,
       gradeSummary,
+      sessionMode,
       answersMap,
       currentIndex,
       hintRevealedMap,
@@ -282,22 +437,19 @@ export const QuizView: React.FC<QuizViewProps> = ({
     ],
   );
 
-  const currentQuestion = activeQuiz ? activeQuiz.questions[currentIndex] : null;
-  const currentAnswer = currentQuestion ? answersMap[currentQuestion.id] : undefined;
-  const isAnswered = currentAnswer !== undefined;
-
   const selectAnswer = useCallback(
-    (optionIndex: number) => {
-      if (!activeQuiz || !currentQuestion || isAnswered) return;
-      if (optionIndex < 0 || optionIndex >= currentQuestion.options.length) return;
+    (originalOptionIndex: number) => {
+      if (!activeQuiz || !currentQuestion || isLockedAnswered) return;
+      if (originalOptionIndex < 0 || originalOptionIndex >= currentQuestion.options.length) return;
       const nextAnswers: Record<string, QuizProgressAnswer> = {
         ...answersMap,
         [currentQuestion.id]: {
-          chosen_index: optionIndex,
+          chosen_index: originalOptionIndex,
           used_hint: Boolean(hintRevealedMap[currentQuestion.id]),
         },
       };
       setAnswersMap(nextAnswers);
+      setShowSubmitWarning(false);
       persistCheckpoint(
         activeQuiz,
         currentIndex,
@@ -310,7 +462,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
     [
       activeQuiz,
       currentQuestion,
-      isAnswered,
+      isLockedAnswered,
       answersMap,
       hintRevealedMap,
       currentIndex,
@@ -323,6 +475,14 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const finishQuiz = useCallback(
     async (finalAnswers: Record<string, QuizProgressAnswer>) => {
       if (!activeQuiz) return;
+      if (sessionMode === 'wrong_only') {
+        const subsetQuiz = buildQuizSubset(activeQuiz, questionOrder);
+        const graded = gradeQuiz(subsetQuiz, finalAnswers, lookedUpWords);
+        setGradeSummary(graded);
+        setSaveNotice('');
+        return;
+      }
+
       const graded = gradeQuiz(activeQuiz, finalAnswers, lookedUpWords);
       setGradeSummary(graded);
       try {
@@ -333,38 +493,69 @@ export const QuizView: React.FC<QuizViewProps> = ({
         setSaveNotice(`结果保存失败：${extractErrorMessage(err, '未知错误')}`);
       }
     },
-    [activeQuiz, lookedUpWords, onSaveResult, onUpdateQuizProgress],
+    [activeQuiz, sessionMode, questionOrder, lookedUpWords, onSaveResult, onUpdateQuizProgress],
+  );
+
+  const jumpToQuestion = useCallback(
+    (nextIdx: number) => {
+      if (!activeQuiz || sessionQuestions.length === 0) return;
+      const clamped = Math.max(0, Math.min(sessionQuestions.length - 1, nextIdx));
+      setCurrentIndex(clamped);
+      setShowSubmitWarning(false);
+      if (Object.keys(answersMap).length > 0 || clamped > 0) {
+        persistCheckpoint(
+          activeQuiz,
+          clamped,
+          answersMap,
+          hintRevealedMap,
+          lookedUpWords,
+          sessionStartedAt,
+        );
+      }
+    },
+    [
+      activeQuiz,
+      sessionQuestions.length,
+      answersMap,
+      hintRevealedMap,
+      lookedUpWords,
+      sessionStartedAt,
+      persistCheckpoint,
+    ],
+  );
+
+  const handlePrev = useCallback(() => {
+    if (currentIndex > 0) {
+      jumpToQuestion(currentIndex - 1);
+    }
+  }, [currentIndex, jumpToQuestion]);
+
+  const handleRequestFinish = useCallback(
+    (targetAnswers: Record<string, QuizProgressAnswer>) => {
+      const hasPending = sessionQuestions.some((q) => {
+        const ans = targetAnswers[q.id];
+        return ans === undefined || ans.chosen_index === -1;
+      });
+      if (hasPending) {
+        setShowSubmitWarning(true);
+        return;
+      }
+      void finishQuiz(targetAnswers);
+    },
+    [sessionQuestions, finishQuiz],
   );
 
   const handleNext = useCallback(() => {
     if (!activeQuiz) return;
-    if (currentIndex + 1 < activeQuiz.questions.length) {
-      const nextIndex = currentIndex + 1;
-      setCurrentIndex(nextIndex);
-      persistCheckpoint(
-        activeQuiz,
-        nextIndex,
-        answersMap,
-        hintRevealedMap,
-        lookedUpWords,
-        sessionStartedAt,
-      );
+    if (currentIndex + 1 < sessionQuestions.length) {
+      jumpToQuestion(currentIndex + 1);
     } else {
-      void finishQuiz(answersMap);
+      handleRequestFinish(answersMap);
     }
-  }, [
-    activeQuiz,
-    currentIndex,
-    answersMap,
-    hintRevealedMap,
-    lookedUpWords,
-    sessionStartedAt,
-    persistCheckpoint,
-    finishQuiz,
-  ]);
+  }, [activeQuiz, currentIndex, sessionQuestions.length, jumpToQuestion, handleRequestFinish, answersMap]);
 
   const handleSkip = useCallback(() => {
-    if (!activeQuiz || !currentQuestion) return;
+    if (!activeQuiz || !currentQuestion || isLockedAnswered) return;
     const nextAnswers: Record<string, QuizProgressAnswer> = {
       ...answersMap,
       [currentQuestion.id]: {
@@ -373,9 +564,10 @@ export const QuizView: React.FC<QuizViewProps> = ({
       },
     };
     setAnswersMap(nextAnswers);
-    if (currentIndex + 1 < activeQuiz.questions.length) {
+    if (currentIndex + 1 < sessionQuestions.length) {
       const nextIndex = currentIndex + 1;
       setCurrentIndex(nextIndex);
+      setShowSubmitWarning(false);
       persistCheckpoint(
         activeQuiz,
         nextIndex,
@@ -385,18 +577,27 @@ export const QuizView: React.FC<QuizViewProps> = ({
         sessionStartedAt,
       );
     } else {
-      void finishQuiz(nextAnswers);
+      persistCheckpoint(
+        activeQuiz,
+        currentIndex,
+        nextAnswers,
+        hintRevealedMap,
+        lookedUpWords,
+        sessionStartedAt,
+      );
+      setShowSubmitWarning(true);
     }
   }, [
     activeQuiz,
     currentQuestion,
+    isLockedAnswered,
     answersMap,
     hintRevealedMap,
     currentIndex,
+    sessionQuestions.length,
     lookedUpWords,
     sessionStartedAt,
     persistCheckpoint,
-    finishQuiz,
   ]);
 
   const handleRevealHint = () => {
@@ -415,11 +616,12 @@ export const QuizView: React.FC<QuizViewProps> = ({
     }
   };
 
-  // 键盘快捷键：1–4 作答（弹窗关闭且未聚焦输入框时）；Enter 进入下一题
+  // 键盘快捷键：1–4 / A–D 作答，S 跳过，Enter/Space 下一题，←/→ 切题
   useEffect(() => {
     if (!activeQuiz || gradeSummary || !currentQuestion) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -429,35 +631,81 @@ export const QuizView: React.FC<QuizViewProps> = ({
       }
       if (isPopoverOpen) return;
 
-      if (!isAnswered && ['1', '2', '3', '4'].includes(e.key)) {
-        const idx = Number(e.key) - 1;
-        if (idx < currentQuestion.options.length) {
+      if (!isLockedAnswered && ['1', '2', '3', '4'].includes(e.key)) {
+        const displayIdx = Number(e.key) - 1;
+        const originalIdx = displayOptionOrder[displayIdx];
+        if (originalIdx !== undefined && originalIdx < currentQuestion.options.length) {
           e.preventDefault();
-          selectAnswer(idx);
+          selectAnswer(originalIdx);
         }
-      } else if (isAnswered && e.key === 'Enter') {
+      } else if (!isLockedAnswered && ['a', 'b', 'c', 'd'].includes(e.key.toLowerCase())) {
+        const displayIdx = e.key.toLowerCase().charCodeAt(0) - 97;
+        const originalIdx = displayOptionOrder[displayIdx];
+        if (originalIdx !== undefined && originalIdx < currentQuestion.options.length) {
+          e.preventDefault();
+          selectAnswer(originalIdx);
+        }
+      } else if (!isLockedAnswered && (e.key === 's' || e.key === 'S')) {
+        e.preventDefault();
+        handleSkip();
+      } else if (isLockedAnswered && e.key === 'Enter') {
+        if (target?.tagName === 'BUTTON') return;
         e.preventDefault();
         handleNext();
+      } else if (isLockedAnswered && e.code === 'Space') {
+        e.preventDefault();
+        handleNext();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handlePrev();
+      } else if (
+        e.key === 'ArrowRight' &&
+        currentIndex + 1 < sessionQuestions.length &&
+        (isLockedAnswered || isSkipped)
+      ) {
+        e.preventDefault();
+        jumpToQuestion(currentIndex + 1);
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeQuiz, gradeSummary, currentQuestion, isAnswered, isPopoverOpen, selectAnswer, handleNext]);
+  }, [
+    activeQuiz,
+    gradeSummary,
+    currentQuestion,
+    isLockedAnswered,
+    isSkipped,
+    isPopoverOpen,
+    displayOptionOrder,
+    currentIndex,
+    sessionQuestions.length,
+    selectAnswer,
+    handleSkip,
+    handleNext,
+    handlePrev,
+    jumpToQuestion,
+  ]);
 
   // ==================== 视图 1：测验成绩报告 ====================
   if (activeQuiz && gradeSummary) {
     const { result, passed, wrongQuestions } = gradeSummary;
+    const isWrongOnly = sessionMode === 'wrong_only';
     const isFullScore = result.total > 0 && result.score === result.total;
     const remainingWrong = Math.max(0, result.total - result.score);
-    const attemptsOverview = summarizeQuizAttempts(activeQuiz.quiz_id, results, result);
+    const wrongIds = wrongQuestions.map((w) => w.question.id);
+    const attemptsOverview = summarizeQuizAttempts(
+      activeQuiz.quiz_id,
+      results,
+      isWrongOnly ? null : result,
+    );
 
     return (
       <div className="mx-auto max-w-4xl space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-5 dark:border-slate-800">
           <div>
             <p className="text-sm text-slate-500 dark:text-slate-400">
-              {activeQuiz.subject} · 测验结果报告
+              {activeQuiz.subject} · {isWrongOnly ? '错题专项练习结果' : '测验结果报告'}
             </p>
             <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
               {activeQuiz.title}
@@ -470,7 +718,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
               className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               <RotateCcw className="h-4 w-4" />
-              <span>{isFullScore ? '再练一次' : '重新测验'}</span>
+              <span>{isWrongOnly ? '开始整套测验' : isFullScore ? '再练一次' : '重新测验'}</span>
             </button>
             <button
               type="button"
@@ -487,8 +735,87 @@ export const QuizView: React.FC<QuizViewProps> = ({
           </div>
         </div>
 
-        {/* 满分通关 / 重测冲刺引导横幅 */}
-        {isFullScore ? (
+        {/* 满分通关 / 错题专练 / 重测冲刺引导横幅 */}
+        {isWrongOnly ? (
+          isFullScore ? (
+            <section
+              aria-label="错题专练通关提示"
+              className="flex flex-col justify-between gap-4 rounded-xl border border-emerald-200 bg-emerald-50/70 p-5 sm:flex-row sm:items-center dark:border-emerald-800/70 dark:bg-emerald-950/30"
+            >
+              <div className="flex items-start gap-3.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-white dark:bg-emerald-500">
+                  <Trophy className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-emerald-900 dark:text-emerald-200">
+                    本轮 {result.total} 道错题已全部攻克！
+                  </h2>
+                  <p className="mt-1 text-sm text-emerald-800 dark:text-emerald-300">
+                    错题专练不计入正式成绩，现在可以回到整套测验冲刺正式满分。
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => startQuiz(activeQuiz, { resume: false })}
+                  className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 whitespace-nowrap dark:bg-emerald-500 dark:hover:bg-emerald-600"
+                >
+                  <Play className="h-4 w-4" />
+                  <span>立即开始整套测验（冲刺满分）</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedSubject(activeQuiz.subject || '未分类');
+                    setActiveQuiz(null);
+                    setGradeSummary(null);
+                  }}
+                  className="inline-flex items-center gap-2 rounded-lg border border-emerald-300 bg-white px-3.5 py-2 text-sm font-medium text-emerald-900 transition-colors hover:bg-emerald-100/60 whitespace-nowrap dark:border-emerald-700 dark:bg-slate-900 dark:text-emerald-200 dark:hover:bg-slate-800"
+                >
+                  <span>返回科目测验列表</span>
+                </button>
+              </div>
+            </section>
+          ) : (
+            <section
+              aria-label="错题专练继续提示"
+              className="flex flex-col justify-between gap-4 rounded-xl border border-amber-200 bg-amber-50/80 p-5 sm:flex-row sm:items-center dark:border-amber-800/70 dark:bg-amber-950/30"
+            >
+              <div className="flex items-start gap-3.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-amber-500 text-white dark:bg-amber-600">
+                  <Target className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-amber-950 dark:text-amber-200">
+                    错题专练得分 {result.score} / {result.total}，还剩 {remainingWrong} 道
+                  </h2>
+                  <p className="mt-1 text-sm text-amber-900/90 dark:text-amber-300">
+                    可以先看下方解析，再继续只练这 {remainingWrong} 道剩余错题，或直接重新开始整套测验。
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => startWrongPractice(activeQuiz, wrongIds)}
+                  className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+                >
+                  <Target className="h-4 w-4" />
+                  <span>继续只练剩余 {remainingWrong} 道错题</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => startQuiz(activeQuiz, { resume: false })}
+                  className="inline-flex items-center gap-2 rounded-lg border border-amber-300 bg-white px-3.5 py-2 text-sm font-medium text-amber-900 transition-colors hover:bg-amber-100/60 whitespace-nowrap dark:border-amber-700 dark:bg-slate-900 dark:text-amber-200 dark:hover:bg-slate-800"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  <span>重新开始整套测验</span>
+                </button>
+              </div>
+            </section>
+          )
+        ) : isFullScore ? (
           <section
             aria-label="满分通关提示"
             className="flex flex-col justify-between gap-4 rounded-xl border border-emerald-200 bg-emerald-50/70 p-5 sm:flex-row sm:items-center dark:border-emerald-800/70 dark:bg-emerald-950/30"
@@ -526,44 +853,75 @@ export const QuizView: React.FC<QuizViewProps> = ({
         ) : (
           <section
             aria-label="重测提示"
-            className="flex flex-col justify-between gap-4 rounded-xl border border-amber-200 bg-amber-50/80 p-5 sm:flex-row sm:items-center dark:border-amber-800/70 dark:bg-amber-950/30"
+            className="space-y-3 rounded-xl border border-amber-200 bg-amber-50/80 p-5 dark:border-amber-800/70 dark:bg-amber-950/30"
           >
-            <div className="flex items-start gap-3.5">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-amber-500 text-white dark:bg-amber-600">
-                <Award className="h-5 w-5" />
+            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+              <div className="flex items-start gap-3.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-amber-500 text-white dark:bg-amber-600">
+                  <Award className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-amber-950 dark:text-amber-200">
+                    本次得分 {result.score} / {result.total}，距离满分还差 {remainingWrong} 题
+                  </h2>
+                  <p className="mt-1 text-sm text-amber-900/90 dark:text-amber-300">
+                    当前已测 {attemptsOverview.attemptCount} 次
+                    {attemptsOverview.bestAttempt
+                      ? `（历史最高 ${attemptsOverview.bestAttempt.score}/${attemptsOverview.bestAttempt.total}）`
+                      : ''}
+                    。建议先只重练这 {wrongIds.length} 道错题，或直接重测整套冲刺满分。
+                  </p>
+                </div>
               </div>
-              <div>
-                <h2 className="text-base font-bold text-amber-950 dark:text-amber-200">
-                  本次得分 {result.score} / {result.total}，距离满分还差 {remainingWrong} 题
-                </h2>
-                <p className="mt-1 text-sm text-amber-900/90 dark:text-amber-300">
-                  当前已测 {attemptsOverview.attemptCount} 次
-                  {attemptsOverview.bestAttempt
-                    ? `（历史最高 ${attemptsOverview.bestAttempt.score}/${attemptsOverview.bestAttempt.total}）`
-                    : ''}
-                  。要不要先看下方错题解析，然后立即重测冲刺满分？
-                </p>
+              <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+                {wrongIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => startWrongPractice(activeQuiz, wrongIds)}
+                    className="inline-flex items-center gap-2 rounded-lg border border-blue-300 bg-white px-4 py-2 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-50 whitespace-nowrap dark:border-blue-700 dark:bg-slate-900 dark:text-blue-300 dark:hover:bg-blue-950/40"
+                  >
+                    <Target className="h-4 w-4" />
+                    <span>只重练这 {wrongIds.length} 道错题</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => startQuiz(activeQuiz, { resume: false })}
+                  className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  <span>立即重新测验（冲刺满分）</span>
+                </button>
               </div>
             </div>
-            <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+
+            <div className="flex flex-wrap items-center gap-2 border-t border-amber-200/70 pt-3 text-xs dark:border-amber-800/50">
+              <span className="text-amber-900/80 dark:text-amber-300/90">下次开考/重测顺序：</span>
               <button
                 type="button"
-                onClick={() => startQuiz(activeQuiz, { resume: false })}
-                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+                aria-pressed={quizShuffleQuestions}
+                onClick={() => onUpdatePreferences({ quizShuffleQuestions: !quizShuffleQuestions })}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium transition-colors ${
+                  quizShuffleQuestions
+                    ? 'border-blue-400 bg-blue-50 text-blue-700 dark:border-blue-600 dark:bg-blue-950/50 dark:text-blue-300'
+                    : 'border-amber-300/80 bg-white/80 text-amber-900 hover:bg-white dark:border-amber-800 dark:bg-slate-900/70 dark:text-amber-200'
+                }`}
               >
-                <RotateCcw className="h-4 w-4" />
-                <span>立即重新测验（冲刺满分）</span>
+                <Shuffle className="h-3.5 w-3.5" />
+                <span>乱序出题：{quizShuffleQuestions ? '开' : '关'}</span>
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setSelectedSubject(activeQuiz.subject || '未分类');
-                  setActiveQuiz(null);
-                  setGradeSummary(null);
-                }}
-                className="inline-flex items-center gap-2 rounded-lg border border-amber-300 bg-white px-3.5 py-2 text-sm font-medium text-amber-900 transition-colors hover:bg-amber-100/60 whitespace-nowrap dark:border-amber-700 dark:bg-slate-900 dark:text-amber-200 dark:hover:bg-slate-800"
+                aria-pressed={quizShuffleOptions}
+                onClick={() => onUpdatePreferences({ quizShuffleOptions: !quizShuffleOptions })}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium transition-colors ${
+                  quizShuffleOptions
+                    ? 'border-blue-400 bg-blue-50 text-blue-700 dark:border-blue-600 dark:bg-blue-950/50 dark:text-blue-300'
+                    : 'border-amber-300/80 bg-white/80 text-amber-900 hover:bg-white dark:border-amber-800 dark:bg-slate-900/70 dark:text-amber-200'
+                }`}
               >
-                <span>暂不重测</span>
+                <Shuffle className="h-3.5 w-3.5" />
+                <span>乱序选项：{quizShuffleOptions ? '开' : '关'}</span>
               </button>
             </div>
           </section>
@@ -604,18 +962,22 @@ export const QuizView: React.FC<QuizViewProps> = ({
           </div>
 
           <div>
-            <p className="text-sm text-slate-500 dark:text-slate-400">结果文件已自动写出</p>
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              {isWrongOnly ? '练习模式说明' : '结果文件已自动写出'}
+            </p>
             <p className="mt-2 break-all font-mono text-xs leading-relaxed text-slate-700 dark:text-slate-300">
-              {saveNotice || '保存中…'}
+              {isWrongOnly
+                ? '错题专项练习 · 不写入正式成绩，不影响历次满分记录'
+                : saveNotice || '保存中…'}
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              已累计记录 {attemptsOverview.attemptCount} 次完整作答
+              已累计记录 {attemptsOverview.attemptCount} 次正式完整作答
             </p>
           </div>
         </section>
 
         {/* 历次作答成绩记录 */}
-        {attemptsOverview.attemptCount > 0 && (
+        {!isWrongOnly && attemptsOverview.attemptCount > 0 && (
           <section
             aria-label="历次测验成绩记录"
             className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#131C31]"
@@ -705,7 +1067,20 @@ export const QuizView: React.FC<QuizViewProps> = ({
 
           {wrongQuestions.length > 0 && (
             <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-[#131C31]">
-              {wrongQuestions.map(({ question, index, chosenIndex }) => (
+              {wrongQuestions.map(({ question, index, chosenIndex }) => {
+                const qOptionOrder = getOptionOrderForQuestion(question, optionOrders);
+                const chosenDisplayIdx = chosenIndex >= 0 ? qOptionOrder.indexOf(chosenIndex) : -1;
+                const correctDisplayIdx = qOptionOrder.indexOf(question.correct_index);
+                const chosenLetter =
+                  chosenDisplayIdx >= 0
+                    ? OPTION_LETTERS[chosenDisplayIdx] || String(chosenDisplayIdx + 1)
+                    : OPTION_LETTERS[chosenIndex] || '';
+                const correctLetter =
+                  correctDisplayIdx >= 0
+                    ? OPTION_LETTERS[correctDisplayIdx] || String(correctDisplayIdx + 1)
+                    : OPTION_LETTERS[question.correct_index] || '';
+
+                return (
                 <article key={question.id} className="space-y-3 p-6">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                     <span className="font-mono font-medium">
@@ -736,7 +1111,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                       <span className="font-medium">你的选择：</span>
                       {chosenIndex >= 0 ? (
                         <div className="flex items-baseline gap-1.5">
-                          <span className="shrink-0 font-mono font-semibold">{OPTION_LETTERS[chosenIndex]}.</span>
+                          <span className="shrink-0 font-mono font-semibold">{chosenLetter}.</span>
                           <div className="min-w-0 flex-1">
                             <MarkdownContent
                               text={question.options[chosenIndex]}
@@ -757,7 +1132,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                     <div className="space-y-1 font-medium text-emerald-700 dark:text-emerald-400">
                       <span>正确答案：</span>
                       <div className="flex items-baseline gap-1.5">
-                        <span className="shrink-0 font-mono font-semibold">{OPTION_LETTERS[question.correct_index]}.</span>
+                        <span className="shrink-0 font-mono font-semibold">{correctLetter}.</span>
                         <div className="min-w-0 flex-1">
                           <MarkdownContent
                             text={question.options[question.correct_index]}
@@ -788,7 +1163,8 @@ export const QuizView: React.FC<QuizViewProps> = ({
                     />
                   </div>
                 </article>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
@@ -798,18 +1174,32 @@ export const QuizView: React.FC<QuizViewProps> = ({
 
   // ==================== 视图 2：答题进行中 ====================
   if (activeQuiz && currentQuestion) {
-    const progressPercent = Math.round(((currentIndex + 1) / activeQuiz.questions.length) * 100);
+    const totalQuestionsInSession = sessionQuestions.length;
+    const progressPercent = Math.round(((currentIndex + 1) / totalQuestionsInSession) * 100);
     const isHintVisible = Boolean(hintRevealedMap[currentQuestion.id]);
     const questionSource = `${activeQuiz.title} · Q${currentIndex + 1}`;
     const isCorrectAnswer =
-      isAnswered && currentAnswer.chosen_index === currentQuestion.correct_index;
-    const hasSavedDraft = Object.keys(answersMap).length > 0 || currentIndex > 0;
+      isLockedAnswered && currentAnswer.chosen_index === currentQuestion.correct_index;
+    const hasSavedDraft =
+      sessionMode === 'standard' && (Object.keys(answersMap).length > 0 || currentIndex > 0);
+    const correctDisplayIdx = displayOptionOrder.indexOf(currentQuestion.correct_index);
+    const correctDisplayLetter =
+      correctDisplayIdx >= 0
+        ? OPTION_LETTERS[correctDisplayIdx] || String(correctDisplayIdx + 1)
+        : OPTION_LETTERS[currentQuestion.correct_index] || '';
+    const firstPendingIdx = sessionStats.pendingIndices[0] ?? -1;
+
+    const lookupHintText =
+      wordLookupTrigger === 'hover' ? '指到英文单词自动查词' : '点英文单词查词翻译';
+    const answerHintText = quizSafeAnswerMode
+      ? `仅点左侧 ${OPTION_LETTERS.slice(0, currentQuestion.options.length).join('/')} 或按 1–${currentQuestion.options.length} / A–${OPTION_LETTERS[currentQuestion.options.length - 1] || 'D'} 作答`
+      : `点左侧字母、选项空白处或按 1–${currentQuestion.options.length} / A–${OPTION_LETTERS[currentQuestion.options.length - 1] || 'D'} 作答`;
 
     return (
-      <div className="mx-auto max-w-4xl space-y-6">
-        {/* 顶部栏与进度条 */}
+      <div className="mx-auto max-w-4xl space-y-5">
+        {/* 顶部栏、实时战绩与进度条 */}
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <button
               type="button"
               onClick={() => {
@@ -819,22 +1209,90 @@ export const QuizView: React.FC<QuizViewProps> = ({
               className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
             >
               <ArrowLeft className="h-4 w-4" />
-              <span>{hasSavedDraft ? '保存并返回列表' : '返回列表'}</span>
+              <span>
+                {sessionMode === 'wrong_only'
+                  ? '退出错题专练'
+                  : hasSavedDraft
+                    ? '保存并返回列表'
+                    : '返回列表'}
+              </span>
             </button>
 
-            <div className="flex flex-wrap items-center gap-3 text-sm text-slate-600 dark:text-slate-300">
-              {hasSavedDraft && (
-                <span className="rounded-md bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-950/50 dark:text-blue-300">
-                  断点已自动保存
+            <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+              {sessionMode === 'wrong_only' ? (
+                <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                  <Target className="h-3.5 w-3.5" />
+                  <span>错题专项练习 · 不计入正式成绩</span>
+                </span>
+              ) : (
+                hasSavedDraft && (
+                  <span className="rounded-md bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-950/50 dark:text-blue-300">
+                    断点已自动保存
+                  </span>
+                )
+              )}
+
+              {/* 实时战绩 */}
+              {sessionStats.answeredCount > 0 && (
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 font-mono text-xs font-semibold tabular-nums ${
+                    sessionStats.wrongCount === 0
+                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                      : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  <span>✓ {sessionStats.correctCount}</span>
+                  {sessionStats.wrongCount > 0 ? (
+                    <span className="text-red-600 dark:text-red-400">
+                      · ✗ {sessionStats.wrongCount}
+                    </span>
+                  ) : (
+                    <span>· 满分保持中</span>
+                  )}
                 </span>
               )}
-              <span className="font-medium text-slate-900 dark:text-slate-100">
+
+              {sessionStats.skippedCount > 0 && (
+                <span className="rounded-md bg-amber-50 px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
+                  跳过 {sessionStats.skippedCount}
+                </span>
+              )}
+
+              <span className="hidden font-medium text-slate-900 sm:inline dark:text-slate-100">
                 {activeQuiz.title}
               </span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums">
-                第 {currentIndex + 1} / {activeQuiz.questions.length} 题
+              <span className="font-mono tabular-nums font-medium">
+                第 {currentIndex + 1} / {totalQuestionsInSession} 题
               </span>
+
+              <button
+                type="button"
+                aria-pressed={quizSafeAnswerMode}
+                title="开启后仅点左侧 A/B/C/D 或按键盘作答，点选项空白处不会误交卷"
+                onClick={() => onUpdatePreferences({ quizSafeAnswerMode: !quizSafeAnswerMode })}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                  quizSafeAnswerMode
+                    ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                    : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span>防误点</span>
+              </button>
+
+              <button
+                type="button"
+                aria-expanded={showNavigator}
+                onClick={() => setShowNavigator((prev) => !prev)}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                  showNavigator
+                    ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                    : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span>答题卡</span>
+              </button>
             </div>
           </div>
 
@@ -851,15 +1309,99 @@ export const QuizView: React.FC<QuizViewProps> = ({
               style={{ width: `${progressPercent}%` }}
             />
           </div>
+
+          {/* 可折叠题号导航（答题卡） */}
+          {showNavigator && (
+            <div
+              data-testid="quiz-navigator"
+              className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#131C31]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">
+                    题目导航（点击任意题号跳转）
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-xs bg-emerald-500" />
+                    正确
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-xs bg-red-500" />
+                    错误
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-xs bg-amber-400" />
+                    已跳过
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-xs bg-slate-300 dark:bg-slate-700" />
+                    未答
+                  </span>
+                </div>
+
+                {firstPendingIdx >= 0 && (
+                  <button
+                    type="button"
+                    onClick={() => jumpToQuestion(firstPendingIdx)}
+                    className="font-semibold text-blue-600 hover:underline dark:text-blue-400"
+                  >
+                    跳到下一未答题（第 {firstPendingIdx + 1} 题）
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {sessionQuestions.map((q, idx) => {
+                  const ans = answersMap[q.id];
+                  const isCurrent = idx === currentIndex;
+                  let pillClass =
+                    'border-slate-200 bg-slate-50 text-slate-700 hover:border-blue-300 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300';
+                  if (ans !== undefined) {
+                    if (ans.chosen_index === -1) {
+                      pillClass =
+                        'border-amber-300 bg-amber-50 font-semibold text-amber-800 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-300';
+                    } else if (ans.chosen_index === q.correct_index) {
+                      pillClass =
+                        'border-emerald-300 bg-emerald-50 font-semibold text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300';
+                    } else {
+                      pillClass =
+                        'border-red-300 bg-red-50 font-semibold text-red-800 dark:border-red-800 dark:bg-red-950/50 dark:text-red-300';
+                    }
+                  }
+
+                  return (
+                    <button
+                      key={q.id}
+                      type="button"
+                      onClick={() => jumpToQuestion(idx)}
+                      aria-current={isCurrent ? 'step' : undefined}
+                      className={`flex h-8 min-w-[2.1rem] items-center justify-center rounded-md border px-2 font-mono text-xs tabular-nums transition-colors ${pillClass} ${
+                        isCurrent ? 'ring-2 ring-blue-600 ring-offset-1 dark:ring-blue-400 dark:ring-offset-slate-900' : ''
+                      }`}
+                    >
+                      {idx + 1}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* 题目主面板 */}
         <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-[#131C31]">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <span>
-              {currentQuestion.type === 'true_false' ? '判断题' : '单选题'} · 点英文单词查词翻译 ·
-              点左侧字母、选项空白处或按 1–{currentQuestion.options.length} 作答
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span>
+                {currentQuestion.type === 'true_false' ? '判断题' : '单选题'} · {lookupHintText} ·{' '}
+                {answerHintText}
+              </span>
+              {isSkipped && (
+                <span className="rounded bg-amber-50 px-2 py-0.5 font-semibold text-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
+                  已跳过 · 可直接补答
+                </span>
+              )}
+            </div>
             {currentQuestion.source && <span>{currentQuestion.source}</span>}
           </div>
 
@@ -902,19 +1444,21 @@ export const QuizView: React.FC<QuizViewProps> = ({
             </div>
           )}
 
-          {/* 选项列表 */}
+          {/* 选项列表（支持选项乱序与防误点模式） */}
           <div className="mt-6 space-y-3" data-testid="quiz-options-list">
-            {currentQuestion.options.map((optText, idx) => {
-              const letter = OPTION_LETTERS[idx] || String(idx + 1);
-              const isChosen = isAnswered && currentAnswer.chosen_index === idx;
-              const isRight = idx === currentQuestion.correct_index;
+            {displayOptionOrder.map((originalIdx, displayIdx) => {
+              const optText = currentQuestion.options[originalIdx];
+              const letter = OPTION_LETTERS[displayIdx] || String(displayIdx + 1);
+              const isChosen = isLockedAnswered && currentAnswer.chosen_index === originalIdx;
+              const isRight = originalIdx === currentQuestion.correct_index;
 
-              let rowStyle =
-                'border-slate-200 bg-slate-50/60 hover:border-blue-300 hover:bg-blue-50/40 dark:border-slate-800 dark:bg-slate-900/50 dark:hover:border-blue-700 dark:hover:bg-blue-950/30';
+              let rowStyle = quizSafeAnswerMode
+                ? 'border-slate-200 bg-slate-50/60 dark:border-slate-800 dark:bg-slate-900/50'
+                : 'border-slate-200 bg-slate-50/60 hover:border-blue-300 hover:bg-blue-50/40 dark:border-slate-800 dark:bg-slate-900/50 dark:hover:border-blue-700 dark:hover:bg-blue-950/30';
               let letterBtnStyle =
                 'border-slate-300 bg-white text-slate-700 hover:border-blue-600 hover:bg-blue-600 hover:text-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-blue-500 dark:hover:bg-blue-500';
 
-              if (isAnswered) {
+              if (isLockedAnswered) {
                 if (isRight) {
                   rowStyle =
                     'border-emerald-300 bg-emerald-50/70 dark:border-emerald-700 dark:bg-emerald-950/35';
@@ -933,24 +1477,27 @@ export const QuizView: React.FC<QuizViewProps> = ({
 
               return (
                 <div
-                  key={idx}
-                  data-testid={`quiz-option-${idx}`}
+                  key={`${currentQuestion.id}-${originalIdx}`}
+                  data-testid={`quiz-option-${displayIdx}`}
+                  data-quiz-option-row="true"
                   onClick={() => {
+                    if (quizSafeAnswerMode || isLockedAnswered) return;
                     const sel = window.getSelection()?.toString().trim();
                     if (sel) return;
-                    selectAnswer(idx);
+                    selectAnswer(originalIdx);
                   }}
                   className={`flex items-start gap-4 rounded-xl border p-4 transition-colors ${
-                    isAnswered ? '' : 'cursor-pointer'
+                    isLockedAnswered || quizSafeAnswerMode ? '' : 'cursor-pointer'
                   } ${rowStyle}`}
                 >
                   <button
                     type="button"
-                    disabled={isAnswered}
+                    data-quiz-option-letter="true"
+                    disabled={isLockedAnswered}
                     aria-label={`选择选项 ${letter}`}
                     onClick={(e) => {
                       e.stopPropagation();
-                      selectAnswer(idx);
+                      selectAnswer(originalIdx);
                     }}
                     className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border font-mono text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${letterBtnStyle}`}
                   >
@@ -979,7 +1526,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
             })}
           </div>
 
-          {isAnswered && (
+          {isLockedAnswered && (
             <div
               data-testid="quiz-answer-feedback"
               className={`mt-6 rounded-xl border p-5 ${
@@ -1004,9 +1551,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                   ) : (
                     <>
                       <XCircle className="h-5 w-5" />
-                      <span>
-                        回答错误 · 正确答案是 {OPTION_LETTERS[currentQuestion.correct_index]}
-                      </span>
+                      <span>回答错误 · 正确答案是 {correctDisplayLetter}</span>
                     </>
                   )}
                 </p>
@@ -1036,10 +1581,61 @@ export const QuizView: React.FC<QuizViewProps> = ({
             </div>
           )}
 
+          {/* 尚有跳过/未答题的交卷前提示 */}
+          {showSubmitWarning && sessionStats.pendingIndices.length > 0 && (
+            <div
+              role="alert"
+              className="mt-6 flex flex-col justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50/85 p-4 sm:flex-row sm:items-center dark:border-amber-700/80 dark:bg-amber-950/40"
+            >
+              <div className="text-sm text-amber-950 dark:text-amber-200">
+                <p className="font-semibold">
+                  还有 {sessionStats.pendingIndices.length} 题未作答或已跳过（第{' '}
+                  {sessionStats.pendingIndices
+                    .slice(0, 6)
+                    .map((idx) => idx + 1)
+                    .join('、')}
+                  {sessionStats.pendingIndices.length > 6 ? ' 等' : ''} 题）
+                </p>
+                <p className="mt-0.5 text-xs opacity-85">
+                  未作答或跳过的题交卷后将计为答错，建议先回去补答。
+                </p>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => jumpToQuestion(sessionStats.pendingIndices[0])}
+                  className="rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+                >
+                  去补答第 {sessionStats.pendingIndices[0] + 1} 题
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSubmitWarning(false);
+                    void finishQuiz(answersMap);
+                  }}
+                  className="rounded-lg border border-amber-400 bg-white px-3.5 py-2 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-100 whitespace-nowrap dark:border-amber-700 dark:bg-slate-900 dark:text-amber-200 dark:hover:bg-slate-800"
+                >
+                  仍要直接交卷
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* 底部控制栏 */}
           <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-5 dark:border-slate-800">
-            <div className="flex items-center gap-2">
-              {currentQuestion.hint && !isAnswered && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={currentIndex === 0}
+                onClick={handlePrev}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                <span>上一题</span>
+              </button>
+
+              {currentQuestion.hint && !isLockedAnswered && (
                 <button
                   type="button"
                   onClick={handleRevealHint}
@@ -1051,30 +1647,55 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 </button>
               )}
 
-              {!isAnswered && (
+              {!isLockedAnswered && (
                 <button
                   type="button"
                   onClick={handleSkip}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
                 >
                   <SkipForward className="h-4 w-4" />
-                  <span>跳过 (Skip)</span>
+                  <span>{isSkipped ? '仍跳过 (S)' : '跳过 (S)'}</span>
                 </button>
               )}
             </div>
 
-            {isAnswered && (
-              <button
-                type="button"
-                onClick={handleNext}
-                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
-              >
-                <span>
-                  {currentIndex + 1 < activeQuiz.questions.length ? '下一题' : '完成并查看成绩'}
-                </span>
-                <ArrowRight className="h-4 w-4" />
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {sessionStats.allAnswered && currentIndex + 1 < totalQuestionsInSession && (
+                <button
+                  type="button"
+                  onClick={() => handleRequestFinish(answersMap)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 whitespace-nowrap dark:bg-emerald-500 dark:hover:bg-emerald-600"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  <span>全部已答 · 交卷</span>
+                </button>
+              )}
+
+              {isLockedAnswered ? (
+                <button
+                  type="button"
+                  onClick={handleNext}
+                  className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+                >
+                  <span>
+                    {currentIndex + 1 < totalQuestionsInSession ? '下一题' : '完成并查看成绩'}
+                  </span>
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              ) : (
+                isSkipped &&
+                currentIndex + 1 < totalQuestionsInSession && (
+                  <button
+                    type="button"
+                    onClick={() => jumpToQuestion(currentIndex + 1)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    <span>下一题</span>
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                )
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -1164,6 +1785,51 @@ export const QuizView: React.FC<QuizViewProps> = ({
                   {activeGroup.masteredCount}/{activeGroup.quizzes.length}
                 </p>
               </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  aria-pressed={quizShuffleQuestions}
+                  onClick={() =>
+                    onUpdatePreferences({ quizShuffleQuestions: !quizShuffleQuestions })
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-medium transition-colors ${
+                    quizShuffleQuestions
+                      ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                      : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Shuffle className="h-3.5 w-3.5" />
+                  <span>乱序出题</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={quizShuffleOptions}
+                  onClick={() => onUpdatePreferences({ quizShuffleOptions: !quizShuffleOptions })}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-medium transition-colors ${
+                    quizShuffleOptions
+                      ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                      : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Shuffle className="h-3.5 w-3.5" />
+                  <span>乱序选项</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={quizSafeAnswerMode}
+                  title="开启后仅点左侧 A/B/C/D 或按键盘作答，点选项空白处不会误交卷"
+                  onClick={() => onUpdatePreferences({ quizSafeAnswerMode: !quizSafeAnswerMode })}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-medium transition-colors ${
+                    quizSafeAnswerMode
+                      ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                      : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  <span>防误点作答</span>
+                </button>
+              </div>
             </div>
 
             <div className="space-y-4">
@@ -1175,6 +1841,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 const attemptCount = attempts?.attemptCount ?? 0;
                 const hasFullScore = attempts?.hasFullScore ?? false;
                 const best = attempts?.bestAttempt ?? null;
+                const latestWrongIds = getLatestWrongQuestionIds(quiz, results);
 
                 const showAllHistory = Boolean(expandedHistoryByQuiz[quiz.quiz_id]);
                 const displayedAttempts =
@@ -1240,6 +1907,16 @@ export const QuizView: React.FC<QuizViewProps> = ({
 
                       {/* 明确的操作按钮（替代原本的单一箭头） */}
                       <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+                        {!hasFullScore && latestWrongIds.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => startWrongPractice(quiz, latestWrongIds)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50/80 px-3.5 py-2.5 text-sm font-semibold text-amber-900 transition-colors hover:bg-amber-100 whitespace-nowrap dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200 dark:hover:bg-amber-950/70"
+                          >
+                            <Target className="h-4 w-4" />
+                            <span>错题专练 ({latestWrongIds.length} 题)</span>
+                          </button>
+                        )}
                         {progress ? (
                           <>
                             <button
@@ -1296,7 +1973,8 @@ export const QuizView: React.FC<QuizViewProps> = ({
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-blue-900 dark:text-blue-200">
                           <span className="tabular-nums">
                             上次做到第 {progress.resumeQuestionNumber} / {total} 题（已答{' '}
-                            {progress.answeredCount} 题，答对 {progress.correctCount} 题）
+                            {progress.answeredCount} 题，答对 {progress.correctCount} 题
+                            {progress.skippedCount > 0 ? `，跳过 ${progress.skippedCount} 题` : ''}）
                           </span>
                           <span className="font-mono tabular-nums">{progress.percent}%</span>
                         </div>

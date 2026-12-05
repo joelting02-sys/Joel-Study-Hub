@@ -38,7 +38,7 @@ import type {
 } from './types/studyhub';
 import { studyhubApi } from './api/studyhubApi';
 import { extractErrorMessage } from './lib/errors';
-import { formatDateYmd, getDueReviewWords, normalizeWordKey } from './lib/vocabLogic';
+import { findVocabEntryForWord, formatDateYmd, getDueReviewWords, normalizeWordKey } from './lib/vocabLogic';
 import { mergeLookupEnrichment } from './lib/lookupHelpers';
 import {
   buildLookupFromVocabAiCache,
@@ -122,6 +122,9 @@ function loadPreferences(): AppPreferences {
             : 1,
         speechEngine: parsed.speechEngine === 'online_cached' ? 'online_cached' : 'offline_only',
         speechVoiceName: typeof parsed.speechVoiceName === 'string' ? parsed.speechVoiceName : '',
+        quizSafeAnswerMode: Boolean(parsed.quizSafeAnswerMode),
+        quizShuffleQuestions: Boolean(parsed.quizShuffleQuestions),
+        quizShuffleOptions: Boolean(parsed.quizShuffleOptions),
       };
     }
   } catch {
@@ -137,6 +140,9 @@ function loadPreferences(): AppPreferences {
     speechRate: 1,
     speechEngine: 'offline_only',
     speechVoiceName: '',
+    quizSafeAnswerMode: false,
+    quizShuffleQuestions: false,
+    quizShuffleOptions: false,
   };
 }
 
@@ -933,7 +939,11 @@ export default function App() {
 
   const existingPopoverEntry = useMemo(() => {
     if (!activeLookup?.result) return null;
-    return vocabLookupMap.get(normalizeWordKey(activeLookup.result.word)) ?? null;
+    return (
+      findVocabEntryForWord(activeLookup.result.word, vocabLookupMap) ??
+      findVocabEntryForWord(activeLookup.result.surface, vocabLookupMap) ??
+      null
+    );
   }, [activeLookup?.result, vocabLookupMap]);
 
   const navItems: Array<{
@@ -1159,6 +1169,11 @@ export default function App() {
                 quizProgress={quizProgress.entries}
                 vocabLookupMap={vocabLookupMap}
                 fontScale={preferences.fontScale}
+                wordLookupTrigger={preferences.wordLookupTrigger}
+                quizSafeAnswerMode={preferences.quizSafeAnswerMode}
+                quizShuffleQuestions={preferences.quizShuffleQuestions}
+                quizShuffleOptions={preferences.quizShuffleOptions}
+                onUpdatePreferences={updatePreferences}
                 isPopoverOpen={Boolean(activeLookup) || isUpdateModalOpen}
                 onWordClick={(p) => void handleWordClick(p)}
                 onSaveResult={handleSaveResult}
@@ -1289,6 +1304,7 @@ export default function App() {
         onUpdateExistingMeaning={(id, meaningZh) =>
           handleUpdateWord(id, { meaning_zh: meaningZh })
         }
+        onToggleWordStatus={(id, status) => handleUpdateWord(id, { status })}
         onClose={() => {
           cancelHoverClose();
           setActiveLookup(null);
