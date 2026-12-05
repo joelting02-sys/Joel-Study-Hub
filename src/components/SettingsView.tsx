@@ -561,7 +561,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
               >
                 <Download className="h-4 w-4" />
-                <span>立即下载升级 (v{updateState.latestVersion})</span>
+                <span>立即更新并重启 (v{updateState.latestVersion})</span>
+              </button>
+            ) : updateState?.phase === 'installing' ? (
+              <button
+                type="button"
+                disabled
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white opacity-80 whitespace-nowrap dark:bg-emerald-500"
+              >
+                <RotateCw className="h-4 w-4 animate-spin" />
+                <span>正在自动重启并安装…</span>
               </button>
             ) : updateState?.phase === 'downloaded' ? (
               <button

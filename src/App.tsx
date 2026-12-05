@@ -9,11 +9,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BookOpen,
   ClipboardCheck,
+  Download,
   Layers,
   Library,
   Menu,
   Moon,
   MousePointerClick,
+  RotateCw,
   Settings,
   Sun,
   X,
@@ -156,6 +158,15 @@ export default function App() {
   const [loadError, setLoadError] = useState<string>('');
   const [liveBanner, setLiveBanner] = useState<string>('');
   const [updateState, setUpdateState] = useState<AppUpdateState | null>(null);
+  const [updateRestartBusy, setUpdateRestartBusy] = useState(false);
+  const [updateRestartError, setUpdateRestartError] = useState('');
+
+  const isUpdateModalOpen = Boolean(
+    updateState &&
+      (updateState.phase === 'downloading' ||
+        updateState.phase === 'downloaded' ||
+        updateState.phase === 'installing'),
+  );
 
   const [activeLookup, setActiveLookup] = useState<ActiveLookupState | null>(null);
   const activeLookupRef = useRef<ActiveLookupState | null>(null);
@@ -1043,7 +1054,9 @@ export default function App() {
                   </span>
                 )}
                 {item.id === 'settings' &&
-                  (updateState?.phase === 'available' || updateState?.phase === 'downloaded') && (
+                  (updateState?.phase === 'available' ||
+                    updateState?.phase === 'downloaded' ||
+                    updateState?.phase === 'installing') && (
                     <span
                       aria-label="发现新版本"
                       className="h-2 w-2 rounded-full bg-blue-600 dark:bg-blue-400"
@@ -1146,7 +1159,7 @@ export default function App() {
                 quizProgress={quizProgress.entries}
                 vocabLookupMap={vocabLookupMap}
                 fontScale={preferences.fontScale}
-                isPopoverOpen={Boolean(activeLookup)}
+                isPopoverOpen={Boolean(activeLookup) || isUpdateModalOpen}
                 onWordClick={(p) => void handleWordClick(p)}
                 onSaveResult={handleSaveResult}
                 onUpdateQuizProgress={handleUpdateQuizProgress}
@@ -1158,7 +1171,7 @@ export default function App() {
                 decks={flashcards}
                 vocabLookupMap={vocabLookupMap}
                 fontScale={preferences.fontScale}
-                isPopoverOpen={Boolean(activeLookup)}
+                isPopoverOpen={Boolean(activeLookup) || isUpdateModalOpen}
                 onWordClick={(p) => void handleWordClick(p)}
               />
             )}
@@ -1189,7 +1202,7 @@ export default function App() {
                 speechAccent={preferences.speechAccent}
                 speechRate={preferences.speechRate}
                 speechEngine={preferences.speechEngine}
-                isPopoverOpen={Boolean(activeLookup)}
+                isPopoverOpen={Boolean(activeLookup) || isUpdateModalOpen}
                 onRecordReview={handleRecordReview}
                 onMarkWordStatus={(id, status) => handleUpdateWord(id, { status })}
                 onWordClick={(p) => void handleWordClick(p)}
@@ -1283,6 +1296,133 @@ export default function App() {
         onMouseEnter={cancelHoverClose}
         onMouseLeave={scheduleHoverClose}
       />
+
+      {/* 强制更新弹窗（无关闭按钮、无遮罩点击关闭；下载校验后自动重启，失败时仅提供强制重启按钮） */}
+      {isUpdateModalOpen && updateState && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="studyhub-update-modal-title"
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-md space-y-5 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-[#131C31]">
+            <div className="flex items-start gap-3.5">
+              <div
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-white ${
+                  updateState.phase === 'downloading'
+                    ? 'bg-blue-600 dark:bg-blue-500'
+                    : 'bg-emerald-600 dark:bg-emerald-500'
+                }`}
+              >
+                {updateState.phase === 'downloading' ? (
+                  <Download className="h-5 w-5 animate-bounce" />
+                ) : (
+                  <RotateCw
+                    className={`h-5 w-5 ${
+                      updateState.phase === 'installing' || updateRestartBusy ? 'animate-spin' : ''
+                    }`}
+                  />
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2
+                  id="studyhub-update-modal-title"
+                  className="text-lg font-bold text-slate-900 dark:text-slate-50"
+                >
+                  {updateState.phase === 'downloading'
+                    ? `正在更新至 v${updateState.latestVersion ?? ''}`
+                    : updateState.phase === 'installing'
+                      ? `正在自动重启并安装 v${updateState.latestVersion ?? ''}`
+                      : `更新已就绪 (v${updateState.latestVersion ?? ''})`}
+                </h2>
+                <p className="mt-1 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+                  {updateState.phase === 'downloading'
+                    ? '下载并完成 SHA-256 校验后将自动重启安装，无需额外点击，请稍候…'
+                    : updateState.phase === 'installing'
+                      ? '安装包已通过 SHA-256 校验，程序即将自动关闭并重新启动…'
+                      : updateState.message ||
+                        '安装包已准备就绪，请点击下方按钮立即重启并完成更新。'}
+                </p>
+              </div>
+            </div>
+
+            {updateState.phase === 'downloading' && (
+              <div className="space-y-2">
+                <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                  <div
+                    className="h-full rounded-full bg-blue-600 transition-all duration-200 dark:bg-blue-500"
+                    style={{
+                      width: `${Math.min(100, Math.max(0, updateState.percent ?? 0))}%`,
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                  <span>
+                    {updateState.percent ?? 0}%
+                    {typeof updateState.transferred === 'number' &&
+                      typeof updateState.total === 'number' &&
+                      updateState.total > 0 && (
+                        <>
+                          {' · '}
+                          {(updateState.transferred / (1024 * 1024)).toFixed(1)} /{' '}
+                          {(updateState.total / (1024 * 1024)).toFixed(1)} MB
+                        </>
+                      )}
+                  </span>
+                  {typeof updateState.bytesPerSecond === 'number' &&
+                    updateState.bytesPerSecond > 0 && (
+                      <span>{(updateState.bytesPerSecond / (1024 * 1024)).toFixed(2)} MB/s</span>
+                    )}
+                </div>
+              </div>
+            )}
+
+            {updateState.phase === 'installing' && (
+              <div className="h-2.5 w-full overflow-hidden rounded-full bg-emerald-100 dark:bg-emerald-950/60">
+                <div className="h-full w-full animate-pulse rounded-full bg-emerald-600 dark:bg-emerald-500" />
+              </div>
+            )}
+
+            {updateState.phase === 'downloaded' && (
+              <div className="space-y-3">
+                {updateRestartError && (
+                  <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-800/70 dark:bg-red-950/40 dark:text-red-300">
+                    {updateRestartError}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  disabled={updateRestartBusy}
+                  onClick={() => {
+                    setUpdateRestartError('');
+                    setUpdateRestartBusy(true);
+                    void studyhubApi
+                      .quitAndInstall()
+                      .then((res) => {
+                        if (!res.ok) {
+                          setUpdateRestartBusy(false);
+                          setUpdateRestartError(res.error || '重启失败，请重试');
+                        }
+                      })
+                      .catch((err) => {
+                        setUpdateRestartBusy(false);
+                        setUpdateRestartError(extractErrorMessage(err, '重启失败，请重试'));
+                      });
+                  }}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60 dark:bg-emerald-500 dark:hover:bg-emerald-600"
+                >
+                  <RotateCw className={`h-4 w-4 ${updateRestartBusy ? 'animate-spin' : ''}`} />
+                  <span>
+                    {updateRestartBusy
+                      ? '正在重启并安装…'
+                      : `立即重启并安装 v${updateState.latestVersion ?? ''}`}
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
       </div>
     </WordLookupBehaviorContext.Provider>
   );

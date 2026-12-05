@@ -135,6 +135,7 @@ impl UpdaterManager {
         if !current.supported
             || current.phase == "checking"
             || current.phase == "downloading"
+            || current.phase == "installing"
         {
             return current;
         }
@@ -239,14 +240,17 @@ impl UpdaterManager {
                 None
             };
             s.message = Some(format!(
-                "发现新版本 v{latest_clean}，点击下方按钮即可直接下载并校验安装。"
+                "发现新版本 v{latest_clean}，点击下方按钮将自动下载、校验并直接重启安装。"
             ));
         })
     }
 
     pub async fn download_update(&self, app: &AppHandle) -> AppUpdateState {
         let current = self.get_state();
-        if !current.supported || current.phase == "downloading" {
+        if !current.supported
+            || current.phase == "downloading"
+            || current.phase == "installing"
+        {
             return current;
         }
         let pending = self.pending.lock().unwrap().clone();
@@ -418,14 +422,43 @@ impl UpdaterManager {
             s.total = Some(downloaded.max(total_size));
             s.bytes_per_second = None;
             s.message = Some(format!(
-                "v{} 已下载并完成 SHA-256 校验，点击「立即重启并安装」将自动原地替换程序并重启。",
+                "v{} 下载并完成 SHA-256 校验，正在自动重启并安装…",
                 pending.version
+            ));
+        });
+
+        let install_res = self.quit_and_install_internal(app, Duration::from_millis(750));
+        if install_res.ok {
+            return self.get_state();
+        }
+
+        let err_detail = install_res
+            .error
+            .unwrap_or_else(|| "未知错误".to_string());
+        self.update_and_emit(app, |s| {
+            s.phase = "downloaded".to_string();
+            s.latest_version = Some(pending.version.clone());
+            s.percent = Some(100);
+            s.bytes_per_second = None;
+            s.message = Some(format!(
+                "v{} 已下载并校验完成，但自动重启失败（{}），请点击下方按钮立即重启并安装。",
+                pending.version, err_detail
             ));
         })
     }
 
     pub fn quit_and_install(&self, app: &AppHandle) -> ActionResult {
+        self.quit_and_install_internal(app, Duration::from_millis(180))
+    }
+
+    fn quit_and_install_internal(&self, app: &AppHandle, exit_delay: Duration) -> ActionResult {
         let current = self.get_state();
+        if current.phase == "installing" {
+            return ActionResult {
+                ok: true,
+                error: None,
+            };
+        }
         if !current.supported || current.phase != "downloaded" {
             return ActionResult {
                 ok: false,
@@ -514,9 +547,17 @@ impl UpdaterManager {
             }
         }
 
+        let ver = current.latest_version.clone().unwrap_or_default();
+        self.update_and_emit(app, |s| {
+            s.phase = "installing".to_string();
+            s.percent = Some(100);
+            s.bytes_per_second = None;
+            s.message = Some(format!("v{ver} 已完成校验，正在自动重启并安装…"));
+        });
+
         let app_clone = app.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(180));
+            std::thread::sleep(exit_delay);
             app_clone.exit(0);
         });
 
@@ -553,17 +594,17 @@ for ($i = 0; $i -lt 75; $i++) {{
 }}
 
 $copied = $false
-for ($i = 0; $i -lt 15; $i++) {{
+for ($i = 0; $i -lt 30; $i++) {{
   try {{
     Copy-Item -LiteralPath $NewExe -Destination $TargetExe -Force -ErrorAction Stop
     $copied = $true
     break
   }} catch {{
-    Start-Sleep -Milliseconds 250
+    Start-Sleep -Milliseconds 300
   }}
 }}
 
-if ($copied -and (Test-Path -LiteralPath $TargetExe)) {{
+if (Test-Path -LiteralPath $TargetExe) {{
   Start-Process -FilePath $TargetExe
 }}
 
@@ -792,5 +833,27 @@ bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *StudyHub-Porta
             select_windows_installer(&setup_only).map(|a| a.name.as_str()),
             Some("StudyHub-Setup-1.1.0.exe")
         );
+    }
+
+    #[test]
+    fn inplace_update_script_escapes_quotes_and_restarts_target() {
+        let script = build_inplace_update_ps1(
+            4242,
+            std::path::Path::new(r"C:\Temp\Joel's\StudyHub-Portable-1.3.1.exe"),
+            std::path::Path::new(r"C:\Apps\Joel's\StudyHub.exe"),
+            std::path::Path::new(r"C:\Temp\apply-update.ps1"),
+        );
+        assert!(script.contains("$OldPid = 4242"));
+        assert!(script.contains("Joel''s"));
+        assert!(script.contains("Start-Process -FilePath $TargetExe"));
+        assert!(script.contains("0..29") || script.contains("-lt 30"));
+    }
+
+    #[test]
+    fn updater_manager_initializes_with_version() {
+        let mgr = UpdaterManager::new("1.3.1".to_string());
+        let st = mgr.get_state();
+        assert_eq!(st.current_version, "1.3.1");
+        assert!(st.phase == "idle" || st.phase == "unsupported");
     }
 }
