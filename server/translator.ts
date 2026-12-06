@@ -1274,7 +1274,7 @@ export async function translateWordWithApi(
         {
           role: 'system',
           content:
-            '英汉学习词典。先检查拼写：若拼错在word纠错并在corrected_from填原错词，无错留空。若用户提供原句(句:)，example_en留空，context_zh必须给出该原句的完整自然中文翻译。若未提供原句，在example_en生成1句简洁英文例句(<=15词)并在context_zh给出该例句的完整中文翻译。只返回完整合法单行JSON：{"word":"正确词原形或短语","corrected_from":"","phonetic":"音标(无斜杠)","pos":"词性","example_en":"","context_zh":"原句或例句的完整中文翻译","meaning_zh":"2-3个最常用核心中文义项，；分隔","plain_zh":"<=15字超直白口语大白话，像朋友聊天一样秒懂，禁止写\'指……的过程/一种……的行为\'等词典腔","alternatives":["2个直观中文说法"],"synonyms":["2个英文同义词"]}',
+            '英汉学习词典。先检查拼写：若拼错在word纠错并在corrected_from填原错词，无错留空。若用户提供原句(句:)，example_en留空，context_zh必须给出该原句的完整自然中文翻译。若未提供原句，在example_en生成1句简洁英文例句(<=15词)并在context_zh给出该例句的完整中文翻译。只返回完整合法单行JSON：{"word":"正确词原形或短语","corrected_from":"","phonetic":"音标(无斜杠)","pos":"词性","example_en":"","context_zh":"原句或例句的完整中文翻译","meaning_zh":"2-3个最常用核心中文义项，；分隔","plain_zh":"<=15字超直白口语大白话，像朋友聊天一样秒懂，禁止写\'指……的过程/一种……的行为\'等词典腔","alternatives":["2个直观中文说法(必填)"],"synonyms":["2个常用英文同义词或近义短语(必填，短语给近义短语如 warehouse staff)"]}',
         },
         {
           role: 'user',
@@ -1389,6 +1389,29 @@ function phraseMatchesSource(phrase: string, sourceText: string): boolean {
   return re.test(normSource);
 }
 
+const ULTRA_TRIVIAL_STOP_WORDS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'at', 'by', 'for', 'as', 'is', 'am',
+  'are', 'was', 'were', 'be', 'it', 'its', 'he', 'him', 'his', 'she', 'her', 'we', 'us', 'our',
+  'you', 'your', 'they', 'them', 'their', 'my', 'me', 'this', 'that', 'these', 'those',
+]);
+
+export function extractBlockTargetWords(text: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const matches = (text || '').match(/[A-Za-z][A-Za-z0-9'’-]*/g) || [];
+  for (const raw of matches) {
+    const cleaned = cleanToken(raw);
+    const asciiLetters = (cleaned.match(/[A-Za-z]/g) || []).length;
+    if (asciiLetters < 2) continue;
+    const lower = cleaned.toLowerCase();
+    if (ULTRA_TRIVIAL_STOP_WORDS.has(lower) || seen.has(lower)) continue;
+    seen.add(lower);
+    out.push(cleaned);
+    if (out.length >= 48) break;
+  }
+  return out;
+}
+
 function hasAnalyzableEnglish(text: string): boolean {
   return /[A-Za-z]{2,}/.test(text || '');
 }
@@ -1458,13 +1481,29 @@ export function parsePageAnalysisPayload(
         const cmpKey = normalizePhraseCmp(text);
         if (seenPhrases.has(cmpKey)) continue;
         seenPhrases.add(cmpKey);
+        const phonetic = pickString(prec, ['ph', 'phonetic', 'ipa']).replace(/^\/+|\/+$/g, '').trim();
         const pos = pickString(prec, ['pos']);
         const plain = pickString(prec, ['p', 'plain_zh', 'plain']);
+        const alternatives = pickStringList(
+          prec,
+          ['a', 'alternatives', 'chinese_synonyms', 'other_meanings'],
+          [meaning, translationZh],
+          4,
+        ).filter((s) => !looksLikeJsonFragment(s));
+        const synonyms = pickStringList(
+          prec,
+          ['syn', 'synonyms', 'english_synonyms', 'similar_words'],
+          [text],
+          4,
+        ).filter((s) => !looksLikeJsonFragment(s));
         phrases.push({
           text,
           meaning_zh: meaning,
+          ...(phonetic && !looksLikeJsonFragment(phonetic) ? { phonetic } : {}),
           ...(pos ? { pos } : {}),
           ...(plain && !looksLikeJsonFragment(plain) ? { plain_zh: plain } : {}),
+          ...(alternatives.length > 0 ? { alternatives } : {}),
+          ...(synonyms.length > 0 ? { synonyms } : {}),
         });
       }
     }
@@ -1482,14 +1521,30 @@ export function parsePageAnalysisPayload(
         if (!cleanedKey || seenWords.has(cleanedKey)) continue;
         seenWords.add(cleanedKey);
         const lemma = pickString(wrec, ['w', 'lemma', 'base_form']);
+        const phonetic = pickString(wrec, ['ph', 'phonetic', 'ipa']).replace(/^\/+|\/+$/g, '').trim();
         const pos = pickString(wrec, ['pos']);
         const plain = pickString(wrec, ['p', 'plain_zh', 'plain']);
+        const alternatives = pickStringList(
+          wrec,
+          ['a', 'alternatives', 'chinese_synonyms', 'other_meanings'],
+          [meaning, translationZh],
+          4,
+        ).filter((s) => !looksLikeJsonFragment(s));
+        const synonyms = pickStringList(
+          wrec,
+          ['syn', 'synonyms', 'english_synonyms', 'similar_words'],
+          [surface, lemma],
+          4,
+        ).filter((s) => !looksLikeJsonFragment(s));
         words.push({
           surface,
           ...(lemma ? { lemma } : {}),
           meaning_zh: meaning,
+          ...(phonetic && !looksLikeJsonFragment(phonetic) ? { phonetic } : {}),
           ...(pos ? { pos } : {}),
           ...(plain && !looksLikeJsonFragment(plain) ? { plain_zh: plain } : {}),
+          ...(alternatives.length > 0 ? { alternatives } : {}),
+          ...(synonyms.length > 0 ? { synonyms } : {}),
         });
       }
     }
@@ -1534,7 +1589,7 @@ async function postJsonWithCustomTimeout(
     return { status: response.status, ok: response.ok, payload, rawText };
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error('页面预译请求超时（35 秒），请检查 Base URL 或网络状态');
+      throw new Error('页面预译请求超时（55 秒），请检查 Base URL 或网络状态');
     }
     throw err;
   } finally {
@@ -1585,8 +1640,13 @@ export async function analyzePageTextWithApi(
   const chatUrl = buildApiPathUrl(config.baseUrl, 'chat/completions');
   const reasoningEffort = resolveReasoningEffort(config.model, config.reasoningEffort);
   const systemPrompt =
-    '英语学习语境分析器。对每个输入英文 block 返回整句自然中文翻译、应合并划线一起查义的多词名词短语/专有名词/术语，以及每个实词在当前语境中的中文释义。规则：1) phrases.t 必须逐字取自原文(2-6词)，如 "Porter\'s Five Forces"、"coffee shop chain"、"digital rewards program"、"customer brand switching"、"Bargaining power of customers"；不要把普通动词短语整句划在一起。2) words 覆盖句中所有实词（含短语内的每个实词），w 填词原形，s 填原文词形，m 填1-2个最贴合本句的简明中文义项，p 填<=12字口语大白话。3) 只返回严格合法单行JSON：{"blocks":[{"id":"...","zh":"整句纯中文自然译文","phrases":[{"t":"原短语","m":"中文释义","pos":"n./术语","p":"大白话"}],"words":[{"s":"原文词","w":"原形","m":"本句词义","pos":"n./v./adj.","p":"大白话"}]}]}';
-  const userContent = JSON.stringify({ subject, blocks });
+    '英语学习深度语境分析器。对每个输入英文 block 返回：1) 整句自然中文译文(zh)；2) 应合并划线一起查义的多词名词短语/专有名词/术语(phrases)；3) 该 block 的 target_words 列表中每一个词的完整词典级释义(words，一个都不能漏，包括短语内部的每个单词)。严格规则：1) phrases.t 必须逐字取自原文(2-6词)，如 "Porter\'s Five Forces"、"warehouse employees"、"order shipping"；不要把普通动词短语整句划在一起。2) words 必须 100% 覆盖 target_words 中的每一个词（s 填原文词形，w 填词原形）。3) phrases 和 words 的每一条都必须完整填写全部字段，严禁留空：ph 填音标(无斜杠)，pos 填词性，m 填2-3个最常用核心中文义项(；分隔，第1个最贴合本句)，p 填<=15字超直白口语大白话(禁止词典腔)，a 填2个不同中文说法数组(必填非空)，syn 填2个常用英文同义词或近义表达数组(必填非空，多词短语给近义短语如 warehouse staff、fulfillment workers)。4) 只返回严格合法单行JSON：{"blocks":[{"id":"...","zh":"整句纯中文自然译文","phrases":[{"t":"原短语","ph":"音标","pos":"n./短语","m":"义项1；义项2","p":"超直白大白话","a":["中文说法1","中文说法2"],"syn":["english synonym 1","english synonym 2"]}],"words":[{"s":"原文词","w":"原形","ph":"音标","pos":"n./v./adj.","m":"义项1；义项2","p":"超直白大白话","a":["中文说法1","中文说法2"],"syn":["synonym1","synonym2"]}]}]}';
+  const enrichedBlocks = blocks.map((b) => ({
+    id: b.id,
+    text: b.text,
+    target_words: extractBlockTargetWords(b.text),
+  }));
+  const userContent = JSON.stringify({ subject, blocks: enrichedBlocks });
 
   const buildChatPayload = (
     withTemperature: boolean,
@@ -1604,14 +1664,14 @@ export async function analyzePageTextWithApi(
     if (withReasoningControl && reasoningEffort) {
       payload.reasoning_effort = reasoningEffort;
       if (reasoningEffort === 'none') {
-        payload.max_tokens = maxTokensOverride ?? 2400;
+        payload.max_tokens = maxTokensOverride ?? 6000;
       } else if (reasoningEffort === 'low') {
-        payload.max_tokens = maxTokensOverride ?? 3200;
+        payload.max_tokens = maxTokensOverride ?? 6500;
       } else {
-        payload.max_tokens = maxTokensOverride ?? 4096;
+        payload.max_tokens = maxTokensOverride ?? 8192;
       }
     } else {
-      payload.max_tokens = maxTokensOverride ?? 3200;
+      payload.max_tokens = maxTokensOverride ?? 6500;
     }
     return payload;
   };
@@ -1623,7 +1683,7 @@ export async function analyzePageTextWithApi(
     headers,
     buildChatPayload(useTemperature, useReasoningControl),
     fetchImpl,
-    35_000,
+    55_000,
   );
   if (
     !chatResp.ok &&
@@ -1644,7 +1704,7 @@ export async function analyzePageTextWithApi(
       headers,
       buildChatPayload(useTemperature, useReasoningControl),
       fetchImpl,
-      35_000,
+      55_000,
     );
   }
   if (!chatResp.ok) {
@@ -1657,9 +1717,9 @@ export async function analyzePageTextWithApi(
       let retryResp = await postJsonWithCustomTimeout(
         chatUrl,
         headers,
-        buildChatPayload(useTemperature, useReasoningControl, 4096),
+        buildChatPayload(useTemperature, useReasoningControl, 8192),
         fetchImpl,
-        35_000,
+        55_000,
       );
       if (
         !retryResp.ok &&
@@ -1669,9 +1729,9 @@ export async function analyzePageTextWithApi(
         retryResp = await postJsonWithCustomTimeout(
           chatUrl,
           headers,
-          buildChatPayload(false, false, 4096),
+          buildChatPayload(false, false, 8192),
           fetchImpl,
-          35_000,
+          55_000,
         );
       }
       if (retryResp.ok) {

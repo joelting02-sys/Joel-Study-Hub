@@ -252,16 +252,22 @@ export interface AnalyzePageInput {
 export interface PagePhraseAnnotation {
   text: string;
   meaning_zh: string;
+  phonetic?: string;
   pos?: string;
   plain_zh?: string;
+  alternatives?: string[];
+  synonyms?: string[];
 }
 
 export interface PageWordAnnotation {
   surface: string;
   lemma?: string;
   meaning_zh: string;
+  phonetic?: string;
   pos?: string;
   plain_zh?: string;
+  alternatives?: string[];
+  synonyms?: string[];
 }
 
 export interface PageBlockAnalysis {

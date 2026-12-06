@@ -448,9 +448,15 @@ pub struct PagePhraseAnnotation {
     #[serde(default)]
     pub meaning_zh: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phonetic: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pos: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plain_zh: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub synonyms: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -462,9 +468,15 @@ pub struct PageWordAnnotation {
     #[serde(default)]
     pub meaning_zh: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phonetic: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pos: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plain_zh: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub synonyms: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

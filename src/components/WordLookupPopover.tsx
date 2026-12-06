@@ -36,6 +36,7 @@ export interface ActiveLookupState {
   activeSurface?: string;
   glossary?: Record<string, string>;
   blockAnalysis?: PageBlockAnalysis;
+  blockText?: string;
   originPhrase?: OriginPhraseContext;
   result: LookupResult | null;
   sentence: string;

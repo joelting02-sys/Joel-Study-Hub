@@ -74,6 +74,7 @@ export interface WordClickPayload {
   matchedPhraseKey?: string;
   preAnalyzed?: LookupResult;
   blockAnalysis?: PageBlockAnalysis;
+  blockText?: string;
   originPhrase?: OriginPhraseContext;
   sentence: string;
   anchorRect: DOMRect;
@@ -220,15 +221,19 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
       } else {
         sentence = extractSentenceAt(text, start);
       }
-      const preAnalyzed = glossaryKey
-        ? null
-        : buildLookupFromPageAnalysis(effectiveAnalysis, surface, phraseKey);
+      const preAnalyzed = buildLookupFromPageAnalysis(
+        effectiveAnalysis,
+        surface,
+        glossaryKey || phraseKey,
+      );
+      const fullBlockText = contextText || text;
       onWordClick({
         surface,
         matchedGlossaryKey: glossaryKey,
         matchedPhraseKey: phraseKey,
         ...(preAnalyzed ? { preAnalyzed } : {}),
         ...(effectiveAnalysis ? { blockAnalysis: effectiveAnalysis } : {}),
+        ...(fullBlockText ? { blockText: fullBlockText } : {}),
         sentence,
         anchorRect: rect,
         glossary,

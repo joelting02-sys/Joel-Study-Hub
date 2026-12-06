@@ -1473,7 +1473,7 @@ pub async fn translate_word_with_api(
                 json!([
                     {
                         "role": "system",
-                        "content": "英汉学习词典。先检查拼写：若拼错在word纠错并在corrected_from填原错词，无错留空。若用户提供原句(句:)，example_en留空，context_zh必须给出该原句的完整自然中文翻译。若未提供原句，在example_en生成1句简洁英文例句(<=15词)并在context_zh给出该例句的完整中文翻译。只返回完整合法单行JSON：{\"word\":\"正确词原形或短语\",\"corrected_from\":\"\",\"phonetic\":\"音标(无斜杠)\",\"pos\":\"词性\",\"example_en\":\"\",\"context_zh\":\"原句或例句的完整中文翻译\",\"meaning_zh\":\"2-3个最常用核心中文义项，；分隔\",\"plain_zh\":\"<=15字超直白口语大白话，像朋友聊天一样秒懂，禁止写'指……的过程/一种……的行为'等词典腔\",\"alternatives\":[\"2个直观中文说法\"],\"synonyms\":[\"2个英文同义词\"]}"
+                        "content": "英汉学习词典。先检查拼写：若拼错在word纠错并在corrected_from填原错词，无错留空。若用户提供原句(句:)，example_en留空，context_zh必须给出该原句的完整自然中文翻译。若未提供原句，在example_en生成1句简洁英文例句(<=15词)并在context_zh给出该例句的完整中文翻译。只返回完整合法单行JSON：{\"word\":\"正确词原形或短语\",\"corrected_from\":\"\",\"phonetic\":\"音标(无斜杠)\",\"pos\":\"词性\",\"example_en\":\"\",\"context_zh\":\"原句或例句的完整中文翻译\",\"meaning_zh\":\"2-3个最常用核心中文义项，；分隔\",\"plain_zh\":\"<=15字超直白口语大白话，像朋友聊天一样秒懂，禁止写'指……的过程/一种……的行为'等词典腔\",\"alternatives\":[\"2个直观中文说法(必填)\"],\"synonyms\":[\"2个常用英文同义词或近义短语(必填，短语给近义短语如 warehouse staff)\"]}"
                     },
                     {
                         "role": "user",
@@ -1663,6 +1663,46 @@ fn phrase_matches_source_text(phrase: &str, source_text: &str) -> bool {
     false
 }
 
+const ULTRA_TRIVIAL_STOP_WORDS: &[&str] = &[
+    "a", "an", "the", "and", "or", "of", "to", "in", "on", "at", "by", "for", "as", "is", "am",
+    "are", "was", "were", "be", "it", "its", "he", "him", "his", "she", "her", "we", "us", "our",
+    "you", "your", "they", "them", "their", "my", "me", "this", "that", "these", "those",
+];
+
+pub fn extract_block_target_words(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_ascii_alphabetic() {
+            let start = i;
+            i += 1;
+            while i < chars.len()
+                && (chars[i].is_ascii_alphanumeric()
+                    || matches!(chars[i], '\'' | '’' | '-'))
+            {
+                i += 1;
+            }
+            let raw: String = chars[start..i].iter().collect();
+            let cleaned = clean_token(&raw);
+            let ascii_letters = cleaned.chars().filter(|c| c.is_ascii_alphabetic()).count();
+            if ascii_letters >= 2 {
+                let lower = cleaned.to_lowercase();
+                if !ULTRA_TRIVIAL_STOP_WORDS.contains(&lower.as_str()) && seen.insert(lower) {
+                    out.push(cleaned);
+                    if out.len() >= 48 {
+                        break;
+                    }
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 fn has_analyzable_english(text: &str) -> bool {
     let mut streak = 0usize;
     for ch in text.chars() {
@@ -1767,17 +1807,46 @@ pub fn parse_page_analysis_payload(
                 if !seen_phrases.insert(cmp_key) {
                     continue;
                 }
+                let phonetic = pick_str(pmap, &["ph", "phonetic", "ipa"])
+                    .trim_matches('/')
+                    .trim()
+                    .to_string();
                 let pos = pick_str(pmap, &["pos"]);
                 let plain = pick_str(pmap, &["p", "plain_zh", "plain"]);
+                let alternatives: Vec<String> = pick_str_list(
+                    pmap,
+                    &["a", "alternatives", "chinese_synonyms", "other_meanings"],
+                    &[meaning.as_str(), translation_zh.as_str()],
+                    4,
+                )
+                .into_iter()
+                .filter(|s| !looks_like_json_fragment(s))
+                .collect();
+                let synonyms: Vec<String> = pick_str_list(
+                    pmap,
+                    &["syn", "synonyms", "english_synonyms", "similar_words"],
+                    &[text.as_str()],
+                    4,
+                )
+                .into_iter()
+                .filter(|s| !looks_like_json_fragment(s))
+                .collect();
                 phrases.push(PagePhraseAnnotation {
                     text,
                     meaning_zh: meaning,
+                    phonetic: if phonetic.is_empty() || looks_like_json_fragment(&phonetic) {
+                        None
+                    } else {
+                        Some(phonetic)
+                    },
                     pos: if pos.is_empty() { None } else { Some(pos) },
                     plain_zh: if plain.is_empty() || looks_like_json_fragment(&plain) {
                         None
                     } else {
                         Some(plain)
                     },
+                    alternatives,
+                    synonyms,
                 });
             }
         }
@@ -1806,18 +1875,47 @@ pub fn parse_page_analysis_payload(
                     continue;
                 }
                 let lemma = pick_str(wmap, &["w", "lemma", "base_form"]);
+                let phonetic = pick_str(wmap, &["ph", "phonetic", "ipa"])
+                    .trim_matches('/')
+                    .trim()
+                    .to_string();
                 let pos = pick_str(wmap, &["pos"]);
                 let plain = pick_str(wmap, &["p", "plain_zh", "plain"]);
+                let alternatives: Vec<String> = pick_str_list(
+                    wmap,
+                    &["a", "alternatives", "chinese_synonyms", "other_meanings"],
+                    &[meaning.as_str(), translation_zh.as_str()],
+                    4,
+                )
+                .into_iter()
+                .filter(|s| !looks_like_json_fragment(s))
+                .collect();
+                let synonyms: Vec<String> = pick_str_list(
+                    wmap,
+                    &["syn", "synonyms", "english_synonyms", "similar_words"],
+                    &[surface.as_str(), lemma.as_str()],
+                    4,
+                )
+                .into_iter()
+                .filter(|s| !looks_like_json_fragment(s))
+                .collect();
                 words.push(PageWordAnnotation {
                     surface,
                     lemma: if lemma.is_empty() { None } else { Some(lemma) },
                     meaning_zh: meaning,
+                    phonetic: if phonetic.is_empty() || looks_like_json_fragment(&phonetic) {
+                        None
+                    } else {
+                        Some(phonetic)
+                    },
                     pos: if pos.is_empty() { None } else { Some(pos) },
                     plain_zh: if plain.is_empty() || looks_like_json_fragment(&plain) {
                         None
                     } else {
                         Some(plain)
                     },
+                    alternatives,
+                    synonyms,
                 });
             }
         }
@@ -1893,13 +1991,24 @@ pub async fn analyze_page_text_with_api(
     let reasoning_effort =
         resolve_reasoning_effort(&config.model, config.reasoning_effort.as_deref());
 
+    let enriched_blocks: Vec<Value> = blocks
+        .iter()
+        .map(|b| {
+            json!({
+                "id": b.id,
+                "text": b.text,
+                "target_words": extract_block_target_words(&b.text),
+            })
+        })
+        .collect();
+
     let user_payload = json!({
         "subject": subject,
-        "blocks": blocks
+        "blocks": enriched_blocks
     })
     .to_string();
 
-    let system_prompt = "英语学习语境分析器。对每个输入英文 block 返回整句自然中文翻译、应合并划线一起查义的多词名词短语/专有名词/术语，以及每个实词在当前语境中的中文释义。规则：1) phrases.t 必须逐字取自原文(2-6词)，如 \"Porter's Five Forces\"、\"coffee shop chain\"、\"digital rewards program\"、\"customer brand switching\"、\"Bargaining power of customers\"；不要把普通动词短语整句划在一起。2) words 覆盖句中所有实词（含短语内的每个实词），w 填词原形，s 填原文词形，m 填1-2个最贴合本句的简明中文义项，p 填<=12字口语大白话。3) 只返回严格合法单行JSON：{\"blocks\":[{\"id\":\"...\",\"zh\":\"整句纯中文自然译文\",\"phrases\":[{\"t\":\"原短语\",\"m\":\"中文释义\",\"pos\":\"n./术语\",\"p\":\"大白话\"}],\"words\":[{\"s\":\"原文词\",\"w\":\"原形\",\"m\":\"本句词义\",\"pos\":\"n./v./adj.\",\"p\":\"大白话\"}]}]}";
+    let system_prompt = "英语学习深度语境分析器。对每个输入英文 block 返回：1) 整句自然中文译文(zh)；2) 应合并划线一起查义的多词名词短语/专有名词/术语(phrases)；3) 该 block 的 target_words 列表中每一个词的完整词典级释义(words，一个都不能漏，包括短语内部的每个单词)。严格规则：1) phrases.t 必须逐字取自原文(2-6词)，如 \"Porter's Five Forces\"、\"warehouse employees\"、\"order shipping\"；不要把普通动词短语整句划在一起。2) words 必须 100% 覆盖 target_words 中的每一个词（s 填原文词形，w 填词原形）。3) phrases 和 words 的每一条都必须完整填写全部字段，严禁留空：ph 填音标(无斜杠)，pos 填词性，m 填2-3个最常用核心中文义项(；分隔，第1个最贴合本句)，p 填<=15字超直白口语大白话(禁止词典腔)，a 填2个不同中文说法数组(必填非空)，syn 填2个常用英文同义词或近义表达数组(必填非空，多词短语给近义短语如 warehouse staff、fulfillment workers)。4) 只返回严格合法单行JSON：{\"blocks\":[{\"id\":\"...\",\"zh\":\"整句纯中文自然译文\",\"phrases\":[{\"t\":\"原短语\",\"ph\":\"音标\",\"pos\":\"n./短语\",\"m\":\"义项1；义项2\",\"p\":\"超直白大白话\",\"a\":[\"中文说法1\",\"中文说法2\"],\"syn\":[\"english synonym 1\",\"english synonym 2\"]}],\"words\":[{\"s\":\"原文词\",\"w\":\"原形\",\"ph\":\"音标\",\"pos\":\"n./v./adj.\",\"m\":\"义项1；义项2\",\"p\":\"超直白大白话\",\"a\":[\"中文说法1\",\"中文说法2\"],\"syn\":[\"synonym1\",\"synonym2\"]}]}]}";
 
     let build_chat_body =
         |with_temperature: bool, with_reasoning_control: bool, max_tokens_override: Option<u32>| -> Value {
@@ -1919,16 +2028,16 @@ pub async fn analyze_page_text_with_api(
                 if let Some(effort) = reasoning_effort {
                     obj.insert("reasoning_effort".to_string(), json!(effort));
                     let limit = max_tokens_override.unwrap_or_else(|| match effort {
-                        "none" => 2400,
-                        "low" => 3200,
-                        _ => 4096,
+                        "none" => 6000,
+                        "low" => 6500,
+                        _ => 8192,
                     });
                     obj.insert("max_tokens".to_string(), json!(limit));
                 } else {
-                    obj.insert("max_tokens".to_string(), json!(max_tokens_override.unwrap_or(3200)));
+                    obj.insert("max_tokens".to_string(), json!(max_tokens_override.unwrap_or(6500)));
                 }
             } else {
-                obj.insert("max_tokens".to_string(), json!(max_tokens_override.unwrap_or(3200)));
+                obj.insert("max_tokens".to_string(), json!(max_tokens_override.unwrap_or(6500)));
             }
             Value::Object(obj)
         };
@@ -1936,7 +2045,7 @@ pub async fn analyze_page_text_with_api(
     let send_chat = |body: Value| {
         let mut req = client
             .post(&chat_url)
-            .timeout(Duration::from_secs(35))
+            .timeout(Duration::from_secs(55))
             .header("Content-Type", "application/json")
             .json(&body);
         if !config.api_key.is_empty() {
@@ -1992,13 +2101,13 @@ pub async fn analyze_page_text_with_api(
     let payload = serde_json::from_str::<Value>(&raw_text).unwrap_or(Value::String(raw_text));
     if is_chat_response_incomplete(&payload) {
         if let Ok(mut retry_resp) =
-            send_chat(build_chat_body(use_temperature, use_reasoning_control, Some(4096))).await
+            send_chat(build_chat_body(use_temperature, use_reasoning_control, Some(8192))).await
         {
             if !retry_resp.status().is_success()
                 && (use_temperature || use_reasoning_control)
                 && matches!(retry_resp.status().as_u16(), 400 | 422)
             {
-                if let Ok(fallback_retry) = send_chat(build_chat_body(false, false, Some(4096))).await {
+                if let Ok(fallback_retry) = send_chat(build_chat_body(false, false, Some(8192))).await {
                     retry_resp = fallback_retry;
                 }
             }
@@ -2219,7 +2328,7 @@ mod tests {
         let payload = json!({
             "choices": [{
                 "message": {
-                    "content": "```json\n{\"blocks\":[{\"id\":\"b0\",\"zh\":\"这项举措主要针对波特五力中的哪一项？\",\"phrases\":[{\"t\":\"Porter's Five Forces\",\"m\":\"波特五力模型\",\"pos\":\"术语\",\"p\":\"行业竞争五要素\"},{\"t\":\"Not In Source Text\",\"m\":\"幻觉短语\"},{\"t\":\"Which of Porter's Five Forces is this initiative\",\"m\":\"过长短语\"}],\"words\":[{\"s\":\"initiative\",\"w\":\"initiative\",\"m\":\"举措；方案\",\"pos\":\"n.\",\"p\":\"新点子\"}]}]}\n```"
+                    "content": "```json\n{\"blocks\":[{\"id\":\"b0\",\"zh\":\"这项举措主要针对波特五力中的哪一项？\",\"phrases\":[{\"t\":\"Porter's Five Forces\",\"ph\":\"ˈpɔːrtərz faɪv ˈfɔːrsɪz\",\"m\":\"波特五力模型；五力分析框架\",\"pos\":\"术语\",\"p\":\"行业竞争五要素\",\"a\":[\"波特五力\",\"行业五力模型\"],\"syn\":[\"five forces framework\",\"industry structure analysis\"]}],\"words\":[{\"s\":\"initiative\",\"w\":\"initiative\",\"ph\":\"ɪˈnɪʃətɪv\",\"m\":\"举措；方案\",\"pos\":\"n.\",\"p\":\"新点子\",\"a\":[\"行动方案\",\"新举措\"],\"syn\":[\"measure\",\"program\"]}]}]}\n```"
                 }
             }]
         });
@@ -2232,7 +2341,36 @@ mod tests {
         assert_eq!(parsed.blocks.len(), 1);
         assert_eq!(parsed.blocks[0].phrases.len(), 1);
         assert_eq!(parsed.blocks[0].phrases[0].text, "Porter's Five Forces");
+        assert_eq!(
+            parsed.blocks[0].phrases[0].phonetic.as_deref(),
+            Some("ˈpɔːrtərz faɪv ˈfɔːrsɪz")
+        );
+        assert_eq!(
+            parsed.blocks[0].phrases[0].alternatives,
+            vec!["波特五力", "行业五力模型"]
+        );
+        assert_eq!(
+            parsed.blocks[0].phrases[0].synonyms,
+            vec!["five forces framework", "industry structure analysis"]
+        );
         assert_eq!(parsed.blocks[0].words.len(), 1);
         assert_eq!(parsed.blocks[0].words[0].surface, "initiative");
+        assert_eq!(parsed.blocks[0].words[0].phonetic.as_deref(), Some("ɪˈnɪʃətɪv"));
+        assert_eq!(parsed.blocks[0].words[0].synonyms, vec!["measure", "program"]);
+    }
+
+    #[test]
+    fn extracts_block_target_words_preserving_content_and_skipping_trivial_glue() {
+        let words = extract_block_target_words(
+            "Within the Value Chain Model, warehouse employees handle order shipping and Porter's Five Forces.",
+        );
+        assert!(words.contains(&"Within".to_string()));
+        assert!(words.contains(&"warehouse".to_string()));
+        assert!(words.contains(&"employees".to_string()));
+        assert!(words.contains(&"order".to_string()));
+        assert!(words.contains(&"shipping".to_string()));
+        assert!(words.contains(&"Porter".to_string()));
+        assert!(!words.iter().any(|w| w.eq_ignore_ascii_case("the")));
+        assert!(!words.iter().any(|w| w.eq_ignore_ascii_case("and")));
     }
 }

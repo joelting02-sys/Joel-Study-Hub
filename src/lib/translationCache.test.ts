@@ -334,3 +334,66 @@ test('PersistentTranslationCache importEntries and exportEntries filter corrupte
   assert.equal(exported['e|m|good|']?.meaning_zh, '好的');
   assert.equal(exported['e|m|bad|'], undefined);
 });
+
+test('PersistentTranslationCache setBatch persists once and respects overwrite flag and getExactByKeys', () => {
+  const storage = createMemoryStorage();
+  const cache = new PersistentTranslationCache(storage, 'test_batch', 50);
+  let persistCalls = 0;
+  cache.setOnPersist(() => {
+    persistCalls += 1;
+  });
+
+  const firstRes: LookupResult = {
+    word: 'retain',
+    surface: 'retaining',
+    phonetic: 'rɪˈteɪn',
+    pos: 'v.',
+    meaning_zh: '保留；留住',
+    synonyms: ['keep', 'preserve'],
+    source: 'api',
+    found: true,
+  };
+  const secondRes: LookupResult = {
+    ...firstRes,
+    meaning_zh: '留存；维持（手动重译）',
+  };
+
+  const written1 = cache.setBatch([
+    { model: 'm1', wordKey: 'retaining', sentence: 'Retaining talent matters.', result: firstRes },
+    { model: 'm1', wordKey: 'retain', sentence: 'Retaining talent matters.', result: firstRes },
+  ]);
+  assert.equal(written1, 2);
+  assert.equal(persistCalls, 1);
+
+  const writtenSkip = cache.setBatch([
+    {
+      model: 'm1',
+      wordKey: 'retain',
+      sentence: 'Retaining talent matters.',
+      result: secondRes,
+      overwrite: false,
+    },
+  ]);
+  assert.equal(writtenSkip, 0);
+  assert.equal(persistCalls, 1);
+  assert.equal(
+    cache.getExactByKeys('m1', ['missing', 'retain'], 'Retaining talent matters.')?.meaning_zh,
+    '保留；留住',
+  );
+
+  const writtenOverwrite = cache.setBatch([
+    {
+      model: 'm1',
+      wordKey: 'retain',
+      sentence: 'Retaining talent matters.',
+      result: secondRes,
+      overwrite: true,
+    },
+  ]);
+  assert.equal(writtenOverwrite, 1);
+  assert.equal(persistCalls, 2);
+  assert.equal(
+    cache.getExactByKeys('m1', ['retain'], 'Retaining talent matters.')?.meaning_zh,
+    '留存；维持（手动重译）',
+  );
+});

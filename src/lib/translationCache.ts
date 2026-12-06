@@ -144,7 +144,7 @@ export interface StorageLike {
 }
 
 const DEFAULT_CACHE_KEY = 'studyhub_ai_translate_cache_v4';
-const DEFAULT_MAX_ENTRIES = 10000;
+const DEFAULT_MAX_ENTRIES = 25000;
 
 export class PersistentTranslationCache {
   private readonly storage: StorageLike | null;
@@ -229,6 +229,18 @@ export class PersistentTranslationCache {
     return { ...hit };
   }
 
+  getExactByKeys(model: string, wordKeys: string[], sentence: string): LookupResult | undefined {
+    const seen = new Set<string>();
+    for (const rawKey of wordKeys) {
+      const normalized = rawKey.trim().toLowerCase();
+      if (!normalized || seen.has(normalized)) continue;
+      seen.add(normalized);
+      const hit = this.getExact(model, normalized, sentence);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+
   getWordFallback(model: string, wordKey: string): LookupResult | undefined {
     const key = this.wordFallbackKey(model, wordKey);
     const hit = this.map.get(key);
@@ -244,6 +256,37 @@ export class PersistentTranslationCache {
     this.touch(eKey, { ...result });
     this.touch(wKey, { ...result, context_zh: undefined });
     this.persist();
+  }
+
+  setBatch(
+    entries: Array<{
+      model: string;
+      wordKey: string;
+      sentence: string;
+      result: LookupResult;
+      overwrite?: boolean;
+    }>,
+  ): number {
+    let written = 0;
+    for (const entry of entries) {
+      if (isCorruptedLookupResult(entry.result)) continue;
+      const wordKey = entry.wordKey.trim().toLowerCase();
+      if (!wordKey) continue;
+      const eKey = this.exactKey(entry.model, wordKey, entry.sentence);
+      if (!entry.overwrite && this.map.has(eKey)) {
+        continue;
+      }
+      this.touch(eKey, { ...entry.result });
+      const wKey = this.wordFallbackKey(entry.model, wordKey);
+      if (entry.overwrite || !this.map.has(wKey)) {
+        this.touch(wKey, { ...entry.result, context_zh: undefined });
+      }
+      written += 1;
+    }
+    if (written > 0) {
+      this.persist();
+    }
+    return written;
   }
 
   deleteExact(model: string, wordKey: string, sentence: string): void {

@@ -6,12 +6,18 @@ import path from 'node:path';
 import { lookupWord } from './dictionary.ts';
 import { mergeLookupEnrichment } from './lookupHelpers.ts';
 import {
+  buildCacheSeedsFromPageAnalysis,
   buildLookupFromPageAnalysis,
+  chunkBlocksForPageAnalysis,
+  extractBlockTargetWords,
   extractLocalProperNounPhrases,
   getShortInlineGloss,
+  isCompleteRichLookup,
+  patchPageBlockAnalysis,
   PersistentPageAnalysisCache,
   sanitizePageBlockAnalysis,
 } from './pageAnalysis.ts';
+import { PersistentTranslationCache } from './translationCache.ts';
 import { extractPhraseWords, segmentEnglishText } from './textTokenize.ts';
 import { analyzePageTextWithApi, parsePageAnalysisPayload, saveTranslationConfig } from '../../server/translator.ts';
 import type { PageBlockAnalysis } from '../types/studyhub.ts';
@@ -267,4 +273,160 @@ test('extractPhraseWords splits phrases into unique constituent words and resolv
   assert.ok(secondSub);
   assert.equal(secondSub.word, 'employee');
   assert.equal(secondSub.meaning_zh, '员工；雇员');
+});
+
+test('extractBlockTargetWords, chunkBlocksForPageAnalysis, rich fields, cache seeding & patching work end-to-end', () => {
+  const stem =
+    "Within the Value Chain Model, warehouse employees handle order shipping and Porter's Five Forces.";
+  const targets = extractBlockTargetWords(stem);
+  assert.ok(targets.includes('Within'));
+  assert.ok(targets.includes('warehouse'));
+  assert.ok(targets.includes('employees'));
+  assert.ok(!targets.some((w) => w.toLowerCase() === 'the' || w.toLowerCase() === 'and'));
+
+  const chunks = chunkBlocksForPageAnalysis(
+    [
+      { raw: 'A'.repeat(120) },
+      { raw: 'B'.repeat(120) },
+      { raw: 'C'.repeat(300) },
+      { raw: 'D'.repeat(50) },
+    ],
+    260,
+    2,
+  );
+  assert.equal(chunks.length, 3);
+  assert.equal(chunks[0].length, 2);
+  assert.equal(chunks[1].length, 1);
+  assert.equal(chunks[2].length, 1);
+
+  const parsed = parsePageAnalysisPayload(
+    {
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              blocks: [
+                {
+                  id: 'b0',
+                  zh: '在价值链模型中，仓库员工负责订单发货和波特五力分析。',
+                  phrases: [
+                    {
+                      t: 'warehouse employees',
+                      ph: '/ˈwerhaʊs ɪmˈplɔɪiːz/',
+                      pos: 'n.',
+                      m: '仓库员工；仓储人员',
+                      p: '仓库里干活的员工',
+                      a: ['仓储员工', '库房工作人员'],
+                      syn: ['warehouse staff', 'fulfillment workers'],
+                    },
+                  ],
+                  words: [
+                    {
+                      s: 'employees',
+                      w: 'employee',
+                      ph: 'ɪmˈplɔɪiː',
+                      pos: 'n.',
+                      m: '员工；雇员',
+                      p: '上班打工的人',
+                      a: ['职员', '雇员'],
+                      syn: ['worker', 'staff member'],
+                    },
+                    {
+                      s: 'warehouse',
+                      w: 'warehouse',
+                      pos: 'n.',
+                      m: '仓库',
+                      p: '放货的地方',
+                      a: ['货栈'],
+                      syn: [],
+                    },
+                  ],
+                },
+              ],
+            }),
+          },
+        },
+      ],
+    },
+    [{ id: 'b0', text: stem }],
+    'auto/deepseek-v4.1-flash',
+  );
+
+  const block = parsed.blocks[0];
+  assert.equal(block.phrases[0].phonetic, 'ˈwerhaʊs ɪmˈplɔɪiːz');
+  assert.deepEqual(block.phrases[0].synonyms, ['warehouse staff', 'fulfillment workers']);
+  assert.deepEqual(block.words[0].synonyms, ['worker', 'staff member']);
+
+  const phraseLookup = buildLookupFromPageAnalysis(block, 'warehouse employees', 'warehouse employees');
+  assert.equal(isCompleteRichLookup(phraseLookup), true);
+
+  const incompleteWordLookup = buildLookupFromPageAnalysis(block, 'warehouse');
+  assert.equal(isCompleteRichLookup(incompleteWordLookup), false);
+
+  const seeds = buildCacheSeedsFromPageAnalysis(stem, block);
+  assert.ok(seeds.some((s) => s.wordKey === 'warehouse employees'));
+  assert.ok(seeds.some((s) => s.wordKey === 'employees'));
+  assert.ok(seeds.some((s) => s.wordKey === 'employee'));
+  assert.equal(seeds.some((s) => s.wordKey === 'warehouse'), false);
+
+  const mem = new Map<string, string>();
+  const tCache = new PersistentTranslationCache(
+    {
+      getItem: (k) => mem.get(k) ?? null,
+      setItem: (k, v) => {
+        mem.set(k, v);
+      },
+    },
+    'test_seed_cache',
+    100,
+  );
+  // Pre-existing manual regeneration should NOT be overwritten by overwrite: false
+  tCache.set('auto/deepseek-v4.1-flash', 'employee', stem, {
+    word: 'employee',
+    surface: 'employees',
+    phonetic: 'ɪmˈplɔɪiː',
+    pos: 'n.',
+    meaning_zh: '手动重译保留义项',
+    synonyms: ['personnel'],
+    source: 'api',
+    found: true,
+  });
+  tCache.setBatch(
+    seeds.map((s) => ({
+      model: 'auto/deepseek-v4.1-flash',
+      wordKey: s.wordKey,
+      sentence: s.sentence,
+      result: s.result,
+      overwrite: false,
+    })),
+  );
+  assert.equal(
+    tCache.getExactByKeys('auto/deepseek-v4.1-flash', ['employee'], stem)?.meaning_zh,
+    '手动重译保留义项',
+  );
+  assert.deepEqual(
+    tCache.getExactByKeys('auto/deepseek-v4.1-flash', ['warehouse employees'], stem)?.synonyms,
+    ['warehouse staff', 'fulfillment workers'],
+  );
+
+  const patched = patchPageBlockAnalysis(
+    block,
+    {
+      word: 'warehouse',
+      surface: 'warehouse',
+      phonetic: 'ˈwerhaʊs',
+      pos: 'n.',
+      meaning_zh: '仓库；货栈',
+      plain_zh: '存货的大库房',
+      alternatives: ['货仓', '库房'],
+      synonyms: ['depot', 'storage facility'],
+      source: 'api',
+      found: true,
+    },
+    'warehouse',
+  );
+  assert.deepEqual(patched.words.find((w) => w.surface === 'warehouse')?.synonyms, [
+    'depot',
+    'storage facility',
+  ]);
 });

@@ -43,9 +43,14 @@ import { extractErrorMessage } from './lib/errors';
 import { findVocabEntryForWord, formatDateYmd, getDueReviewWords, normalizeWordKey } from './lib/vocabLogic';
 import { isDedicatedTranslationModel, mergeLookupEnrichment } from './lib/lookupHelpers';
 import {
+  buildCacheSeedsFromPageAnalysis,
   buildLookupFromPageAnalysis,
+  chunkBlocksForPageAnalysis,
   hasAnalyzableEnglish,
+  isCompleteRichLookup,
+  isUltraTrivialStopWord,
   pageAnalysisCacheKey,
+  patchPageBlockAnalysis,
   PersistentPageAnalysisCache,
   sanitizePageBlockAnalysis,
   stripBasicMarkdown,
@@ -66,7 +71,7 @@ import {
   setDefaultSpeechNeuralVoice,
   setDefaultSpeechVoiceName,
 } from './lib/speech';
-import { extractPhraseWords } from './lib/textTokenize';
+import { cleanToken, extractPhraseWords } from './lib/textTokenize';
 import {
   PageAnalysisContext,
   WordLookupBehaviorContext,
@@ -502,11 +507,14 @@ export default function App() {
               words: candidateWords,
             }
           : undefined);
+      const apiConfigured = Boolean(translationStatus?.configured);
+      const model = translationStatus?.model || '';
+      const canUseRichPageAnalysis = Boolean(apiConfigured && !isDedicatedTranslationModel(model));
+      const blockText = payload.blockText;
       const effectiveBlockAnalysis =
+        (blockText && model ? pageAnalysisCacheRef.current?.get(model, blockText) : undefined) ??
         payload.blockAnalysis ??
-        (translationStatus?.configured
-          ? pageAnalysisCacheRef.current?.get(translationStatus.model || '', payload.sentence)
-          : undefined);
+        (model ? pageAnalysisCacheRef.current?.get(model, payload.sentence) : undefined);
 
       setActiveLookup({
         loading: true,
@@ -518,6 +526,7 @@ export default function App() {
         activeSurface: payload.surface,
         glossary: payload.glossary,
         blockAnalysis: effectiveBlockAnalysis,
+        blockText,
         originPhrase: effectiveOriginPhrase,
         result: null,
         sentence: payload.sentence,
@@ -558,18 +567,27 @@ export default function App() {
         }
       }
 
-      const apiConfigured = Boolean(translationStatus?.configured);
-      const model = translationStatus?.model || '';
       const targetSurface =
         payload.matchedGlossaryKey || payload.matchedPhraseKey || payload.surface;
       const cacheWordKey = normalizeWordKey(result.word || targetSurface);
+      const candidateKeys = Array.from(
+        new Set(
+          [
+            cacheWordKey,
+            normalizeWordKey(targetSurface),
+            normalizeWordKey(cleanToken(payload.surface)),
+          ].filter(Boolean),
+        ),
+      );
       const cache = persistentCacheRef.current!;
 
-      const shouldCallApi =
-        apiConfigured && !shouldSkipAutoApiLookup(targetSurface, result, preferences.translationMode);
-
-      if (shouldCallApi) {
-        const cachedExact = cache.getExact(model, cacheWordKey, payload.sentence);
+      // 永久固定缓存优先：无论何种翻译模式，只要 translation_cache.json 已有该语境下的缓存（含预译写入或手动重译），0ms 直接命中
+      if (model) {
+        const cachedExact =
+          cache.getExactByKeys(model, candidateKeys, payload.sentence) ??
+          (blockText && blockText !== payload.sentence
+            ? cache.getExactByKeys(model, candidateKeys, blockText)
+            : undefined);
         if (cachedExact) {
           const mergedCached = mergeLookupEnrichment(result, cachedExact);
           setActiveLookup((prev) =>
@@ -587,18 +605,37 @@ export default function App() {
         }
       }
 
-      // 若页面预译已包含该词组或单词，0ms 直接命中（后台绝不自动写入 vocab.json）
+      // 若页面预译已包含该词组或单词，优先提取：完整词条直接冻结入永久缓存；若缺同义词则在后台自动补全一次
       const preAnalyzed =
-        payload.preAnalyzed ??
         (apiConfigured
           ? buildLookupFromPageAnalysis(
               effectiveBlockAnalysis,
               payload.surface,
-              payload.matchedPhraseKey,
+              payload.matchedGlossaryKey || payload.matchedPhraseKey,
             )
-          : null);
-      if (preAnalyzed) {
+          : null) ?? payload.preAnalyzed;
+
+      const needsSynCompletion = Boolean(
+        preAnalyzed &&
+          canUseRichPageAnalysis &&
+          preferences.translationMode !== 'manual' &&
+          !isCompleteRichLookup(preAnalyzed) &&
+          !isUltraTrivialStopWord(targetSurface),
+      );
+
+      if (preAnalyzed && !needsSynCompletion) {
         const mergedPre = mergeLookupEnrichment(result, preAnalyzed);
+        if (model && isCompleteRichLookup(preAnalyzed)) {
+          cache.setBatch(
+            candidateKeys.map((wordKey) => ({
+              model,
+              wordKey,
+              sentence: payload.sentence,
+              result: preAnalyzed,
+              overwrite: false,
+            })),
+          );
+        }
         setActiveLookup((prev) =>
           prev
             ? {
@@ -613,10 +650,23 @@ export default function App() {
         return;
       }
 
-      const wordFallback = shouldCallApi ? cache.getWordFallback(model, cacheWordKey) : undefined;
-      const immediateResult = wordFallback ? mergeLookupEnrichment(result, wordFallback) : result;
+      const shouldCallApi =
+        apiConfigured && !shouldSkipAutoApiLookup(targetSurface, result, preferences.translationMode);
+      const autoEnrichForPage =
+        canUseRichPageAnalysis &&
+        preferences.autoPreAnalyzePage &&
+        preferences.translationMode !== 'manual' &&
+        !isUltraTrivialStopWord(targetSurface);
+      const allowAutoApi = shouldCallApi || autoEnrichForPage || needsSynCompletion;
+
+      const wordFallback = allowAutoApi ? cache.getWordFallback(model, cacheWordKey) : undefined;
+      const immediateResult = preAnalyzed
+        ? mergeLookupEnrichment(result, preAnalyzed)
+        : wordFallback
+          ? mergeLookupEnrichment(result, wordFallback)
+          : result;
       const needBackgroundRefresh =
-        shouldCallApi && (!wordFallback || Boolean(payload.sentence.trim()));
+        allowAutoApi && (!wordFallback || Boolean(payload.sentence.trim()) || needsSynCompletion);
 
       setActiveLookup((prev) =>
         prev
@@ -652,7 +702,36 @@ export default function App() {
           const rawApiResult = await pending;
           if (lookupSeqRef.current !== seq) return;
 
-          cache.set(model, cacheWordKey, payload.sentence, rawApiResult);
+          const allSaveKeys = Array.from(
+            new Set([...candidateKeys, normalizeWordKey(rawApiResult.word)].filter(Boolean)),
+          );
+          const sentencesToSave =
+            blockText && blockText !== payload.sentence
+              ? [payload.sentence, blockText]
+              : [payload.sentence];
+          cache.setBatch(
+            allSaveKeys.flatMap((wordKey) =>
+              sentencesToSave.map((sent) => ({
+                model,
+                wordKey,
+                sentence: sent,
+                result: rawApiResult,
+                overwrite: true,
+              })),
+            ),
+          );
+
+          let nextBlockAnalysis = effectiveBlockAnalysis;
+          if (blockText && effectiveBlockAnalysis && model) {
+            nextBlockAnalysis = patchPageBlockAnalysis(
+              effectiveBlockAnalysis,
+              rawApiResult,
+              targetSurface,
+            );
+            pageAnalysisCacheRef.current?.set(model, blockText, nextBlockAnalysis);
+            setPageAnalysisTick((t) => t + 1);
+          }
+
           const apiResult = mergeLookupEnrichment(result, rawApiResult);
           finalResult = apiResult;
 
@@ -706,6 +785,7 @@ export default function App() {
                   translatingApi: false,
                   apiError: '',
                   autoSaved,
+                  blockAnalysis: nextBlockAnalysis,
                   result: apiResult,
                 }
               : null,
@@ -733,6 +813,7 @@ export default function App() {
       translationStatus?.model,
       preferences.translationMode,
       preferences.autoAddTranslatedVocab,
+      preferences.autoPreAnalyzePage,
       recordExistingWordLookupCount,
     ],
   );
@@ -745,7 +826,15 @@ export default function App() {
     const targetSurface = baseResult.surface || baseResult.word;
     const model = translationStatus?.model || '';
     const cacheWordKey = normalizeWordKey(baseResult.word || targetSurface);
-    persistentCacheRef.current?.deleteExact(model, cacheWordKey, activeLookup.sentence);
+    const deleteKeys = Array.from(
+      new Set([cacheWordKey, normalizeWordKey(targetSurface)].filter(Boolean)),
+    );
+    for (const k of deleteKeys) {
+      persistentCacheRef.current?.deleteExact(model, k, activeLookup.sentence);
+      if (activeLookup.blockText && activeLookup.blockText !== activeLookup.sentence) {
+        persistentCacheRef.current?.deleteExact(model, k, activeLookup.blockText);
+      }
+    }
 
     setActiveLookup((prev) =>
       prev ? { ...prev, translatingApi: true, apiError: '', autoSaved: false } : null,
@@ -757,8 +846,48 @@ export default function App() {
         subject: activeLookup.subject,
       });
       if (lookupSeqRef.current !== seq) return;
-      persistentCacheRef.current?.set(model, cacheWordKey, activeLookup.sentence, rawApiResult);
-      const apiResult = mergeLookupEnrichment(baseResult, rawApiResult);
+
+      const cleanBase: LookupResult = {
+        word: baseResult.word,
+        surface: baseResult.surface,
+        phonetic: baseResult.phonetic,
+        pos: baseResult.pos,
+        meaning_zh: baseResult.source === 'glossary' ? baseResult.meaning_zh : '',
+        ...(baseResult.glossaryNote ? { glossaryNote: baseResult.glossaryNote } : {}),
+        source: baseResult.source === 'glossary' ? 'glossary' : 'api',
+        found: baseResult.found,
+      };
+      const saveKeys = Array.from(
+        new Set([...deleteKeys, normalizeWordKey(rawApiResult.word)].filter(Boolean)),
+      );
+      const sentencesToSave =
+        activeLookup.blockText && activeLookup.blockText !== activeLookup.sentence
+          ? [activeLookup.sentence, activeLookup.blockText]
+          : [activeLookup.sentence];
+      persistentCacheRef.current?.setBatch(
+        saveKeys.flatMap((wordKey) =>
+          sentencesToSave.map((sent) => ({
+            model,
+            wordKey,
+            sentence: sent,
+            result: rawApiResult,
+            overwrite: true,
+          })),
+        ),
+      );
+
+      let nextBlockAnalysis = activeLookup.blockAnalysis;
+      if (activeLookup.blockText && activeLookup.blockAnalysis && model) {
+        nextBlockAnalysis = patchPageBlockAnalysis(
+          activeLookup.blockAnalysis,
+          rawApiResult,
+          targetSurface,
+        );
+        pageAnalysisCacheRef.current?.set(model, activeLookup.blockText, nextBlockAnalysis);
+        setPageAnalysisTick((t) => t + 1);
+      }
+
+      const apiResult = mergeLookupEnrichment(cleanBase, rawApiResult);
 
       let autoSaved = false;
       const alreadyInVocab = vocabLookupMap.get(normalizeWordKey(apiResult.word));
@@ -807,6 +936,7 @@ export default function App() {
               translatingApi: false,
               apiError: '',
               autoSaved,
+              blockAnalysis: nextBlockAnalysis,
               result: apiResult,
             }
           : null,
@@ -1157,34 +1287,69 @@ export default function App() {
         setPageAnalysisTick((t) => t + 1);
       }
 
-      try {
-        const res = await studyhubApi.analyzePageText({
-          blocks: missing.map((item, idx) => ({
-            id: `b${idx}`,
-            text: stripBasicMarkdown(item.raw),
-          })),
-          subject: options?.subject,
-        });
-        const byId = new Map(missing.map((item, idx) => [`b${idx}`, item]));
-        for (const block of res.blocks || []) {
-          const target = byId.get(block.id);
-          if (!target) continue;
-          cache.set(model, target.raw, sanitizePageBlockAnalysis(block, target.raw));
-          pageErrorsRef.current.delete(target.key);
-        }
-      } catch (err) {
-        if (!options?.silent) {
-          const msg = extractErrorMessage(err, '页面预译失败');
-          for (const item of missing) {
-            pageErrorsRef.current.set(item.key, msg);
+      const chunks = chunkBlocksForPageAnalysis(missing, 260, 2);
+      const CONCURRENCY = 3;
+      let cursor = 0;
+
+      const runWorker = async () => {
+        while (cursor < chunks.length) {
+          const chunk = chunks[cursor++];
+          if (!chunk || chunk.length === 0) continue;
+          try {
+            const res = await studyhubApi.analyzePageText({
+              blocks: chunk.map((item, idx) => ({
+                id: `b${idx}`,
+                text: stripBasicMarkdown(item.raw),
+              })),
+              subject: options?.subject,
+            });
+            const byId = new Map(chunk.map((item, idx) => [`b${idx}`, item]));
+            const batchSeeds: Array<{
+              model: string;
+              wordKey: string;
+              sentence: string;
+              result: LookupResult;
+              overwrite: boolean;
+            }> = [];
+            for (const block of res.blocks || []) {
+              const target = byId.get(block.id);
+              if (!target) continue;
+              const sanitized = sanitizePageBlockAnalysis(block, target.raw);
+              cache.set(model, target.raw, sanitized);
+              pageErrorsRef.current.delete(target.key);
+              const seeds = buildCacheSeedsFromPageAnalysis(target.raw, sanitized);
+              for (const s of seeds) {
+                batchSeeds.push({
+                  model,
+                  wordKey: s.wordKey,
+                  sentence: s.sentence,
+                  result: s.result,
+                  overwrite: Boolean(options?.force),
+                });
+              }
+            }
+            if (batchSeeds.length > 0) {
+              persistentCacheRef.current?.setBatch(batchSeeds);
+            }
+          } catch (err) {
+            if (!options?.silent) {
+              const msg = extractErrorMessage(err, '页面预译失败');
+              for (const item of chunk) {
+                pageErrorsRef.current.set(item.key, msg);
+              }
+            }
+          } finally {
+            for (const item of chunk) {
+              inFlightPageKeysRef.current.delete(item.key);
+            }
+            setPageAnalysisTick((t) => t + 1);
           }
         }
-      } finally {
-        for (const item of missing) {
-          inFlightPageKeysRef.current.delete(item.key);
-        }
-        setPageAnalysisTick((t) => t + 1);
-      }
+      };
+
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, chunks.length) }, () => runWorker()),
+      );
     },
     [canAutoPreAnalyze, preferences.autoPreAnalyzePage, activeTranslationModel],
   );
@@ -1565,6 +1730,7 @@ export default function App() {
             anchorRect: activeLookup.anchorRect,
             glossary: activeLookup.glossary,
             blockAnalysis: activeLookup.blockAnalysis,
+            blockText: activeLookup.blockText,
             originPhrase: fallbackOrigin,
             source: activeLookup.source,
             subject: activeLookup.subject,
@@ -1582,6 +1748,7 @@ export default function App() {
             anchorRect: activeLookup.anchorRect,
             glossary: activeLookup.glossary,
             blockAnalysis: activeLookup.blockAnalysis,
+            blockText: activeLookup.blockText,
             originPhrase: origin,
             source: activeLookup.source,
             subject: activeLookup.subject,
