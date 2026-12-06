@@ -4,11 +4,14 @@ import type { QuizFile, QuizProgressEntry, QuizResultFile } from '../types/study
 import {
   buildQuizSubset,
   buildSessionOrders,
+  formatClockDuration,
+  formatReadableDuration,
   getLatestWrongQuestionIds,
   getOptionOrderForQuestion,
   getOrderedQuestions,
   getQuizProgressMetrics,
   gradeQuiz,
+  inferInitialElapsedSeconds,
   resolveResumeIndex,
   sanitizeQuizProgressEntry,
   summarizeQuizAttempts,
@@ -353,4 +356,109 @@ test('buildQuizSubset and getLatestWrongQuestionIds extract latest wrong questio
   const subQuiz = buildQuizSubset(threeQuestionQuiz, wrongIds);
   assert.equal(subQuiz.questions.length, 1);
   assert.equal(subQuiz.questions[0].id, 'q2');
+});
+
+test('formatClockDuration and formatReadableDuration format edge and standard durations', () => {
+  assert.equal(formatClockDuration(0), '00:00');
+  assert.equal(formatClockDuration(5), '00:05');
+  assert.equal(formatClockDuration(65), '01:05');
+  assert.equal(formatClockDuration(434), '07:14');
+  assert.equal(formatClockDuration(3600), '1:00:00');
+  assert.equal(formatClockDuration(3665), '1:01:05');
+  assert.equal(formatClockDuration(-3), '00:00');
+  assert.equal(formatClockDuration(Number.NaN), '00:00');
+
+  assert.equal(formatReadableDuration(0), '0秒');
+  assert.equal(formatReadableDuration(45), '45秒');
+  assert.equal(formatReadableDuration(60), '1分');
+  assert.equal(formatReadableDuration(65), '1分5秒');
+  assert.equal(formatReadableDuration(434), '7分14秒');
+  assert.equal(formatReadableDuration(3600), '1小时');
+  assert.equal(formatReadableDuration(3605), '1小时0分5秒');
+  assert.equal(formatReadableDuration(3720), '1小时2分');
+  assert.equal(formatReadableDuration(3665), '1小时1分5秒');
+});
+
+test('inferInitialElapsedSeconds, gradeQuiz duration_seconds, and checkpoint/attempt summaries handle elapsed time cleanly', () => {
+  assert.equal(
+    inferInitialElapsedSeconds({
+      elapsed_seconds: 185.9,
+      started_at: '2026-12-06T16:00:00Z',
+      updated_at: '2026-12-06T16:10:00Z',
+    }),
+    185,
+  );
+  assert.equal(
+    inferInitialElapsedSeconds({
+      started_at: '2026-12-06T16:39:19.543Z',
+      updated_at: '2026-12-06T16:46:33.512Z',
+    }),
+    433,
+  );
+  assert.equal(
+    inferInitialElapsedSeconds({
+      started_at: '2026-12-06T00:00:00Z',
+      updated_at: '2026-12-06T10:00:00Z',
+    }),
+    0,
+  );
+  assert.equal(
+    inferInitialElapsedSeconds({
+      started_at: 'invalid',
+      updated_at: 'invalid',
+    }),
+    0,
+  );
+
+  const now = new Date('2026-12-07T00:50:00+08:00');
+  const withDuration = gradeQuiz(
+    sampleQuiz,
+    { q1: { chosen_index: 2, used_hint: false }, q2: { chosen_index: 0, used_hint: false } },
+    [],
+    now,
+    { durationSeconds: 245.6 },
+  );
+  assert.equal(withDuration.result.duration_seconds, 246);
+
+  const withoutDuration = gradeQuiz(
+    sampleQuiz,
+    { q1: { chosen_index: 2, used_hint: false }, q2: { chosen_index: 0, used_hint: false } },
+    [],
+    now,
+  );
+  assert.equal('duration_seconds' in withoutDuration.result, false);
+
+  const sanitizedValid = sanitizeQuizProgressEntry(threeQuestionQuiz, {
+    quiz_id: 'ict-3q',
+    current_index: 1,
+    answers: { q1: { chosen_index: 0, used_hint: false } },
+    revealed_hints: [],
+    words_looked_up: [],
+    started_at: '2026-12-07T00:00:00Z',
+    updated_at: '2026-12-07T00:05:00Z',
+    elapsed_seconds: 123.7,
+  });
+  assert.ok(sanitizedValid);
+  assert.equal(sanitizedValid.elapsed_seconds, 123);
+  assert.equal(getQuizProgressMetrics(threeQuestionQuiz, sanitizedValid)?.elapsedSeconds, 123);
+
+  const sanitizedBad = sanitizeQuizProgressEntry(threeQuestionQuiz, {
+    quiz_id: 'ict-3q',
+    current_index: 1,
+    answers: { q1: { chosen_index: 0, used_hint: false } },
+    revealed_hints: [],
+    words_looked_up: [],
+    started_at: '2026-12-07T00:00:00Z',
+    updated_at: '2026-12-07T00:05:00Z',
+    elapsed_seconds: -5,
+  });
+  assert.ok(sanitizedBad);
+  assert.equal(sanitizedBad.elapsed_seconds, undefined);
+
+  const overview = summarizeQuizAttempts('ict-partA-mock-01', [
+    { ...withDuration.result, _filename: 'a.json' },
+    { ...withoutDuration.result, finished_at: '2026-12-07T00:55:00+08:00', _filename: 'b.json' },
+  ]);
+  assert.equal(overview.attempts[0].durationSeconds, 246);
+  assert.equal(overview.attempts[1].durationSeconds, null);
 });

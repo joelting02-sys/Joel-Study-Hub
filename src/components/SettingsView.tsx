@@ -52,6 +52,7 @@ import type {
 } from '../types/studyhub';
 import { extractErrorMessage } from '../lib/errors';
 import { formatPhoneticDisplay, isDedicatedTranslationModel, pickPreferredChatModel } from '../lib/lookupHelpers';
+import { formatReadableDuration } from '../lib/quizLogic';
 import {
   getAccentForNeuralVoice,
   listEnglishVoices,
@@ -1858,6 +1859,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <p className="font-medium text-slate-800 dark:text-slate-100">{r.title}</p>
                   <p className="font-mono text-xs text-slate-500 dark:text-slate-400">
                     {r._filename || r.quiz_id} · {r.finished_at.slice(0, 16).replace('T', ' ')}
+                    {typeof r.duration_seconds === 'number' &&
+                      Number.isFinite(r.duration_seconds) &&
+                      r.duration_seconds >= 0 &&
+                      ` · 用时 ${formatReadableDuration(r.duration_seconds)}`}
                   </p>
                 </div>
                 <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">

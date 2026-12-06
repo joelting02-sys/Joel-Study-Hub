@@ -1008,6 +1008,7 @@ mod tests {
             title: "Z".to_string(),
             subject: "ICT".to_string(),
             finished_at: "2026-12-06T01:00:00Z".to_string(),
+            duration_seconds: None,
             score: 1,
             total: 2,
             percent: 50.0,
@@ -1020,6 +1021,7 @@ mod tests {
             title: "A".to_string(),
             subject: "ICT".to_string(),
             finished_at: "2026-12-06T02:00:00Z".to_string(),
+            duration_seconds: Some(125),
             score: 2,
             total: 2,
             percent: 100.0,
@@ -1032,6 +1034,8 @@ mod tests {
         let listed_results = store.list_results();
         assert_eq!(listed_results.len(), 2);
         assert_eq!(listed_results[0].quiz_id, "a-quiz");
+        assert_eq!(listed_results[0].duration_seconds, Some(125));
         assert_eq!(listed_results[1].quiz_id, "z-quiz");
+        assert_eq!(listed_results[1].duration_seconds, None);
     }
 }

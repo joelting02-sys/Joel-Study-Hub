@@ -117,6 +117,7 @@ export interface QuizResultFile {
   title: string;
   subject: SubjectCode;
   finished_at: string;
+  duration_seconds?: number;
   score: number;
   total: number;
   percent: number;
@@ -139,6 +140,7 @@ export interface QuizProgressEntry {
   words_looked_up: string[];
   started_at: string;
   updated_at: string;
+  elapsed_seconds?: number;
   question_order?: string[];
   option_orders?: Record<string, number[]>;
 }

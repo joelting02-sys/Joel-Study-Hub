@@ -11,19 +11,21 @@
  *   - 作答只能点左侧字母按钮 A/B/C/D、选项空白处，或按键盘 1–4
  */
 
-import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
   Award,
   CheckCircle2,
   ChevronDown,
+  Clock,
   FolderOpen,
   HelpCircle,
   History,
   Languages,
   LayoutGrid,
   Loader2,
+  Pause,
   Play,
   RefreshCw,
   RotateCcw,
@@ -51,6 +53,8 @@ import {
   buildQuizSubset,
   buildSessionOrders,
   formatAttemptTimestamp,
+  formatClockDuration,
+  formatReadableDuration,
   getLatestWrongQuestionIds,
   getOptionOrderForQuestion,
   getQuizProgressMetrics,
@@ -83,6 +87,7 @@ interface QuizViewProps {
 }
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
+const MAX_SINGLE_TICK_MS = 10_000;
 
 const READING_SIZE_CLASS: Record<FontScale, string> = {
   normal: 'text-[17px] leading-[1.75]',
@@ -124,6 +129,34 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const [gradeSummary, setGradeSummary] = useState<QuizGradeSummary | null>(null);
   const [saveNotice, setSaveNotice] = useState<string>('');
   const [showQuestionTranslation, setShowQuestionTranslation] = useState(false);
+
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [timerPaused, setTimerPaused] = useState(false);
+  const accumulatedMsRef = useRef(0);
+  const lastTickAtRef = useRef<number | null>(null);
+  const elapsedSecondsRef = useRef(0);
+
+  const flushElapsedSeconds = useCallback(
+    (opts?: { stopClock?: boolean; startClock?: boolean; silent?: boolean }): number => {
+      const now = Date.now();
+      if (lastTickAtRef.current !== null) {
+        const delta = now - lastTickAtRef.current;
+        if (delta > 0) {
+          accumulatedMsRef.current += delta <= MAX_SINGLE_TICK_MS ? delta : 1000;
+        }
+        lastTickAtRef.current = opts?.stopClock ? null : now;
+      } else if (opts?.startClock) {
+        lastTickAtRef.current = now;
+      }
+      const nextSec = Math.floor(accumulatedMsRef.current / 1000);
+      elapsedSecondsRef.current = nextSec;
+      if (!opts?.silent) {
+        setElapsedSeconds((prev) => (prev === nextSec ? prev : nextSec));
+      }
+      return nextSec;
+    },
+    [],
+  );
 
   const {
     getBlockAnalysis,
@@ -238,6 +271,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
       startedAt: string,
       nextQuestionOrder?: string[],
       nextOptionOrders?: Record<string, number[]>,
+      nextElapsedSeconds?: number,
     ) => {
       if (sessionMode !== 'standard') {
         return;
@@ -258,6 +292,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
 
       const optionsToSave = nextOptionOrders ?? optionOrders;
       const hasOptionOrders = Object.keys(optionsToSave).length > 0;
+      const elapsedToSave = nextElapsedSeconds ?? flushElapsedSeconds();
 
       onUpdateQuizProgress(quiz.quiz_id, {
         quiz_id: quiz.quiz_id,
@@ -267,11 +302,12 @@ export const QuizView: React.FC<QuizViewProps> = ({
         words_looked_up: nextLookedUp,
         started_at: startedAt || nowIso,
         updated_at: nowIso,
+        elapsed_seconds: elapsedToSave,
         ...(isCustomOrder ? { question_order: orderToSave } : {}),
         ...(hasOptionOrders ? { option_orders: optionsToSave } : {}),
       });
     },
-    [onUpdateQuizProgress, sessionMode, questionOrder, optionOrders],
+    [onUpdateQuizProgress, sessionMode, questionOrder, optionOrders, flushElapsedSeconds],
   );
 
   const startQuiz = useCallback(
@@ -297,6 +333,13 @@ export const QuizView: React.FC<QuizViewProps> = ({
           ? { ...resumeMetrics.entry.option_orders }
           : {};
 
+        const restoredElapsed = resumeMetrics.elapsedSeconds;
+        accumulatedMsRef.current = restoredElapsed * 1000;
+        elapsedSecondsRef.current = restoredElapsed;
+        lastTickAtRef.current = Date.now();
+        setElapsedSeconds(restoredElapsed);
+        setTimerPaused(false);
+
         setActiveQuiz(quiz);
         setQuestionOrder(restoredOrder);
         setOptionOrders(restoredOptionOrders);
@@ -314,6 +357,12 @@ export const QuizView: React.FC<QuizViewProps> = ({
         shuffleQuestions: quizShuffleQuestions,
         shuffleOptions: quizShuffleOptions,
       });
+
+      accumulatedMsRef.current = 0;
+      elapsedSecondsRef.current = 0;
+      lastTickAtRef.current = Date.now();
+      setElapsedSeconds(0);
+      setTimerPaused(false);
 
       onUpdateQuizProgress(quiz.quiz_id, null);
       setActiveQuiz(quiz);
@@ -344,6 +393,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
       setSessionMode('wrong_only');
       setShowNavigator(false);
       setShowSubmitWarning(false);
+      accumulatedMsRef.current = 0;
+      elapsedSecondsRef.current = 0;
+      lastTickAtRef.current = Date.now();
+      setElapsedSeconds(0);
+      setTimerPaused(false);
       setActiveQuiz(quiz);
       setQuestionOrder(nextQOrder);
       setOptionOrders(nextOptOrders);
@@ -375,6 +429,160 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const currentAnswer = currentQuestion ? answersMap[currentQuestion.id] : undefined;
   const isSkipped = currentAnswer?.chosen_index === -1;
   const isLockedAnswered = currentAnswer !== undefined && currentAnswer.chosen_index >= 0;
+  const isTimerActive = Boolean(activeQuiz && !gradeSummary && !timerPaused);
+
+  const latestSessionRef = useRef({
+    activeQuiz,
+    gradeSummary,
+    sessionMode,
+    currentIndex,
+    answersMap,
+    hintRevealedMap,
+    lookedUpWords,
+    sessionStartedAt,
+    questionOrder,
+    optionOrders,
+    persistCheckpoint,
+  });
+  latestSessionRef.current = {
+    activeQuiz,
+    gradeSummary,
+    sessionMode,
+    currentIndex,
+    answersMap,
+    hintRevealedMap,
+    lookedUpWords,
+    sessionStartedAt,
+    questionOrder,
+    optionOrders,
+    persistCheckpoint,
+  };
+
+  useEffect(() => {
+    if (!isTimerActive) {
+      flushElapsedSeconds({ stopClock: true });
+      return;
+    }
+    lastTickAtRef.current = document.visibilityState === 'visible' ? Date.now() : null;
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushElapsedSeconds({ stopClock: true });
+      } else {
+        flushElapsedSeconds({ startClock: true });
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        flushElapsedSeconds();
+      }
+    }, 1000);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.clearInterval(intervalId);
+      flushElapsedSeconds({ stopClock: true });
+    };
+  }, [isTimerActive, activeQuiz?.quiz_id, sessionStartedAt, flushElapsedSeconds]);
+
+  // 每 30 秒自动落盘一次当前用时，防止意外关闭丢失
+  useEffect(() => {
+    if (!isTimerActive) return;
+    const checkpointTimer = window.setInterval(() => {
+      const s = latestSessionRef.current;
+      if (
+        s.activeQuiz &&
+        !s.gradeSummary &&
+        s.sessionMode === 'standard' &&
+        (Object.keys(s.answersMap).length > 0 || s.currentIndex > 0)
+      ) {
+        const sec = flushElapsedSeconds();
+        s.persistCheckpoint(
+          s.activeQuiz,
+          s.currentIndex,
+          s.answersMap,
+          s.hintRevealedMap,
+          s.lookedUpWords,
+          s.sessionStartedAt,
+          s.questionOrder,
+          s.optionOrders,
+          sec,
+        );
+      }
+    }, 30_000);
+    return () => window.clearInterval(checkpointTimer);
+  }, [isTimerActive, flushElapsedSeconds]);
+
+  // 切换标签页卸载组件时静默保存当前已用时
+  useEffect(
+    () => () => {
+      const s = latestSessionRef.current;
+      if (
+        s.activeQuiz &&
+        !s.gradeSummary &&
+        s.sessionMode === 'standard' &&
+        (Object.keys(s.answersMap).length > 0 || s.currentIndex > 0)
+      ) {
+        const finalSec = flushElapsedSeconds({ stopClock: true, silent: true });
+        s.persistCheckpoint(
+          s.activeQuiz,
+          s.currentIndex,
+          s.answersMap,
+          s.hintRevealedMap,
+          s.lookedUpWords,
+          s.sessionStartedAt,
+          s.questionOrder,
+          s.optionOrders,
+          finalSec,
+        );
+      }
+    },
+    [flushElapsedSeconds],
+  );
+
+  const handleToggleTimerPause = useCallback(() => {
+    if (!timerPaused) {
+      const sec = flushElapsedSeconds({ stopClock: true });
+      setTimerPaused(true);
+      if (
+        activeQuiz &&
+        !gradeSummary &&
+        sessionMode === 'standard' &&
+        (Object.keys(answersMap).length > 0 || currentIndex > 0)
+      ) {
+        persistCheckpoint(
+          activeQuiz,
+          currentIndex,
+          answersMap,
+          hintRevealedMap,
+          lookedUpWords,
+          sessionStartedAt,
+          questionOrder,
+          optionOrders,
+          sec,
+        );
+      }
+    } else {
+      lastTickAtRef.current = Date.now();
+      setTimerPaused(false);
+    }
+  }, [
+    timerPaused,
+    flushElapsedSeconds,
+    activeQuiz,
+    gradeSummary,
+    sessionMode,
+    answersMap,
+    currentIndex,
+    hintRevealedMap,
+    lookedUpWords,
+    sessionStartedAt,
+    questionOrder,
+    optionOrders,
+    persistCheckpoint,
+  ]);
 
   useEffect(() => {
     setShowQuestionTranslation(false);
@@ -565,15 +773,20 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const finishQuiz = useCallback(
     async (finalAnswers: Record<string, QuizProgressAnswer>) => {
       if (!activeQuiz) return;
+      const finalDurationSeconds = flushElapsedSeconds({ stopClock: true });
       if (sessionMode === 'wrong_only') {
         const subsetQuiz = buildQuizSubset(activeQuiz, questionOrder);
-        const graded = gradeQuiz(subsetQuiz, finalAnswers, lookedUpWords);
+        const graded = gradeQuiz(subsetQuiz, finalAnswers, lookedUpWords, new Date(), {
+          durationSeconds: finalDurationSeconds,
+        });
         setGradeSummary(graded);
         setSaveNotice('');
         return;
       }
 
-      const graded = gradeQuiz(activeQuiz, finalAnswers, lookedUpWords);
+      const graded = gradeQuiz(activeQuiz, finalAnswers, lookedUpWords, new Date(), {
+        durationSeconds: finalDurationSeconds,
+      });
       setGradeSummary(graded);
       try {
         await onSaveResult(graded.filename, graded.result);
@@ -583,7 +796,15 @@ export const QuizView: React.FC<QuizViewProps> = ({
         setSaveNotice(`结果保存失败：${extractErrorMessage(err, '未知错误')}`);
       }
     },
-    [activeQuiz, sessionMode, questionOrder, lookedUpWords, onSaveResult, onUpdateQuizProgress],
+    [
+      activeQuiz,
+      sessionMode,
+      questionOrder,
+      lookedUpWords,
+      onSaveResult,
+      onUpdateQuizProgress,
+      flushElapsedSeconds,
+    ],
   );
 
   const jumpToQuestion = useCallback(
@@ -1020,7 +1241,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
         {/* 核心成绩概览 */}
         <section
           aria-label="成绩统计"
-          className="grid grid-cols-1 gap-6 rounded-xl border border-slate-200 bg-white p-6 sm:grid-cols-3 dark:border-slate-800 dark:bg-[#131C31]"
+          className="grid grid-cols-1 gap-6 rounded-xl border border-slate-200 bg-white p-6 sm:grid-cols-2 lg:grid-cols-4 dark:border-slate-800 dark:bg-[#131C31]"
         >
           <div>
             <p className="text-sm text-slate-500 dark:text-slate-400">本次得分</p>
@@ -1049,6 +1270,22 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 {isFullScore ? '满分' : passed ? '已及格' : '未及格'}
               </span>
             </div>
+          </div>
+
+          <div data-testid="quiz-result-duration">
+            <p className="text-sm text-slate-500 dark:text-slate-400">本次用时</p>
+            <p className="mt-2 font-mono text-3xl font-bold tabular-nums text-slate-900 dark:text-slate-50">
+              {typeof result.duration_seconds === 'number' && Number.isFinite(result.duration_seconds)
+                ? formatReadableDuration(result.duration_seconds)
+                : '-'}
+            </p>
+            {typeof result.duration_seconds === 'number' &&
+              Number.isFinite(result.duration_seconds) &&
+              result.total > 0 && (
+                <p className="mt-1 text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                  平均 {formatReadableDuration(Math.round(result.duration_seconds / result.total))}/题
+                </p>
+              )}
           </div>
 
           <div>
@@ -1128,6 +1365,12 @@ export const QuizView: React.FC<QuizViewProps> = ({
                       </span>
                     )}
                     {tsLabel && <span className="text-xs opacity-65">{tsLabel}</span>}
+                    {att.durationSeconds !== null && (
+                      <span className="inline-flex items-center gap-1 text-xs opacity-75">
+                        <Clock className="h-3 w-3" />
+                        {formatReadableDuration(att.durationSeconds)}
+                      </span>
+                    )}
                   </div>
                 );
               })}
@@ -1303,6 +1546,23 @@ export const QuizView: React.FC<QuizViewProps> = ({
             <button
               type="button"
               onClick={() => {
+                const sec = flushElapsedSeconds({ stopClock: true });
+                if (
+                  sessionMode === 'standard' &&
+                  (Object.keys(answersMap).length > 0 || currentIndex > 0)
+                ) {
+                  persistCheckpoint(
+                    activeQuiz,
+                    currentIndex,
+                    answersMap,
+                    hintRevealedMap,
+                    lookedUpWords,
+                    sessionStartedAt,
+                    questionOrder,
+                    optionOrders,
+                    sec,
+                  );
+                }
                 setSelectedSubject(activeQuiz.subject || '未分类');
                 setActiveQuiz(null);
               }}
@@ -1364,6 +1624,26 @@ export const QuizView: React.FC<QuizViewProps> = ({
               <span className="font-mono tabular-nums font-medium">
                 第 {currentIndex + 1} / {totalQuestionsInSession} 题
               </span>
+
+              <button
+                type="button"
+                data-testid="quiz-timer"
+                aria-pressed={timerPaused}
+                title={timerPaused ? '计时已暂停，点击继续计时' : '点击暂停计时'}
+                onClick={(e) => {
+                  handleToggleTimerPause();
+                  e.currentTarget.blur();
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-xs font-medium tabular-nums transition-colors whitespace-nowrap ${
+                  timerPaused
+                    ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-300 dark:hover:bg-amber-950/80'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
+                }`}
+              >
+                {timerPaused ? <Pause className="h-3.5 w-3.5" /> : <Clock className="h-3.5 w-3.5" />}
+                <span>{formatClockDuration(elapsedSeconds)}</span>
+                {timerPaused && <span className="font-sans text-[11px]">已暂停</span>}
+              </button>
 
               <button
                 type="button"
@@ -2175,7 +2455,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
                           <span className="tabular-nums">
                             上次做到第 {progress.resumeQuestionNumber} / {total} 题（已答{' '}
                             {progress.answeredCount} 题，答对 {progress.correctCount} 题
-                            {progress.skippedCount > 0 ? `，跳过 ${progress.skippedCount} 题` : ''}）
+                            {progress.skippedCount > 0 ? `，跳过 ${progress.skippedCount} 题` : ''}
+                            {progress.elapsedSeconds > 0
+                              ? ` · 已用时 ${formatReadableDuration(progress.elapsedSeconds)}`
+                              : ''}
+                            ）
                           </span>
                           <span className="font-mono tabular-nums">{progress.percent}%</span>
                         </div>
@@ -2232,6 +2516,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
                               <span className="font-mono font-semibold">
                                 {att.score}/{att.total}
                               </span>
+                              {att.durationSeconds !== null && (
+                                <span className="opacity-75">
+                                  · {formatReadableDuration(att.durationSeconds)}
+                                </span>
+                              )}
                               {att.isFullScore && <span>满分 ✓</span>}
                             </span>
                           ))}
@@ -2345,7 +2634,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
                       if (progress) {
                         progressBarWidth = progress.percent;
                         progressBarColor = 'bg-blue-600 dark:bg-blue-400';
-                        progressText = `做到第 ${progress.resumeQuestionNumber} / ${total} 题（已答 ${progress.answeredCount} 题）`;
+                        progressText = `做到第 ${progress.resumeQuestionNumber} / ${total} 题（已答 ${progress.answeredCount} 题${
+                          progress.elapsedSeconds > 0
+                            ? ` · 已用时 ${formatReadableDuration(progress.elapsedSeconds)}`
+                            : ''
+                        }）`;
                       } else if (hasFullScore) {
                         progressBarWidth = 100;
                         progressBarColor = 'bg-emerald-600 dark:bg-emerald-400';
@@ -2378,7 +2671,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
                               <p className="truncate text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
                                 历次：
                                 {attempts.attempts
-                                  .map((a) => `第${a.attemptNumber}次 ${a.score}/${a.total}`)
+                                  .map((a) =>
+                                    a.durationSeconds !== null
+                                      ? `第${a.attemptNumber}次 ${a.score}/${a.total} (${formatReadableDuration(a.durationSeconds)})`
+                                      : `第${a.attemptNumber}次 ${a.score}/${a.total}`,
+                                  )
                                   .join(' · ')}
                               </p>
                             )}

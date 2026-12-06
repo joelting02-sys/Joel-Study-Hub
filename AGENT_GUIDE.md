@@ -163,6 +163,7 @@ Generated automatically by StudyHub when Joel completes a quiz:
   "title": "<title>",
   "subject": "<any subject or course name>",
   "finished_at": "<ISO-8601 timestamp>",
+  "duration_seconds": 320,
   "score": 8,
   "total": 10,
   "percent": 80,

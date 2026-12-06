@@ -18,6 +18,7 @@ export interface QuizAttemptSummary {
   percent: number;
   isFullScore: boolean;
   finished_at: string;
+  durationSeconds: number | null;
   filename?: string;
   deltaFromPrev: number | null;
 }
@@ -40,6 +41,7 @@ export interface QuizProgressMetrics {
   resumeIndex: number;
   resumeQuestionNumber: number;
   percent: number;
+  elapsedSeconds: number;
   updatedAt: string;
   entry: QuizProgressEntry;
 }
@@ -69,6 +71,65 @@ export function formatResultTimestamp(date: Date = new Date()): string {
 }
 
 /**
+ * 格式化时钟样式计时（MM:SS 或 H:MM:SS）
+ */
+export function formatClockDuration(seconds: number): string {
+  const total = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+/**
+ * 格式化可读中文用时（如「7分14秒」「1小时5分」「45秒」）
+ */
+export function formatReadableDuration(seconds: number): string {
+  const total = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    if (s > 0) return `${h}小时${m}分${s}秒`;
+    if (m > 0) return `${h}小时${m}分`;
+    return `${h}小时`;
+  }
+  if (m > 0) {
+    return s > 0 ? `${m}分${s}秒` : `${m}分`;
+  }
+  return `${s}秒`;
+}
+
+const MAX_LEGACY_CHECKPOINT_SPAN_MS = 6 * 3600 * 1000;
+
+/**
+ * 从测验断点记录中恢复已用时（优先使用显式 elapsed_seconds，旧记录回退到 6 小时内时间戳差值）
+ */
+export function inferInitialElapsedSeconds(
+  entry: Pick<QuizProgressEntry, 'elapsed_seconds' | 'started_at' | 'updated_at'>,
+): number {
+  if (
+    typeof entry.elapsed_seconds === 'number' &&
+    Number.isFinite(entry.elapsed_seconds) &&
+    entry.elapsed_seconds >= 0
+  ) {
+    return Math.floor(entry.elapsed_seconds);
+  }
+  const startMs = Date.parse(entry.started_at || '');
+  const updatedMs = Date.parse(entry.updated_at || '');
+  if (Number.isFinite(startMs) && Number.isFinite(updatedMs)) {
+    const diffMs = updatedMs - startMs;
+    if (diffMs >= 0 && diffMs <= MAX_LEGACY_CHECKPOINT_SPAN_MS) {
+      return Math.floor(diffMs / 1000);
+    }
+  }
+  return 0;
+}
+
+/**
  * 根据答题记录生成严格符合协议的 QuizResultFile 与错题列表
  */
 export function gradeQuiz(
@@ -76,6 +137,7 @@ export function gradeQuiz(
   answersByQuestionId: Record<string, { chosen_index: number; used_hint: boolean }>,
   wordsLookedUp: string[],
   now: Date = new Date(),
+  options?: { durationSeconds?: number },
 ): QuizGradeSummary {
   const answers: QuizAnswerRecord[] = [];
   const wrongQuestions: QuizGradeSummary['wrongQuestions'] = [];
@@ -122,12 +184,19 @@ export function gradeQuiz(
 
   const safeQuizId = quiz.quiz_id.replace(/[^A-Za-z0-9_-]/g, '_');
   const filename = `${safeQuizId}_${formatResultTimestamp(now)}.json`;
+  const durationSeconds =
+    typeof options?.durationSeconds === 'number' &&
+    Number.isFinite(options.durationSeconds) &&
+    options.durationSeconds >= 0
+      ? Math.round(options.durationSeconds)
+      : undefined;
 
   const result: QuizResultFile = {
     quiz_id: quiz.quiz_id,
     title: quiz.title,
     subject: quiz.subject,
     finished_at: now.toISOString(),
+    ...(durationSeconds !== undefined ? { duration_seconds: durationSeconds } : {}),
     score,
     total,
     percent,
@@ -412,6 +481,12 @@ export function sanitizeQuizProgressEntry(
     return null;
   }
 
+  const rawElapsed = entry.elapsed_seconds;
+  const validElapsedSeconds =
+    typeof rawElapsed === 'number' && Number.isFinite(rawElapsed) && rawElapsed >= 0
+      ? Math.floor(rawElapsed)
+      : undefined;
+
   return {
     quiz_id: quiz.quiz_id,
     current_index: clampedIndex,
@@ -420,6 +495,7 @@ export function sanitizeQuizProgressEntry(
     words_looked_up: wordsLookedUp,
     started_at: typeof entry.started_at === 'string' ? entry.started_at : '',
     updated_at: typeof entry.updated_at === 'string' ? entry.updated_at : '',
+    ...(validElapsedSeconds !== undefined ? { elapsed_seconds: validElapsedSeconds } : {}),
     ...(validQuestionOrder ? { question_order: validQuestionOrder } : {}),
     ...(validOptionOrders ? { option_orders: validOptionOrders } : {}),
   };
@@ -510,6 +586,7 @@ export function getQuizProgressMetrics(
     resumeIndex,
     resumeQuestionNumber: resumeIndex + 1,
     percent,
+    elapsedSeconds: inferInitialElapsedSeconds(sanitized),
     updatedAt: sanitized.updated_at,
     entry: sanitized,
   };
@@ -551,6 +628,12 @@ export function summarizeQuizAttempts(
   const attempts: QuizAttemptSummary[] = sorted.map((r, idx) => {
     const prev = idx > 0 ? sorted[idx - 1] : null;
     const isFullScore = r.total > 0 && r.score === r.total;
+    const durationSeconds =
+      typeof r.duration_seconds === 'number' &&
+      Number.isFinite(r.duration_seconds) &&
+      r.duration_seconds >= 0
+        ? Math.round(r.duration_seconds)
+        : null;
     return {
       attemptNumber: idx + 1,
       score: r.score,
@@ -558,6 +641,7 @@ export function summarizeQuizAttempts(
       percent: r.percent,
       isFullScore,
       finished_at: r.finished_at,
+      durationSeconds,
       filename: r._filename,
       deltaFromPrev: prev ? r.score - prev.score : null,
     };

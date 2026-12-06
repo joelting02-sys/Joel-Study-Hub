@@ -268,6 +268,8 @@ pub struct QuizResultFile {
     pub subject: String,
     #[serde(default)]
     pub finished_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_seconds: Option<u64>,
     #[serde(default)]
     pub score: usize,
     #[serde(default)]
