@@ -22,7 +22,7 @@ import { extractErrorMessage } from '../lib/errors';
 import { formatPhoneticDisplay, isDedicatedTranslationModel } from '../lib/lookupHelpers';
 import { cleanToken, extractPhraseWords, segmentEnglishText } from '../lib/textTokenize';
 import { vocabAiCacheFromLookup } from '../lib/translationCache';
-import { normalizeWordKey } from '../lib/vocabLogic';
+import { findVocabEntryForWord, normalizeWordKey } from '../lib/vocabLogic';
 import type { OriginPhraseContext } from './InteractiveText';
 import { WordSpeakButton } from './WordSpeakButton';
 
@@ -48,6 +48,7 @@ export interface ActiveLookupState {
 interface WordLookupPopoverProps {
   lookup: ActiveLookupState | null;
   existingEntry: VocabEntry | null;
+  vocabLookupMap?: Map<string, VocabEntry>;
   translationConfigured: boolean;
   translationModel?: string;
   speechAccent: SpeechAccent;
@@ -86,6 +87,7 @@ const SOURCE_LABELS: Record<LookupResult['source'], string> = {
 export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
   lookup,
   existingEntry,
+  vocabLookupMap,
   translationConfigured,
   translationModel = '',
   speechAccent,
@@ -312,8 +314,16 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-50">
                   {onLookupPhraseWord && headingWords.length >= 2
-                    ? segmentEnglishText(result.word).map((seg, idx) =>
-                        seg.type === 'word' ? (
+                    ? segmentEnglishText(result.word).map((seg, idx) => {
+                        if (seg.type !== 'word') {
+                          return <React.Fragment key={idx}>{seg.text}</React.Fragment>;
+                        }
+                        const subKey = normalizeWordKey(cleanToken(seg.text) || seg.text);
+                        const isSubSaved =
+                          existingEntry?.status !== 'learning' &&
+                          Boolean(subKey) &&
+                          findVocabEntryForWord(subKey, vocabLookupMap)?.status === 'learning';
+                        return (
                           <button
                             key={idx}
                             type="button"
@@ -321,15 +331,15 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
                               e.stopPropagation();
                               onLookupPhraseWord(seg.text);
                             }}
-                            title={`点击单独翻译 ${seg.text}`}
-                            className="inline cursor-pointer rounded px-0.5 -mx-0.5 transition-colors hover:bg-blue-50 hover:text-blue-700 hover:underline hover:decoration-blue-400 hover:underline-offset-4 dark:hover:bg-blue-950/60 dark:hover:text-blue-300"
+                            title={`点击单独翻译 ${seg.text}${isSubSaved ? '（已在单词库学习中）' : ''}`}
+                            className={`inline cursor-pointer rounded px-0.5 -mx-0.5 transition-colors hover:bg-blue-50 hover:text-blue-700 hover:underline hover:decoration-blue-400 hover:underline-offset-4 dark:hover:bg-blue-950/60 dark:hover:text-blue-300${
+                              isSubSaved ? ' study-word-saved-part' : ''
+                            }`}
                           >
                             {seg.text}
                           </button>
-                        ) : (
-                          <React.Fragment key={idx}>{seg.text}</React.Fragment>
-                        ),
-                      )
+                        );
+                      })
                     : result.word}
                 </span>
                 <WordSpeakButton
@@ -568,6 +578,9 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
                     tokenNorm &&
                     (tokenNorm === activeSurfNorm || tokenNorm === activeWordNorm),
                 );
+                const isSubSaved = Boolean(
+                  tokenNorm && findVocabEntryForWord(tokenNorm, vocabLookupMap)?.status === 'learning',
+                );
                 return (
                   <button
                     key={`${token}-${i}`}
@@ -579,11 +592,17 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
                         onLookupPhraseWord(token);
                       }
                     }}
-                    title={isActiveChip ? `当前正在查看 ${token}` : `点击单独翻译 ${token}`}
+                    title={
+                      isActiveChip
+                        ? `当前正在查看 ${token}`
+                        : `点击单独翻译 ${token}${isSubSaved ? '（学习中）' : ''}`
+                    }
                     className={`rounded-md border px-2 py-0.5 font-mono text-xs transition-colors ${
                       isActiveChip
                         ? 'border-blue-400 bg-blue-50 font-semibold text-blue-700 dark:border-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
-                        : 'border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-blue-600 dark:hover:bg-blue-950/40 dark:hover:text-blue-300'
+                        : isSubSaved
+                          ? 'border-amber-300 bg-amber-50 text-amber-900 hover:border-amber-400 hover:bg-amber-100/80 dark:border-amber-700/80 dark:bg-amber-950/45 dark:text-amber-200 dark:hover:border-amber-600'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-blue-600 dark:hover:bg-blue-950/40 dark:hover:text-blue-300'
                     }`}
                   >
                     {token}

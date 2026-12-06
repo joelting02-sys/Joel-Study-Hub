@@ -11,7 +11,13 @@ import {
   extractLocalProperNounPhrases,
   getShortInlineGloss,
 } from '../lib/pageAnalysis';
-import { cleanToken, extractSentenceAt, segmentEnglishText } from '../lib/textTokenize';
+import {
+  cleanToken,
+  extractSentenceAt,
+  segmentEnglishText,
+  splitPhraseHighlightParts,
+  type PhraseHighlightPart,
+} from '../lib/textTokenize';
 import { isBasicStopWord } from '../lib/translationCache';
 import { findVocabEntryForWord, normalizeWordKey } from '../lib/vocabLogic';
 import type {
@@ -86,6 +92,7 @@ export interface WordClickPayload {
 
 interface StudyWordButtonProps {
   word: string;
+  highlightedParts?: PhraseHighlightPart[];
   inlineGloss?: string;
   isPhrase?: boolean;
   dataStudyWord: string;
@@ -95,6 +102,7 @@ interface StudyWordButtonProps {
 
 export const StudyWordButton: React.FC<StudyWordButtonProps> = ({
   word,
+  highlightedParts,
   inlineGloss,
   isPhrase = false,
   dataStudyWord,
@@ -141,6 +149,24 @@ export const StudyWordButton: React.FC<StudyWordButtonProps> = ({
     onTrigger(e.currentTarget.getBoundingClientRect(), 'click');
   };
 
+  const renderedContent = highlightedParts ? (
+    highlightedParts.map((part, pIdx) =>
+      part.highlighted ? (
+        <span
+          key={pIdx}
+          data-study-saved-subword="true"
+          className="study-word-saved-part"
+        >
+          {part.text}
+        </span>
+      ) : (
+        <React.Fragment key={pIdx}>{part.text}</React.Fragment>
+      ),
+    )
+  ) : (
+    word
+  );
+
   return (
     <button
       type="button"
@@ -153,11 +179,11 @@ export const StudyWordButton: React.FC<StudyWordButtonProps> = ({
     >
       {inlineGloss ? (
         <ruby className="study-ruby">
-          {word}
+          {renderedContent}
           <rt className={isPhrase ? 'study-rt study-rt-phrase' : 'study-rt'}>{inlineGloss}</rt>
         </ruby>
       ) : (
-        word
+        renderedContent
       )}
     </button>
   );
@@ -261,6 +287,19 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
         const isLearning = savedEntry?.status === 'learning';
         const isPhrase = seg.type === 'glossary' || seg.type === 'phrase';
 
+        let highlightedParts: PhraseHighlightPart[] | undefined;
+        if (isPhrase && !isLearning && vocabLookupMap && vocabLookupMap.size > 0) {
+          const parts = splitPhraseHighlightParts(
+            seg.text,
+            (cleanedWord) =>
+              findVocabEntryForWord(normalizeWordKey(cleanedWord), vocabLookupMap)?.status ===
+              'learning',
+          );
+          if (parts.some((p) => p.highlighted)) {
+            highlightedParts = parts;
+          }
+        }
+
         let inlineGloss = '';
         if (showInlineGloss) {
           if (seg.type === 'glossary' && seg.glossaryKey && glossary?.[seg.glossaryKey]) {
@@ -287,6 +326,7 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
           <StudyWordButton
             key={idx}
             word={seg.text}
+            highlightedParts={highlightedParts}
             inlineGloss={inlineGloss || undefined}
             isPhrase={isPhrase}
             dataStudyWord={seg.glossaryKey || seg.phraseKey || seg.text}

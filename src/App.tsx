@@ -1696,6 +1696,7 @@ export default function App() {
       <WordLookupPopover
         lookup={activeLookup}
         existingEntry={existingPopoverEntry}
+        vocabLookupMap={vocabLookupMap}
         translationConfigured={Boolean(translationStatus?.configured)}
         translationModel={translationStatus?.model}
         speechAccent={preferences.speechAccent}

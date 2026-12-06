@@ -302,3 +302,37 @@ export function extractPhraseWords(phrase: string): string[] {
   }
   return words;
 }
+
+export interface PhraseHighlightPart {
+  text: string;
+  highlighted: boolean;
+}
+
+/**
+ * Split a matched phrase into inline runs so individually saved words inside the phrase
+ * can show yellow highlight without disturbing the parent phrase underline.
+ */
+export function splitPhraseHighlightParts(
+  phraseText: string,
+  isWordHighlighted: (cleanedWord: string) => boolean,
+): PhraseHighlightPart[] {
+  if (!phraseText) return [];
+  const subSegments = segmentEnglishText(phraseText);
+  const parts: PhraseHighlightPart[] = [];
+  for (const sub of subSegments) {
+    let highlighted = false;
+    if (sub.type === 'word') {
+      const cleaned = cleanToken(sub.text);
+      if (cleaned && isWordHighlighted(cleaned)) {
+        highlighted = true;
+      }
+    }
+    const prev = parts[parts.length - 1];
+    if (!highlighted && prev && !prev.highlighted) {
+      prev.text += sub.text;
+    } else {
+      parts.push({ text: sub.text, highlighted });
+    }
+  }
+  return parts;
+}

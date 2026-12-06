@@ -18,9 +18,10 @@ import {
   sanitizePageBlockAnalysis,
 } from './pageAnalysis.ts';
 import { PersistentTranslationCache } from './translationCache.ts';
-import { extractPhraseWords, segmentEnglishText } from './textTokenize.ts';
+import { extractPhraseWords, segmentEnglishText, splitPhraseHighlightParts } from './textTokenize.ts';
+import { findVocabEntryForWord, normalizeWordKey } from './vocabLogic.ts';
 import { analyzePageTextWithApi, parsePageAnalysisPayload, saveTranslationConfig } from '../../server/translator.ts';
-import type { PageBlockAnalysis } from '../types/studyhub.ts';
+import type { PageBlockAnalysis, VocabEntry } from '../types/studyhub.ts';
 
 test('extractLocalProperNounPhrases detects Porter\'s Five Forces and avoids false positives', () => {
   const stem =
@@ -428,5 +429,68 @@ test('extractBlockTargetWords, chunkBlocksForPageAnalysis, rich fields, cache se
   assert.deepEqual(patched.words.find((w) => w.surface === 'warehouse')?.synonyms, [
     'depot',
     'storage facility',
+  ]);
+});
+
+test('splitPhraseHighlightParts highlights saved learning sub-words inside phrases without dropping phrase text', () => {
+  const makeEntry = (word: string, status: 'learning' | 'learned'): VocabEntry => ({
+    id: `id-${word}`,
+    word,
+    meaning_zh: '释义',
+    phonetic: '',
+    pos: '',
+    context: '',
+    source: 'test',
+    subject: 'Business English',
+    status,
+    added_at: '2026-12-07T00:00:00Z',
+    learned_at: status === 'learned' ? '2026-12-07T00:00:00Z' : null,
+    lookup_count: 1,
+    review: { next_review: '2026-12-08', interval_days: 1 },
+  });
+
+  const map = new Map<string, VocabEntry>([
+    ['reward', makeEntry('reward', 'learning')],
+    ['customer', makeEntry('customer', 'learning')],
+    ['switch', makeEntry('switch', 'learning')],
+    ['porter', makeEntry('porter', 'learning')],
+    ['force', makeEntry('force', 'learning')],
+    ['e-commerce', makeEntry('e-commerce', 'learning')],
+    ['program', makeEntry('program', 'learned')],
+  ]);
+
+  const checkHighlight = (cleaned: string) =>
+    findVocabEntryForWord(normalizeWordKey(cleaned), map)?.status === 'learning';
+
+  // Single saved word ("reward") highlights "rewards", while "program" (learned) stays unhighlighted
+  assert.deepEqual(splitPhraseHighlightParts('digital rewards program', checkHighlight), [
+    { text: 'digital ', highlighted: false },
+    { text: 'rewards', highlighted: true },
+    { text: ' program', highlighted: false },
+  ]);
+
+  // Multiple saved words ("customer", "switch" -> "switching") inside one phrase
+  assert.deepEqual(splitPhraseHighlightParts('customer brand switching', checkHighlight), [
+    { text: 'customer', highlighted: true },
+    { text: ' brand ', highlighted: false },
+    { text: 'switching', highlighted: true },
+  ]);
+
+  // Possessive and plural forms inside proper noun phrase
+  assert.deepEqual(splitPhraseHighlightParts("Porter's Five Forces", checkHighlight), [
+    { text: "Porter's", highlighted: true },
+    { text: ' Five ', highlighted: false },
+    { text: 'Forces', highlighted: true },
+  ]);
+
+  // Hyphenated word inside phrase
+  assert.deepEqual(splitPhraseHighlightParts('e-commerce platform', checkHighlight), [
+    { text: 'e-commerce', highlighted: true },
+    { text: ' platform', highlighted: false },
+  ]);
+
+  // No matching saved words yields single unhighlighted run
+  assert.deepEqual(splitPhraseHighlightParts('supply chain agility', checkHighlight), [
+    { text: 'supply chain agility', highlighted: false },
   ]);
 });
