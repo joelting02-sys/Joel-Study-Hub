@@ -6,7 +6,7 @@
  * - 支持单条一键「模型翻译」更新释义、行内编辑中文、标记已学会、两步确认删除以及导出 exports/单词库.md
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Languages,
@@ -28,7 +28,7 @@ import type {
   VocabEntry,
   VocabStatus,
 } from '../types/studyhub';
-import { filterAndSortVocab, normalizeWordKey } from '../lib/vocabLogic';
+import { collectSortedSubjects, filterAndSortVocab, normalizeWordKey } from '../lib/vocabLogic';
 import { extractErrorMessage } from '../lib/errors';
 import { formatPhoneticDisplay } from '../lib/lookupHelpers';
 import { vocabAiCacheFromLookup } from '../lib/translationCache';
@@ -38,6 +38,7 @@ import { WordSpeakButton } from './WordSpeakButton';
 interface VocabViewProps {
   words: VocabEntry[];
   vocabLookupMap: Map<string, VocabEntry>;
+  knownSubjects?: string[];
   translationConfigured: boolean;
   translationModel?: string;
   autoTranslatingWordId?: string | null;
@@ -150,6 +151,7 @@ function HighlightedInteractiveSentence({
 export const VocabView: React.FC<VocabViewProps> = ({
   words,
   vocabLookupMap,
+  knownSubjects,
   translationConfigured,
   translationModel,
   autoTranslatingWordId,
@@ -170,6 +172,7 @@ export const VocabView: React.FC<VocabViewProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingWord, setEditingWord] = useState('');
   const [editingMeaning, setEditingMeaning] = useState('');
+  const [editingSubject, setEditingSubject] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [rowError, setRowError] = useState<string>('');
 
@@ -182,6 +185,7 @@ export const VocabView: React.FC<VocabViewProps> = ({
   const [quickWordDraft, setQuickWordDraft] = useState('');
   const [quickContextDraft, setQuickContextDraft] = useState('');
   const [quickManualMeaning, setQuickManualMeaning] = useState('');
+  const [quickSubject, setQuickSubject] = useState('');
   const [quickError, setQuickError] = useState('');
   const [quickSavedNotice, setQuickSavedNotice] = useState('');
 
@@ -210,13 +214,23 @@ export const VocabView: React.FC<VocabViewProps> = ({
     () => words.filter((w) => w.status === 'learned').length,
     [words],
   );
-  const availableSubjects = useMemo(() => {
-    const seen = new Set<string>();
-    for (const w of words) {
-      if (w.subject) seen.add(w.subject);
+  const availableSubjects = useMemo(
+    () => collectSortedSubjects(words.map((w) => w.subject)),
+    [words],
+  );
+  const editableSubjects = useMemo(
+    () =>
+      collectSortedSubjects([...(knownSubjects ?? []), ...availableSubjects], {
+        includeOther: true,
+      }),
+    [knownSubjects, availableSubjects],
+  );
+
+  useEffect(() => {
+    if (subject !== 'ALL' && !availableSubjects.includes(subject)) {
+      setSubject('ALL');
     }
-    return Array.from(seen);
-  }, [words]);
+  }, [subject, availableSubjects]);
 
   const visibleWords = useMemo(
     () =>
@@ -233,6 +247,7 @@ export const VocabView: React.FC<VocabViewProps> = ({
     setEditingId(entry.id);
     setEditingWord(entry.word);
     setEditingMeaning(entry.meaning_zh);
+    setEditingSubject(entry.subject || '其他');
     setConfirmDeleteId(null);
     setRowError('');
   };
@@ -252,6 +267,7 @@ export const VocabView: React.FC<VocabViewProps> = ({
       await onUpdateWord(id, {
         word: trimmedWord,
         meaning_zh: editingMeaning,
+        subject: editingSubject.trim() || '其他',
         ...(wordChanged ? { clear_ai_cache: true } : {}),
       });
       setEditingId(null);
@@ -277,6 +293,7 @@ export const VocabView: React.FC<VocabViewProps> = ({
     setQuickWordDraft('');
     setQuickContextDraft('');
     setQuickManualMeaning('');
+    setQuickSubject(subject === 'ALL' ? '其他' : subject);
     try {
       const res = await onLookupAndTranslate({
         surface: cleaned,
@@ -307,6 +324,7 @@ export const VocabView: React.FC<VocabViewProps> = ({
     const finalWord = quickWordDraft.trim() || quickResult.word;
     const finalMeaning = quickManualMeaning.trim() || quickResult.meaning_zh.trim();
     const finalContext = quickContextDraft.trim() || quickContext.trim();
+    const finalSubject = (quickSubject || (subject === 'ALL' ? '其他' : subject)).trim() || '其他';
     if (!finalWord) {
       setQuickError('英文单词不能为空');
       return;
@@ -329,7 +347,7 @@ export const VocabView: React.FC<VocabViewProps> = ({
         pos: quickResult.pos || '',
         context: finalContext,
         source: '单词库快速查词',
-        subject: subject === 'ALL' ? '其他' : subject,
+        subject: finalSubject,
         ...(quickResult.source === 'api'
           ? { ai_cache: vocabAiCacheFromLookup(quickResult, translationModel) }
           : {}),
@@ -341,6 +359,7 @@ export const VocabView: React.FC<VocabViewProps> = ({
       setQuickWordDraft('');
       setQuickContextDraft('');
       setQuickManualMeaning('');
+      setQuickSubject('');
     } catch (err) {
       setQuickError(extractErrorMessage(err, '保存单词失败'));
     } finally {
@@ -534,6 +553,19 @@ export const VocabView: React.FC<VocabViewProps> = ({
                 placeholder="输入或调整中文释义…"
                 className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
               />
+              <select
+                aria-label="选择加入的科目"
+                data-testid="quick-add-subject-select"
+                value={quickSubject || (subject === 'ALL' ? '其他' : subject)}
+                onChange={(e) => setQuickSubject(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-800 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              >
+                {editableSubjects.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
               <button
                 type="button"
                 disabled={
@@ -808,6 +840,21 @@ export const VocabView: React.FC<VocabViewProps> = ({
                         placeholder="中文释义"
                         className="w-full max-w-md rounded-lg border border-blue-400 bg-white px-3 py-1.5 text-sm text-slate-900 focus:outline-none dark:border-blue-500 dark:bg-slate-900 dark:text-slate-100"
                       />
+                      <select
+                        aria-label={`编辑 ${item.word} 的所属科目`}
+                        data-testid={`vocab-edit-subject-${item.word.toLowerCase()}`}
+                        value={editingSubject}
+                        onChange={(e) => setEditingSubject(e.target.value)}
+                        className="rounded-lg border border-blue-400 bg-white px-3 py-1.5 text-sm text-slate-800 focus:outline-none dark:border-blue-500 dark:bg-slate-900 dark:text-slate-100"
+                      >
+                        {collectSortedSubjects([...editableSubjects, editingSubject], {
+                          includeOther: true,
+                        }).map((s) => (
+                          <option key={s} value={s}>
+                            {s}
+                          </option>
+                        ))}
+                      </select>
                       <button
                         type="button"
                         onClick={() => void saveEdit(item.id)}

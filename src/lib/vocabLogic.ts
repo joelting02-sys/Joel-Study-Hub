@@ -125,6 +125,46 @@ export function normalizeSubject(subject?: string): SubjectCode {
   return trimmed ? trimmed : '未分类';
 }
 
+const FALLBACK_SUBJECT_ORDER = ['其他', '未分类'] as const;
+
+/**
+ * 汇总并排序科目列表：课程全称按英文首字母排序，兜底分类（其他、未分类）固定排在最后
+ */
+export function collectSortedSubjects(
+  subjects: Array<string | null | undefined>,
+  options: { includeOther?: boolean } = {},
+): string[] {
+  const unique = new Map<string, string>();
+  for (const raw of subjects) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (!unique.has(trimmed)) {
+      unique.set(trimmed, trimmed);
+    }
+  }
+
+  if (options.includeOther && !unique.has('其他')) {
+    unique.set('其他', '其他');
+  }
+
+  const fallbackSet = new Set<string>(FALLBACK_SUBJECT_ORDER);
+  const courses: string[] = [];
+  for (const val of unique.values()) {
+    if (!fallbackSet.has(val)) {
+      courses.push(val);
+    }
+  }
+  courses.sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
+
+  for (const fb of FALLBACK_SUBJECT_ORDER) {
+    if (unique.has(fb)) {
+      courses.push(fb);
+    }
+  }
+  return courses;
+}
+
 /**
  * 获取本地日期字符串 YYYY-MM-DD
  */

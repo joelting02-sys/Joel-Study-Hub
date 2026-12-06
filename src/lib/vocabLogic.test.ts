@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   addOrIncrementVocab,
   calculateNextReview,
+  collectSortedSubjects,
   exportVocabToMarkdown,
   filterAndSortVocab,
   findVocabEntryForWord,
@@ -177,4 +178,31 @@ test('findVocabEntryForWord matches exact keys and common English inflections', 
   assert.equal(findVocabEntryForWord('focuses', map)?.word, 'focus');
   assert.equal(findVocabEntryForWord('prevent', map)?.word, 'prevent');
   assert.equal(findVocabEntryForWord('unknownword', map), undefined);
+});
+
+test('collectSortedSubjects deduplicates, sorts courses alphabetically, and places fallbacks last', () => {
+  assert.deepEqual(
+    collectSortedSubjects([
+      '其他',
+      'Information Systems & Organisations',
+      '未分类',
+      'Business English',
+      '  Business English  ',
+      'Entrepreneurship Skills',
+      '',
+      null,
+      undefined,
+      'Business Organisations',
+    ]),
+    [
+      'Business English',
+      'Business Organisations',
+      'Entrepreneurship Skills',
+      'Information Systems & Organisations',
+      '其他',
+      '未分类',
+    ],
+  );
+
+  assert.deepEqual(collectSortedSubjects(['ICT'], { includeOther: true }), ['ICT', '其他']);
 });

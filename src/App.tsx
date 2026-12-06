@@ -40,7 +40,7 @@ import type {
 } from './types/studyhub';
 import { studyhubApi } from './api/studyhubApi';
 import { extractErrorMessage } from './lib/errors';
-import { findVocabEntryForWord, formatDateYmd, getDueReviewWords, normalizeWordKey } from './lib/vocabLogic';
+import { collectSortedSubjects, findVocabEntryForWord, formatDateYmd, getDueReviewWords, normalizeWordKey } from './lib/vocabLogic';
 import { isDedicatedTranslationModel, mergeLookupEnrichment } from './lib/lookupHelpers';
 import {
   buildCacheSeedsFromPageAnalysis,
@@ -427,6 +427,18 @@ export default function App() {
   const learningCount = useMemo(
     () => words.filter((w) => w.status === 'learning').length,
     [words],
+  );
+  const knownSubjects = useMemo(
+    () =>
+      collectSortedSubjects(
+        [
+          ...quizzes.map((q) => q.subject),
+          ...flashcards.map((d) => d.subject),
+          ...words.map((w) => w.subject),
+        ],
+        { includeOther: true },
+      ),
+    [quizzes, flashcards, words],
   );
 
   const handleAddVocab = useCallback(
@@ -1600,6 +1612,7 @@ export default function App() {
               <VocabView
                 words={words}
                 vocabLookupMap={vocabLookupMap}
+                knownSubjects={knownSubjects}
                 translationConfigured={Boolean(translationStatus?.configured)}
                 translationModel={translationStatus?.model}
                 autoTranslatingWordId={autoTranslatingWordId}
