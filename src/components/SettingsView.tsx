@@ -52,7 +52,13 @@ import type {
 } from '../types/studyhub';
 import { extractErrorMessage } from '../lib/errors';
 import { formatPhoneticDisplay, isDedicatedTranslationModel, pickPreferredChatModel } from '../lib/lookupHelpers';
-import { listEnglishVoices, speakWord } from '../lib/speech';
+import {
+  getAccentForNeuralVoice,
+  listEnglishVoices,
+  NEURAL_VOICE_PRESETS,
+  speakWord,
+  stopSpeaking,
+} from '../lib/speech';
 import { WordSpeakButton } from './WordSpeakButton';
 
 const DOUBAO_DEFAULT_BASE_URL = 'https://ark.cn-beijing.volces.com/api/v3';
@@ -764,7 +770,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               默认保持静默，仅在你主动点击单词旁的小播放键时朗读
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <WordSpeakButton
               text="entrepreneurship"
               accent={preferences.speechAccent}
@@ -780,11 +786,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   accent: preferences.speechAccent,
                   rate: preferences.speechRate,
                   engine: preferences.speechEngine,
+                  neuralVoice: preferences.speechNeuralVoice,
+                  forceRestart: true,
                 })
               }
               className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
-              试听 (entrepreneurship)
+              试听单词 (entrepreneurship)
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void speakWord('warehouse employees', {
+                  accent: preferences.speechAccent,
+                  rate: preferences.speechRate,
+                  engine: preferences.speechEngine,
+                  neuralVoice: preferences.speechNeuralVoice,
+                  forceRestart: true,
+                })
+              }
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              试听词组 (warehouse employees)
             </button>
           </div>
         </div>
@@ -806,7 +829,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 key={accent}
                 type="button"
-                onClick={() => onUpdatePreferences({ speechAccent: accent })}
+                onClick={() => {
+                  const lockedAccent = getAccentForNeuralVoice(preferences.speechNeuralVoice);
+                  if (
+                    preferences.speechEngine === 'edge_neural' &&
+                    lockedAccent &&
+                    lockedAccent !== accent
+                  ) {
+                    onUpdatePreferences({ speechAccent: accent, speechNeuralVoice: '' });
+                  } else {
+                    onUpdatePreferences({ speechAccent: accent });
+                  }
+                }}
                 className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                   preferences.speechAccent === accent
                     ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-50'
@@ -855,20 +889,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div>
             <p className="text-sm font-medium text-slate-800 dark:text-slate-200">发音引擎</p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              推荐固定单一系统人声，确保每个单词声音完全统一、零延迟
+              {preferences.speechEngine === 'edge_neural'
+                ? '免费直连微软 Edge 自然人声，单词与词组全程固定同一声线，首次播放后本地缓存（离线时自动回退系统语音）'
+                : preferences.speechEngine === 'youdao'
+                  ? '有道词典原声会随机混合男女发音人，且部分多词词组会回退本地语音'
+                  : '仅使用 Windows 本地离线语音，零网络延迟但音色较机械'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 w-fit dark:bg-slate-800">
             {(
               [
-                ['offline_only', '固定单一系统人声（推荐 · 声音统一）'],
-                ['online_cached', '在线词典音频（有道混录）'],
+                ['edge_neural', '微软自然人声（固定单一声线 · 推荐）'],
+                ['youdao', '有道词典原声（多声线混录）'],
+                ['offline_only', '本地系统语音（离线）'],
               ] as Array<[SpeechEngine, string]>
             ).map(([engine, label]) => (
               <button
                 key={engine}
                 type="button"
-                onClick={() => onUpdatePreferences({ speechEngine: engine })}
+                onClick={() => {
+                  stopSpeaking();
+                  onUpdatePreferences({ speechEngine: engine });
+                }}
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                   preferences.speechEngine === engine
                     ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-50'
@@ -885,21 +927,74 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div>
             <p className="text-sm font-medium text-slate-800 dark:text-slate-200">固定人声声线</p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              锁定一个你喜欢的男声或女声，所有单词统一使用该声线朗读
+              {preferences.speechEngine === 'edge_neural'
+                ? '锁定一个你喜欢的自然女声或男声，所有单词与词组 100% 统一用它朗读'
+                : preferences.speechEngine === 'offline_only'
+                  ? '锁定一个你喜欢的本地系统男声或女声，所有单词统一使用该声线朗读'
+                  : '有道公开接口不支持锁定单一女声；如需固定声线，请切换为「微软自然人声」'}
             </p>
           </div>
-          <select
-            value={preferences.speechVoiceName || ''}
-            onChange={(e) => onUpdatePreferences({ speechVoiceName: e.target.value })}
-            className="w-full max-w-xs rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-          >
-            <option value="">自动锁定最佳单一声线（{preferences.speechAccent}）</option>
-            {availableVoices.map((v) => (
-              <option key={v.name} value={v.name}>
-                {v.name} ({v.lang})
-              </option>
-            ))}
-          </select>
+          {preferences.speechEngine === 'edge_neural' ? (
+            <select
+              data-testid="settings-neural-voice-select"
+              value={preferences.speechNeuralVoice || ''}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                stopSpeaking();
+                const voiceAccent = getAccentForNeuralVoice(nextVal);
+                if (nextVal && voiceAccent) {
+                  onUpdatePreferences({ speechNeuralVoice: nextVal, speechAccent: voiceAccent });
+                } else {
+                  onUpdatePreferences({ speechNeuralVoice: nextVal });
+                }
+              }}
+              className="w-full max-w-xs rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            >
+              <option value="">自动固定女声（美式 Jenny / 英式 Sonia）</option>
+              <optgroup label="美式女声 (en-US)">
+                {NEURAL_VOICE_PRESETS.filter(
+                  (v) => v.accent === 'en-US' && v.gender === 'female',
+                ).map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.label}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="英式女声 (en-GB)">
+                {NEURAL_VOICE_PRESETS.filter(
+                  (v) => v.accent === 'en-GB' && v.gender === 'female',
+                ).map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.label}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="自然男声 (可选)">
+                {NEURAL_VOICE_PRESETS.filter((v) => v.gender === 'male').map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.label}
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+          ) : preferences.speechEngine === 'offline_only' ? (
+            <select
+              value={preferences.speechVoiceName || ''}
+              onChange={(e) => onUpdatePreferences({ speechVoiceName: e.target.value })}
+              className="w-full max-w-xs rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            >
+              <option value="">自动锁定最佳单一声线（{preferences.speechAccent}）</option>
+              {availableVoices.map((v) => (
+                <option key={v.name} value={v.name}>
+                  {v.name} ({v.lang})
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-300">
+              有道接口随机混音（建议切回微软自然人声）
+            </span>
+          )}
         </div>
       </section>
 

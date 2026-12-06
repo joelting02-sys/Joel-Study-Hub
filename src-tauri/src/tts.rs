@@ -1,17 +1,40 @@
 use crate::models::{TtsAudioInput, TtsAudioResult};
+use edge_tts_rust::{EdgeTtsClient, SpeakOptions, DEFAULT_OUTPUT_FORMAT_MP3};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const TTS_TIMEOUT_SECS: u64 = 4;
+const TTS_TIMEOUT_SECS: u64 = 6;
 const MIN_AUDIO_BYTES: usize = 256;
 const MAX_AUDIO_BYTES: usize = 2_000_000;
+const DEFAULT_US_EDGE_VOICE: &str = "en-US-JennyNeural";
+const DEFAULT_GB_EDGE_VOICE: &str = "en-GB-SoniaNeural";
 const BASE64_TABLE: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 static TTS_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static EDGE_TTS_CLIENT: OnceLock<EdgeTtsClient> = OnceLock::new();
+
+fn edge_tts_client() -> Result<&'static EdgeTtsClient, String> {
+    if let Some(client) = EDGE_TTS_CLIENT.get() {
+        return Ok(client);
+    }
+    let built = EdgeTtsClient::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .receive_timeout(Duration::from_secs(8))
+        .ws_pool_size(1)
+        .ws_idle_ttl(Duration::from_secs(15))
+        .ws_warmup(false)
+        .default_output_format(DEFAULT_OUTPUT_FORMAT_MP3)
+        .build()
+        .map_err(|e| format!("初始化微软自然人声客户端失败: {e}"))?;
+    let _ = EDGE_TTS_CLIENT.set(built);
+    EDGE_TTS_CLIENT
+        .get()
+        .ok_or_else(|| "初始化微软自然人声客户端失败".to_string())
+}
 
 fn tts_http_client() -> Result<&'static reqwest::Client, String> {
     if let Some(client) = TTS_HTTP_CLIENT.get() {
@@ -62,13 +85,70 @@ pub fn normalize_tts_accent(raw: Option<&str>) -> (&'static str, &'static str) {
     }
 }
 
+pub fn normalize_tts_provider(raw: Option<&str>) -> &'static str {
+    match raw.map(|s| s.trim().to_lowercase()).as_deref() {
+        Some("youdao") => "youdao",
+        _ => "edge",
+    }
+}
+
+pub fn is_valid_edge_voice_name(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 64 {
+        return false;
+    }
+    let mut parts = s.splitn(3, '-');
+    let Some(lang) = parts.next() else {
+        return false;
+    };
+    let Some(region) = parts.next() else {
+        return false;
+    };
+    let Some(name) = parts.next() else {
+        return false;
+    };
+    lang.len() == 2
+        && lang.chars().all(|c| c.is_ascii_lowercase())
+        && region.len() == 2
+        && region.chars().all(|c| c.is_ascii_uppercase())
+        && name.ends_with("Neural")
+        && name.len() > "Neural".len()
+        && name.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+pub fn resolve_edge_voice(accent_label: &str, requested_voice: Option<&str>) -> String {
+    if let Some(v) = requested_voice.map(str::trim) {
+        if is_valid_edge_voice_name(v) {
+            return v.to_string();
+        }
+    }
+    if accent_label == "en-GB" {
+        DEFAULT_GB_EDGE_VOICE.to_string()
+    } else {
+        DEFAULT_US_EDGE_VOICE.to_string()
+    }
+}
+
+pub fn make_tts_cache_key(
+    provider: &str,
+    accent_label: &str,
+    edge_voice: &str,
+    cleaned: &str,
+) -> String {
+    if provider == "youdao" {
+        format!("{accent_label}|{}", cleaned.to_lowercase())
+    } else {
+        format!("edge|{edge_voice}|{}", cleaned.to_lowercase())
+    }
+}
+
 pub fn sanitize_tts_text(raw: &str) -> Result<String, String> {
     let collapsed: String = raw
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
-        .take(160)
+        .take(320)
         .collect();
     let trimmed = collapsed.trim().to_string();
     if trimmed.is_empty() {
@@ -99,9 +179,11 @@ fn looks_like_audio(content_type: &str, bytes: &[u8]) -> bool {
 pub async fn fetch_tts_audio(input: TtsAudioInput) -> Result<TtsAudioResult, String> {
     let cleaned = sanitize_tts_text(&input.text)?;
     let (accent_label, type_param) = normalize_tts_accent(input.accent.as_deref());
+    let provider = normalize_tts_provider(input.provider.as_deref());
+    let edge_voice = resolve_edge_voice(accent_label, input.voice.as_deref());
 
     let mut hasher = Sha256::new();
-    hasher.update(format!("{accent_label}|{}", cleaned.to_lowercase()).as_bytes());
+    hasher.update(make_tts_cache_key(provider, accent_label, &edge_voice, &cleaned).as_bytes());
     let hash_hex = hex::encode(hasher.finalize());
 
     let cache_dir = audio_cache_dir();
@@ -117,42 +199,67 @@ pub async fn fetch_tts_audio(input: TtsAudioInput) -> Result<TtsAudioResult, Str
         }
     }
 
-    let url = reqwest::Url::parse_with_params(
-        "https://dict.youdao.com/dictvoice",
-        &[("audio", cleaned.as_str()), ("type", type_param)],
-    )
-    .map_err(|e| format!("构造 TTS 请求地址失败: {e}"))?;
+    let audio_bytes: Vec<u8> = if provider == "edge" {
+        let client = edge_tts_client()?;
+        let result = client
+            .synthesize(
+                &cleaned,
+                SpeakOptions {
+                    voice: edge_voice,
+                    output_format: DEFAULT_OUTPUT_FORMAT_MP3.to_owned(),
+                    ..SpeakOptions::default()
+                },
+            )
+            .await
+            .map_err(|e| format!("微软自然人声合成失败: {e}"))?;
 
-    let client = tts_http_client()?;
-    let resp = client
-        .get(url)
-        .header("User-Agent", "StudyHub/1.0")
-        .send()
-        .await
-        .map_err(|e| format!("获取词典发音失败: {e}"))?;
+        if result.audio.len() <= MIN_AUDIO_BYTES
+            || result.audio.len() >= MAX_AUDIO_BYTES
+            || !looks_like_audio("", &result.audio)
+        {
+            return Err("微软自然人声返回了无效的音频内容".to_string());
+        }
+        result.audio
+    } else {
+        let youdao_text: String = cleaned.chars().take(160).collect();
+        let url = reqwest::Url::parse_with_params(
+            "https://dict.youdao.com/dictvoice",
+            &[("audio", youdao_text.as_str()), ("type", type_param)],
+        )
+        .map_err(|e| format!("构造 TTS 请求地址失败: {e}"))?;
 
-    if !resp.status().is_success() {
-        return Err(format!("词典发音接口返回 HTTP {}", resp.status().as_u16()));
-    }
+        let client = tts_http_client()?;
+        let resp = client
+            .get(url)
+            .header("User-Agent", "StudyHub/1.0")
+            .send()
+            .await
+            .map_err(|e| format!("获取词典发音失败: {e}"))?;
 
-    let content_type = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
+        if !resp.status().is_success() {
+            return Err(format!("词典发音接口返回 HTTP {}", resp.status().as_u16()));
+        }
 
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("读取发音音频失败: {e}"))?;
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
 
-    if bytes.len() <= MIN_AUDIO_BYTES
-        || bytes.len() >= MAX_AUDIO_BYTES
-        || !looks_like_audio(&content_type, &bytes)
-    {
-        return Err("发音接口返回了无效的音频内容".to_string());
-    }
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("读取发音音频失败: {e}"))?;
+
+        if bytes.len() <= MIN_AUDIO_BYTES
+            || bytes.len() >= MAX_AUDIO_BYTES
+            || !looks_like_audio(&content_type, &bytes)
+        {
+            return Err("发音接口返回了无效的音频内容".to_string());
+        }
+        bytes.to_vec()
+    };
 
     if fs::create_dir_all(&cache_dir).is_ok() {
         let nanos = SystemTime::now()
@@ -160,7 +267,7 @@ pub async fn fetch_tts_audio(input: TtsAudioInput) -> Result<TtsAudioResult, Str
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let tmp_path = cache_dir.join(format!("{hash_hex}.mp3.tmp.{}.{nanos}", std::process::id()));
-        if fs::write(&tmp_path, &bytes).is_ok() {
+        if fs::write(&tmp_path, &audio_bytes).is_ok() {
             if fs::rename(&tmp_path, &cache_path).is_err() {
                 let _ = fs::remove_file(&tmp_path);
             }
@@ -169,7 +276,7 @@ pub async fn fetch_tts_audio(input: TtsAudioInput) -> Result<TtsAudioResult, Str
 
     Ok(TtsAudioResult {
         mime: "audio/mpeg".to_string(),
-        audio_base64: encode_base64(&bytes),
+        audio_base64: encode_base64(&audio_bytes),
         cached: false,
     })
 }
@@ -199,5 +306,44 @@ mod tests {
             "supply chain"
         );
         assert!(sanitize_tts_text("   ").is_err());
+    }
+
+    #[test]
+    fn normalizes_provider_validates_edge_voice_and_scopes_cache_key() {
+        assert_eq!(normalize_tts_provider(None), "edge");
+        assert_eq!(normalize_tts_provider(Some("edge")), "edge");
+        assert_eq!(normalize_tts_provider(Some("youdao")), "youdao");
+        assert_eq!(normalize_tts_provider(Some("YOUDAO")), "youdao");
+
+        assert!(is_valid_edge_voice_name("en-US-JennyNeural"));
+        assert!(is_valid_edge_voice_name("en-GB-SoniaNeural"));
+        assert!(is_valid_edge_voice_name("en-US-AvaMultilingualNeural"));
+        assert!(!is_valid_edge_voice_name(""));
+        assert!(!is_valid_edge_voice_name("en-US-Jenny"));
+        assert!(!is_valid_edge_voice_name("en-US-JennyNeural;rm"));
+
+        assert_eq!(resolve_edge_voice("en-US", None), "en-US-JennyNeural");
+        assert_eq!(resolve_edge_voice("en-GB", None), "en-GB-SoniaNeural");
+        assert_eq!(
+            resolve_edge_voice("en-US", Some("en-US-AriaNeural")),
+            "en-US-AriaNeural"
+        );
+        assert_eq!(
+            resolve_edge_voice("en-GB", Some("invalid-voice")),
+            "en-GB-SoniaNeural"
+        );
+
+        assert_eq!(
+            make_tts_cache_key("youdao", "en-US", "en-US-JennyNeural", "Warehouse"),
+            "en-US|warehouse"
+        );
+        assert_eq!(
+            make_tts_cache_key("edge", "en-US", "en-US-JennyNeural", "Warehouse"),
+            "edge|en-US-JennyNeural|warehouse"
+        );
+        assert_ne!(
+            make_tts_cache_key("edge", "en-US", "en-US-JennyNeural", "Warehouse"),
+            make_tts_cache_key("edge", "en-US", "en-US-AriaNeural", "Warehouse")
+        );
     }
 }

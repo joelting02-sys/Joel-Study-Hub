@@ -1,6 +1,6 @@
 [package]
 name = "studyhub"
-version = "1.5.1"
+version = "1.5.2"
 description = "Joel Study Hub — 纯本地优先 Windows 桌面学习客户端（Tauri v2 + Rust 内核）"
 authors = ["Joel"]
 edition = "2021"
@@ -24,6 +24,7 @@ notify = "6"
 csv = "1"
 dirs = "5"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+edge-tts-rust = "0.1.7"
 futures-util = "0.3"
 sha2 = "0.10"
 hex = "0.4"

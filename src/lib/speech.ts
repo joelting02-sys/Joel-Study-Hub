@@ -1,15 +1,38 @@
 import { studyhubApi } from '../api/studyhubApi';
-import type { SpeechAccent, SpeechEngine, SpeechRate } from '../types/studyhub';
+import type { SpeechAccent, SpeechEngine, SpeechRate, TtsProvider } from '../types/studyhub';
 
 export interface SpeechState {
   speakingKey: string | null;
   status: 'idle' | 'loading' | 'playing';
 }
 
+export interface NeuralVoicePreset {
+  id: string;
+  label: string;
+  accent: SpeechAccent;
+  gender: 'female' | 'male';
+}
+
+export const DEFAULT_US_NEURAL_VOICE = 'en-US-JennyNeural';
+export const DEFAULT_GB_NEURAL_VOICE = 'en-GB-SoniaNeural';
+
+export const NEURAL_VOICE_PRESETS: NeuralVoicePreset[] = [
+  { id: 'en-US-JennyNeural', label: 'Jenny · 美式自然女声（清晰亲切）', accent: 'en-US', gender: 'female' },
+  { id: 'en-US-AvaMultilingualNeural', label: 'Ava · 美式温润女声（多语自然）', accent: 'en-US', gender: 'female' },
+  { id: 'en-US-AriaNeural', label: 'Aria · 美式干练女声（播音感）', accent: 'en-US', gender: 'female' },
+  { id: 'en-US-EmmaMultilingualNeural', label: 'Emma · 美式柔和女声（对话自然）', accent: 'en-US', gender: 'female' },
+  { id: 'en-US-MichelleNeural', label: 'Michelle · 美式明快女声', accent: 'en-US', gender: 'female' },
+  { id: 'en-GB-SoniaNeural', label: 'Sonia · 英式自然女声（端庄清晰）', accent: 'en-GB', gender: 'female' },
+  { id: 'en-GB-LibbyNeural', label: 'Libby · 英式轻快女声', accent: 'en-GB', gender: 'female' },
+  { id: 'en-US-AndrewMultilingualNeural', label: 'Andrew · 美式自然男声', accent: 'en-US', gender: 'male' },
+  { id: 'en-US-GuyNeural', label: 'Guy · 美式沉稳男声', accent: 'en-US', gender: 'male' },
+  { id: 'en-GB-RyanNeural', label: 'Ryan · 英式自然男声', accent: 'en-GB', gender: 'male' },
+];
+
 type SpeechListener = (state: SpeechState) => void;
 
 const MAX_BLOB_CACHE = 150;
-const ONLINE_FETCH_TIMEOUT_MS = 3500;
+const ONLINE_FETCH_TIMEOUT_MS = 6500;
 
 let currentState: SpeechState = { speakingKey: null, status: 'idle' };
 const listeners = new Set<SpeechListener>();
@@ -17,9 +40,51 @@ const blobUrlCache = new Map<string, string>();
 let activeAudio: HTMLAudioElement | null = null;
 let playSeq = 0;
 let defaultVoiceName = '';
+let defaultNeuralVoice = '';
 
 export function setDefaultSpeechVoiceName(name?: string) {
   defaultVoiceName = (name || '').trim();
+}
+
+export function setDefaultSpeechNeuralVoice(name?: string) {
+  defaultNeuralVoice = (name || '').trim();
+}
+
+export function normalizeSpeechEngine(raw: unknown): SpeechEngine {
+  if (raw === 'offline_only') return 'offline_only';
+  if (raw === 'youdao') return 'youdao';
+  return 'edge_neural';
+}
+
+export function resolveNeuralVoice(accent: SpeechAccent, voice?: string): string {
+  const trimmed = (voice || '').trim();
+  if (trimmed && /^[a-z]{2}-[A-Z]{2}-[A-Za-z0-9]+Neural$/.test(trimmed)) {
+    return trimmed;
+  }
+  return accent === 'en-GB' ? DEFAULT_GB_NEURAL_VOICE : DEFAULT_US_NEURAL_VOICE;
+}
+
+export function getAccentForNeuralVoice(voice?: string): SpeechAccent | null {
+  const trimmed = (voice || '').trim();
+  if (trimmed.startsWith('en-GB-')) return 'en-GB';
+  if (trimmed.startsWith('en-US-')) return 'en-US';
+  return null;
+}
+
+export function makeAudioCacheKey(
+  text: string,
+  engine: SpeechEngine,
+  accent: SpeechAccent,
+  neuralVoice?: string,
+): string {
+  const norm = (text || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  if (engine === 'edge_neural') {
+    return `edge|${resolveNeuralVoice(accent, neuralVoice)}|${norm}`;
+  }
+  if (engine === 'youdao') {
+    return `youdao|${accent}|${norm}`;
+  }
+  return `offline|${accent}|${norm}`;
 }
 
 function setState(next: SpeechState) {
@@ -239,13 +304,20 @@ function speakWithWebSpeech(
 
 export async function speakWord(
   text: string,
-  opts: { accent: SpeechAccent; rate: SpeechRate; engine: SpeechEngine; voiceName?: string },
+  opts: {
+    accent: SpeechAccent;
+    rate: SpeechRate;
+    engine: SpeechEngine;
+    voiceName?: string;
+    neuralVoice?: string;
+    forceRestart?: boolean;
+  },
 ): Promise<void> {
   const cleaned = (text || '').trim().replace(/\s+/g, ' ');
   if (!cleaned) return;
 
   const key = makeSpeechKey(cleaned, opts.accent);
-  if (currentState.speakingKey === key && currentState.status !== 'idle') {
+  if (!opts.forceRestart && currentState.speakingKey === key && currentState.status !== 'idle') {
     stopSpeaking();
     return;
   }
@@ -253,14 +325,25 @@ export async function speakWord(
   stopSpeaking();
   const seq = playSeq;
 
-  if (opts.engine === 'online_cached' && cleaned.length <= 160) {
-    const cachedUrl = blobUrlCache.get(key);
+  const canUseRemoteAudio =
+    (opts.engine === 'edge_neural' && cleaned.length <= 320) ||
+    (opts.engine === 'youdao' && cleaned.length <= 160);
+
+  if (canUseRemoteAudio) {
+    const provider: TtsProvider = opts.engine === 'youdao' ? 'youdao' : 'edge';
+    const resolvedVoice =
+      provider === 'edge'
+        ? resolveNeuralVoice(opts.accent, opts.neuralVoice ?? defaultNeuralVoice)
+        : undefined;
+    const cacheKey = makeAudioCacheKey(cleaned, opts.engine, opts.accent, resolvedVoice);
+
+    const cachedUrl = blobUrlCache.get(cacheKey);
     if (cachedUrl) {
       try {
         await playAudioUrl(cachedUrl, opts.rate, key, seq);
         return;
       } catch {
-        blobUrlCache.delete(key);
+        blobUrlCache.delete(cacheKey);
       }
     }
 
@@ -270,12 +353,17 @@ export async function speakWord(
         window.setTimeout(() => reject(new Error('TTS fetch timeout')), ONLINE_FETCH_TIMEOUT_MS);
       });
       const res = await Promise.race([
-        studyhubApi.fetchTtsAudio({ text: cleaned, accent: opts.accent }),
+        studyhubApi.fetchTtsAudio({
+          text: cleaned,
+          accent: opts.accent,
+          provider,
+          voice: resolvedVoice,
+        }),
         timeoutPromise,
       ]);
       if (seq !== playSeq) return;
       const blobUrl = base64ToBlobUrl(res.audioBase64, res.mime);
-      cacheBlobUrl(key, blobUrl);
+      cacheBlobUrl(cacheKey, blobUrl);
       await playAudioUrl(blobUrl, opts.rate, key, seq);
       return;
     } catch {

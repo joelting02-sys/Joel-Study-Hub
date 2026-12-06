@@ -493,6 +493,10 @@ pub struct TtsAudioInput {
     pub text: String,
     #[serde(default)]
     pub accent: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub voice: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

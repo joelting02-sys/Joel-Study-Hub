@@ -2,11 +2,13 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import type { TtsAudioInput, TtsAudioResult } from '../src/types/studyhub.ts';
+import type { TtsAudioInput, TtsAudioResult, TtsProvider } from '../src/types/studyhub.ts';
 
 const TTS_TIMEOUT_MS = 4000;
 const MIN_AUDIO_BYTES = 256;
 const MAX_AUDIO_BYTES = 2_000_000;
+const DEFAULT_US_EDGE_VOICE = 'en-US-JennyNeural';
+const DEFAULT_GB_EDGE_VOICE = 'en-GB-SoniaNeural';
 const CACHE_DIR = path.join(os.tmpdir(), 'studyhub-audio-cache');
 
 export function normalizeTtsAccent(raw?: string): { label: 'en-US' | 'en-GB'; typeParam: '1' | '2' } {
@@ -17,8 +19,38 @@ export function normalizeTtsAccent(raw?: string): { label: 'en-US' | 'en-GB'; ty
   return { label: 'en-US', typeParam: '2' };
 }
 
+export function normalizeTtsProvider(raw?: string): TtsProvider {
+  return (raw || '').trim().toLowerCase() === 'youdao' ? 'youdao' : 'edge';
+}
+
+export function isValidEdgeVoiceName(raw: string): boolean {
+  const s = (raw || '').trim();
+  if (!s || s.length > 64) return false;
+  return /^[a-z]{2}-[A-Z]{2}-[A-Za-z0-9]+Neural$/.test(s) && s.split('-')[2] !== 'Neural';
+}
+
+export function resolveEdgeVoice(accent: 'en-US' | 'en-GB', voice?: string): string {
+  const trimmed = (voice || '').trim();
+  if (trimmed && isValidEdgeVoiceName(trimmed)) {
+    return trimmed;
+  }
+  return accent === 'en-GB' ? DEFAULT_GB_EDGE_VOICE : DEFAULT_US_EDGE_VOICE;
+}
+
+export function makeTtsCacheKey(
+  provider: TtsProvider,
+  accent: 'en-US' | 'en-GB',
+  edgeVoice: string,
+  cleaned: string,
+): string {
+  if (provider === 'youdao') {
+    return `${accent}|${cleaned.toLowerCase()}`;
+  }
+  return `edge|${edgeVoice}|${cleaned.toLowerCase()}`;
+}
+
 export function sanitizeTtsText(raw: string): string {
-  const cleaned = (raw || '').trim().replace(/\s+/g, ' ').slice(0, 160).trim();
+  const cleaned = (raw || '').trim().replace(/\s+/g, ' ').slice(0, 320).trim();
   if (!cleaned) {
     throw new Error('缺少待朗读的英文单词');
   }
@@ -31,10 +63,12 @@ export async function fetchTtsAudio(
 ): Promise<TtsAudioResult> {
   const cleaned = sanitizeTtsText(input.text);
   const { label, typeParam } = normalizeTtsAccent(input.accent);
+  const provider = normalizeTtsProvider(input.provider);
+  const edgeVoice = resolveEdgeVoice(label, input.voice);
 
   const hashHex = crypto
     .createHash('sha256')
-    .update(`${label}|${cleaned.toLowerCase()}`)
+    .update(makeTtsCacheKey(provider, label, edgeVoice, cleaned))
     .digest('hex');
 
   const cachePath = path.join(CACHE_DIR, `${hashHex}.mp3`);
@@ -53,7 +87,12 @@ export async function fetchTtsAudio(
     // ignore cache read errors
   }
 
-  const url = `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(cleaned)}&type=${typeParam}`;
+  if (provider === 'edge') {
+    throw new Error('微软自然人声合成仅在桌面客户端中可用');
+  }
+
+  const youdaoText = cleaned.slice(0, 160).trim();
+  const url = `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(youdaoText)}&type=${typeParam}`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TTS_TIMEOUT_MS);
 

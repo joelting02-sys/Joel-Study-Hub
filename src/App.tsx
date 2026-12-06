@@ -60,7 +60,12 @@ import {
   shouldSkipAutoApiLookup,
   vocabAiCacheFromLookup,
 } from './lib/translationCache';
-import { setDefaultSpeechVoiceName } from './lib/speech';
+import {
+  getAccentForNeuralVoice,
+  normalizeSpeechEngine,
+  setDefaultSpeechNeuralVoice,
+  setDefaultSpeechVoiceName,
+} from './lib/speech';
 import { extractPhraseWords } from './lib/textTokenize';
 import {
   PageAnalysisContext,
@@ -133,8 +138,9 @@ function loadPreferences(): AppPreferences {
           parsed.speechRate === 1.15
             ? parsed.speechRate
             : 1,
-        speechEngine: parsed.speechEngine === 'online_cached' ? 'online_cached' : 'offline_only',
+        speechEngine: normalizeSpeechEngine(parsed.speechEngine),
         speechVoiceName: typeof parsed.speechVoiceName === 'string' ? parsed.speechVoiceName : '',
+        speechNeuralVoice: typeof parsed.speechNeuralVoice === 'string' ? parsed.speechNeuralVoice : '',
         quizSafeAnswerMode: Boolean(parsed.quizSafeAnswerMode),
         quizShuffleQuestions: Boolean(parsed.quizShuffleQuestions),
         quizShuffleOptions: Boolean(parsed.quizShuffleOptions),
@@ -153,8 +159,9 @@ function loadPreferences(): AppPreferences {
     wordLookupTrigger: 'hover',
     speechAccent: 'en-US',
     speechRate: 1,
-    speechEngine: 'offline_only',
+    speechEngine: 'edge_neural',
     speechVoiceName: '',
+    speechNeuralVoice: '',
     quizSafeAnswerMode: false,
     quizShuffleQuestions: false,
     quizShuffleOptions: false,
@@ -239,6 +246,7 @@ export default function App() {
       root.classList.remove('dark');
     }
     setDefaultSpeechVoiceName(preferences.speechVoiceName);
+    setDefaultSpeechNeuralVoice(preferences.speechNeuralVoice);
     try {
       localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(preferences));
     } catch {
@@ -1515,11 +1523,19 @@ export default function App() {
         speechAccent={preferences.speechAccent}
         speechRate={preferences.speechRate}
         speechEngine={preferences.speechEngine}
-        onToggleAccent={() =>
-          updatePreferences({
-            speechAccent: preferences.speechAccent === 'en-GB' ? 'en-US' : 'en-GB',
-          })
-        }
+        onToggleAccent={() => {
+          const nextAccent = preferences.speechAccent === 'en-GB' ? 'en-US' : 'en-GB';
+          const lockedAccent = getAccentForNeuralVoice(preferences.speechNeuralVoice);
+          if (
+            preferences.speechEngine === 'edge_neural' &&
+            lockedAccent &&
+            lockedAccent !== nextAccent
+          ) {
+            updatePreferences({ speechAccent: nextAccent, speechNeuralVoice: '' });
+          } else {
+            updatePreferences({ speechAccent: nextAccent });
+          }
+        }}
         onRequestApiTranslate={handleRequestApiTranslate}
         onSelectSynonym={(synonym) => {
           if (!activeLookup) return;

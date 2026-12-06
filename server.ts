@@ -234,7 +234,12 @@ async function startServer() {
 
   app.post('/api/tts', async (req, res) => {
     try {
-      const { text, accent } = (req.body || {}) as { text?: unknown; accent?: unknown };
+      const { text, accent, provider, voice } = (req.body || {}) as {
+        text?: unknown;
+        accent?: unknown;
+        provider?: unknown;
+        voice?: unknown;
+      };
       if (typeof text !== 'string' || !text.trim()) {
         res.status(400).json({ error: '缺少待朗读的英文单词' });
         return;
@@ -242,6 +247,8 @@ async function startServer() {
       const audio = await fetchTtsAudio({
         text,
         accent: accent === 'en-GB' ? 'en-GB' : 'en-US',
+        provider: provider === 'youdao' ? 'youdao' : 'edge',
+        voice: typeof voice === 'string' ? voice : undefined,
       });
       res.json(audio);
     } catch (err) {

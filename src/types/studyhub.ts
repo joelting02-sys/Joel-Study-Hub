@@ -291,11 +291,14 @@ export type WordLookupTrigger = 'hover' | 'click';
 
 export type SpeechAccent = 'en-US' | 'en-GB';
 export type SpeechRate = 0.75 | 0.85 | 1 | 1.15;
-export type SpeechEngine = 'online_cached' | 'offline_only';
+export type SpeechEngine = 'edge_neural' | 'youdao' | 'offline_only';
+export type TtsProvider = 'edge' | 'youdao';
 
 export interface TtsAudioInput {
   text: string;
   accent?: SpeechAccent;
+  provider?: TtsProvider;
+  voice?: string;
 }
 
 export interface TtsAudioResult {
@@ -314,6 +317,7 @@ export interface AppPreferences {
   speechRate: SpeechRate;
   speechEngine: SpeechEngine;
   speechVoiceName?: string;
+  speechNeuralVoice?: string;
   quizSafeAnswerMode: boolean;
   quizShuffleQuestions: boolean;
   quizShuffleOptions: boolean;
