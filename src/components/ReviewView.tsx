@@ -57,6 +57,17 @@ function formatLearnedDate(iso: string | null): string {
   return iso.slice(0, 10);
 }
 
+function getDisplaySynonyms(item: VocabEntry): string[] {
+  return Array.from(
+    new Map(
+      (item.ai_cache?.synonyms || [])
+        .map((s) => s.trim())
+        .filter((s) => s && s.toLowerCase() !== item.word.trim().toLowerCase())
+        .map((s) => [s.toLowerCase(), s]),
+    ).values(),
+  ).slice(0, 3);
+}
+
 export const ReviewView: React.FC<ReviewViewProps> = ({
   words,
   vocabLookupMap,
@@ -301,6 +312,36 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                     </span>
                   </div>
 
+                  {(() => {
+                    const synonyms = getDisplaySynonyms(item);
+                    if (synonyms.length === 0) return null;
+                    return (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                          同义：
+                        </span>
+                        {synonyms.map((syn) => (
+                          <StudyWordButton
+                            key={syn}
+                            word={syn}
+                            dataStudyWord={syn}
+                            className="study-word inline-flex cursor-pointer items-center rounded-md border border-slate-200/90 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] font-medium text-blue-700 transition-colors hover:border-blue-300 hover:bg-blue-50 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-blue-300 dark:hover:border-blue-600 dark:hover:bg-blue-950/50"
+                            onTrigger={(rect, trigger) =>
+                              onWordClick({
+                                surface: syn,
+                                sentence: item.context,
+                                anchorRect: rect,
+                                source: item.source || '复习已学会',
+                                subject: item.subject,
+                                trigger,
+                              })
+                            }
+                          />
+                        ))}
+                      </div>
+                    );
+                  })()}
+
                   <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
                     {item.meaning_zh || '（暂无中文释义）'}
                   </p>
@@ -537,6 +578,35 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
               >
                 {currentCard.meaning_zh || '（暂无中文释义）'}
               </p>
+              {(() => {
+                const synonyms = getDisplaySynonyms(currentCard);
+                if (synonyms.length === 0) return null;
+                return (
+                  <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+                    <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                      同义：
+                    </span>
+                    {synonyms.map((syn) => (
+                      <StudyWordButton
+                        key={syn}
+                        word={syn}
+                        dataStudyWord={syn}
+                        className="study-word inline-flex cursor-pointer items-center rounded-md border border-slate-200/90 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] font-medium text-blue-700 transition-colors hover:border-blue-300 hover:bg-blue-50 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-blue-300 dark:hover:border-blue-600 dark:hover:bg-blue-950/50"
+                        onTrigger={(rect, trigger) =>
+                          onWordClick({
+                            surface: syn,
+                            sentence: currentCard.context,
+                            anchorRect: rect,
+                            source: currentCard.source || '每日复习',
+                            subject: currentCard.subject,
+                            trigger,
+                          })
+                        }
+                      />
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
 
             {stageInfo.isFinalStage ? (

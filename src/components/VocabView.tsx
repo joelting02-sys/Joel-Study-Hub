@@ -700,6 +700,14 @@ export const VocabView: React.FC<VocabViewProps> = ({
             const isEditing = editingId === item.id;
             const isConfirmingDelete = confirmDeleteId === item.id;
             const isAutoTranslating = autoTranslatingWordId === item.id;
+            const synonyms = Array.from(
+              new Map(
+                (item.ai_cache?.synonyms || [])
+                  .map((s) => s.trim())
+                  .filter((s) => s && s.toLowerCase() !== item.word.trim().toLowerCase())
+                  .map((s) => [s.toLowerCase(), s]),
+              ).values(),
+            ).slice(0, 3);
 
             return (
               <div
@@ -708,38 +716,69 @@ export const VocabView: React.FC<VocabViewProps> = ({
                 className="flex flex-col gap-3 p-5 lg:flex-row lg:items-start lg:justify-between"
               >
                 <div className="min-w-0 flex-1 space-y-2">
-                  {/* 单词（支持悬停或点击弹出翻译卡片） + 小播放键 + 音标 + 词性 */}
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                    <StudyWordButton
-                      word={item.word}
-                      dataStudyWord={item.word}
-                      className="study-word cursor-pointer text-left text-lg font-bold text-slate-900 dark:text-slate-50"
-                      onTrigger={(rect, trigger) =>
-                        onWordClick({
-                          surface: item.word,
-                          sentence: item.context,
-                          anchorRect: rect,
-                          source: item.source || '单词库',
-                          subject: item.subject,
-                          trigger,
-                        })
-                      }
-                    />
-                    <WordSpeakButton
-                      text={item.word}
-                      accent={speechAccent}
-                      rate={speechRate}
-                      engine={speechEngine}
-                    />
-                    {formatPhoneticDisplay(item.phonetic) && (
-                      <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
-                        {formatPhoneticDisplay(item.phonetic)}
-                      </span>
-                    )}
-                    {item.pos && (
-                      <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                        {item.pos}
-                      </span>
+                  {/* 单词（支持悬停或点击弹出翻译卡片） + 小播放键 + 音标 + 词性 + 同义词 */}
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                      <StudyWordButton
+                        word={item.word}
+                        dataStudyWord={item.word}
+                        className="study-word cursor-pointer text-left text-lg font-bold text-slate-900 dark:text-slate-50"
+                        onTrigger={(rect, trigger) =>
+                          onWordClick({
+                            surface: item.word,
+                            sentence: item.context,
+                            anchorRect: rect,
+                            source: item.source || '单词库',
+                            subject: item.subject,
+                            trigger,
+                          })
+                        }
+                      />
+                      <WordSpeakButton
+                        text={item.word}
+                        accent={speechAccent}
+                        rate={speechRate}
+                        engine={speechEngine}
+                      />
+                      {formatPhoneticDisplay(item.phonetic) && (
+                        <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                          {formatPhoneticDisplay(item.phonetic)}
+                        </span>
+                      )}
+                      {item.pos && (
+                        <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                          {item.pos}
+                        </span>
+                      )}
+                    </div>
+
+                    {synonyms.length > 0 && (
+                      <div
+                        data-testid={`vocab-synonyms-${item.word.toLowerCase()}`}
+                        className="flex flex-wrap items-center gap-1.5"
+                      >
+                        <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                          同义：
+                        </span>
+                        {synonyms.map((syn) => (
+                          <StudyWordButton
+                            key={syn}
+                            word={syn}
+                            dataStudyWord={syn}
+                            className="study-word inline-flex cursor-pointer items-center rounded-md border border-slate-200/90 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] font-medium text-blue-700 transition-colors hover:border-blue-300 hover:bg-blue-50 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-blue-300 dark:hover:border-blue-600 dark:hover:bg-blue-950/50"
+                            onTrigger={(rect, trigger) =>
+                              onWordClick({
+                                surface: syn,
+                                sentence: item.context,
+                                anchorRect: rect,
+                                source: item.source || '单词库',
+                                subject: item.subject,
+                                trigger,
+                              })
+                            }
+                          />
+                        ))}
+                      </div>
                     )}
                   </div>
 
