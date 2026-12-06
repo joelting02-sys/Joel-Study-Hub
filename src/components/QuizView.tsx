@@ -1291,16 +1291,6 @@ export const QuizView: React.FC<QuizViewProps> = ({
     const stemAnalysis = getBlockAnalysis(currentQuestion.stem);
     const analyzingQuestion = isAnalyzingText(currentQuestion.stem);
     const questionAnalysisError = getAnalysisError(currentQuestion.stem);
-    const detectedPhraseCount = (() => {
-      const uniq = new Set<string>();
-      for (const blk of [currentQuestion.stem, ...currentQuestion.options]) {
-        const a = getBlockAnalysis(blk);
-        for (const p of a?.phrases || []) {
-          uniq.add(p.text.toLowerCase());
-        }
-      }
-      return uniq.size;
-    })();
     const answerHintText = quizSafeAnswerMode
       ? `仅点左侧 ${OPTION_LETTERS.slice(0, currentQuestion.options.length).join('/')} 或按 1–${currentQuestion.options.length} / A–${OPTION_LETTERS[currentQuestion.options.length - 1] || 'D'} 作答`
       : `点左侧字母、选项空白处或按 1–${currentQuestion.options.length} / A–${OPTION_LETTERS[currentQuestion.options.length - 1] || 'D'} 作答`;
@@ -1535,12 +1525,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                       <RefreshCw className="h-3 w-3" />
                       <span>AI 预译失败 · 重试</span>
                     </button>
-                  ) : stemAnalysis ? (
-                    <span className="inline-flex items-center gap-1 rounded-md bg-blue-50/80 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
-                      <Sparkles className="h-3 w-3" />
-                      <span>已识别 {detectedPhraseCount} 个词组</span>
-                    </span>
-                  ) : (
+                  ) : !stemAnalysis ? (
                     <button
                       type="button"
                       onClick={() =>
@@ -1554,7 +1539,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                       <Sparkles className="h-3 w-3" />
                       <span>AI 分析本页词组</span>
                     </button>
-                  )}
+                  ) : null}
 
                   {stemAnalysis && (
                     <>

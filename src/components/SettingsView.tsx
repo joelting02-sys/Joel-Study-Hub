@@ -569,7 +569,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 disabled
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white opacity-80 whitespace-nowrap dark:bg-emerald-500"
               >
-                <RotateCw className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
                 <span>正在自动重启并安装…</span>
               </button>
             ) : updateState?.phase === 'downloaded' ? (
@@ -592,10 +592,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 onClick={() => void onCheckForUpdates()}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
               >
-                <RefreshCw
-                  className={`h-4 w-4 ${updateState?.phase === 'checking' ? 'animate-spin' : ''}`}
-                />
-                <span>
+                {updateState?.phase === 'checking' ? (
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                ) : updateState?.phase === 'downloading' ? (
+                  <Download className="h-4 w-4 shrink-0" />
+                ) : (
+                  <RefreshCw className="h-4 w-4 shrink-0" />
+                )}
+                <span className="tabular-nums">
                   {updateState?.phase === 'checking'
                     ? '检查更新中…'
                     : updateState?.phase === 'downloading'
@@ -618,7 +622,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="space-y-1.5">
             <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
               <div
-                className="h-full rounded-full bg-blue-600 transition-all duration-200 dark:bg-blue-500"
+                className="h-full rounded-full bg-blue-600 transition-[width] duration-200 dark:bg-blue-500"
                 style={{ width: `${Math.min(100, Math.max(0, updateState.percent ?? 0))}%` }}
               />
             </div>

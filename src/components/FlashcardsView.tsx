@@ -332,11 +332,6 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
     const backAnalysis = getBlockAnalysis(currentCard.back);
     const analyzingCard = isAnalyzingText(currentCard.front);
     const cardAnalysisError = getAnalysisError(currentCard.front);
-    const cardPhraseCount = new Set(
-      [...(frontAnalysis?.phrases || []), ...(backAnalysis?.phrases || [])].map((p) =>
-        p.text.toLowerCase(),
-      ),
-    ).size;
 
     return (
       <div className="mx-auto max-w-4xl space-y-6">
@@ -436,12 +431,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                       <RefreshCw className="h-3 w-3" />
                       <span>AI 预译失败 · 重试</span>
                     </button>
-                  ) : frontAnalysis ? (
-                    <span className="inline-flex items-center gap-1 rounded-md bg-blue-50/80 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
-                      <Sparkles className="h-3 w-3" />
-                      <span>已识别 {cardPhraseCount} 个词组</span>
-                    </span>
-                  ) : (
+                  ) : !frontAnalysis ? (
                     <button
                       type="button"
                       onClick={(e) => {
@@ -456,7 +446,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                       <Sparkles className="h-3 w-3" />
                       <span>AI 分析本卡词组</span>
                     </button>
-                  )}
+                  ) : null}
 
                   {frontAnalysis && (
                     <>

@@ -12,6 +12,7 @@ import {
   Download,
   Layers,
   Library,
+  Loader2,
   Menu,
   Moon,
   MousePointerClick,
@@ -60,9 +61,11 @@ import {
   vocabAiCacheFromLookup,
 } from './lib/translationCache';
 import { setDefaultSpeechVoiceName } from './lib/speech';
+import { extractPhraseWords } from './lib/textTokenize';
 import {
   PageAnalysisContext,
   WordLookupBehaviorContext,
+  type OriginPhraseContext,
   type WordClickPayload,
 } from './components/InteractiveText';
 import { SelectionToolbar } from './components/SelectionToolbar';
@@ -477,6 +480,26 @@ export default function App() {
       }
 
       const seq = ++lookupSeqRef.current;
+      const phraseCandidate =
+        payload.matchedGlossaryKey || payload.matchedPhraseKey || payload.surface;
+      const candidateWords = extractPhraseWords(phraseCandidate);
+      const effectiveOriginPhrase: OriginPhraseContext | undefined =
+        payload.originPhrase ??
+        (candidateWords.length >= 2
+          ? {
+              text: phraseCandidate,
+              surface: payload.surface,
+              glossaryKey: payload.matchedGlossaryKey,
+              phraseKey: payload.matchedPhraseKey,
+              words: candidateWords,
+            }
+          : undefined);
+      const effectiveBlockAnalysis =
+        payload.blockAnalysis ??
+        (translationStatus?.configured
+          ? pageAnalysisCacheRef.current?.get(translationStatus.model || '', payload.sentence)
+          : undefined);
+
       setActiveLookup({
         loading: true,
         translatingApi: false,
@@ -484,6 +507,10 @@ export default function App() {
         autoSaved: false,
         openedBy: trigger,
         triggerKey,
+        activeSurface: payload.surface,
+        glossary: payload.glossary,
+        blockAnalysis: effectiveBlockAnalysis,
+        originPhrase: effectiveOriginPhrase,
         result: null,
         sentence: payload.sentence,
         source: payload.source,
@@ -557,7 +584,7 @@ export default function App() {
         payload.preAnalyzed ??
         (apiConfigured
           ? buildLookupFromPageAnalysis(
-              pageAnalysisCacheRef.current?.get(model, payload.sentence),
+              effectiveBlockAnalysis,
               payload.surface,
               payload.matchedPhraseKey,
             )
@@ -1505,6 +1532,46 @@ export default function App() {
             trigger: activeLookup.openedBy ?? 'click',
           });
         }}
+        onLookupPhraseWord={(word) => {
+          if (!activeLookup) return;
+          const fallbackOrigin: OriginPhraseContext | undefined =
+            activeLookup.originPhrase ??
+            (activeLookup.result && extractPhraseWords(activeLookup.result.word).length >= 2
+              ? {
+                  text: activeLookup.result.word,
+                  surface: activeLookup.result.surface || activeLookup.result.word,
+                  words: extractPhraseWords(activeLookup.result.word),
+                }
+              : undefined);
+          void handleWordClick({
+            surface: word,
+            sentence: activeLookup.sentence,
+            anchorRect: activeLookup.anchorRect,
+            glossary: activeLookup.glossary,
+            blockAnalysis: activeLookup.blockAnalysis,
+            originPhrase: fallbackOrigin,
+            source: activeLookup.source,
+            subject: activeLookup.subject,
+            trigger: 'click',
+          });
+        }}
+        onReturnOriginPhrase={() => {
+          if (!activeLookup?.originPhrase) return;
+          const origin = activeLookup.originPhrase;
+          void handleWordClick({
+            surface: origin.surface,
+            matchedGlossaryKey: origin.glossaryKey,
+            matchedPhraseKey: origin.phraseKey,
+            sentence: activeLookup.sentence,
+            anchorRect: activeLookup.anchorRect,
+            glossary: activeLookup.glossary,
+            blockAnalysis: activeLookup.blockAnalysis,
+            originPhrase: origin,
+            source: activeLookup.source,
+            subject: activeLookup.subject,
+            trigger: 'click',
+          });
+        }}
         onAddVocab={handleAddVocab}
         onUpdateExistingMeaning={(id, meaningZh) =>
           handleUpdateWord(id, { meaning_zh: meaningZh })
@@ -1536,13 +1603,11 @@ export default function App() {
                 }`}
               >
                 {updateState.phase === 'downloading' ? (
-                  <Download className="h-5 w-5 animate-bounce" />
+                  <Download className="h-5 w-5" />
+                ) : updateState.phase === 'installing' || updateRestartBusy ? (
+                  <Loader2 className="h-5 w-5 animate-spin" />
                 ) : (
-                  <RotateCw
-                    className={`h-5 w-5 ${
-                      updateState.phase === 'installing' || updateRestartBusy ? 'animate-spin' : ''
-                    }`}
-                  />
+                  <RotateCw className="h-5 w-5" />
                 )}
               </div>
               <div className="min-w-0 flex-1">
@@ -1571,7 +1636,7 @@ export default function App() {
               <div className="space-y-2">
                 <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
                   <div
-                    className="h-full rounded-full bg-blue-600 transition-all duration-200 dark:bg-blue-500"
+                    className="h-full rounded-full bg-blue-600 transition-[width] duration-200 dark:bg-blue-500"
                     style={{
                       width: `${Math.min(100, Math.max(0, updateState.percent ?? 0))}%`,
                     }}
@@ -1600,7 +1665,7 @@ export default function App() {
 
             {updateState.phase === 'installing' && (
               <div className="h-2.5 w-full overflow-hidden rounded-full bg-emerald-100 dark:bg-emerald-950/60">
-                <div className="h-full w-full animate-pulse rounded-full bg-emerald-600 dark:bg-emerald-500" />
+                <div className="h-full w-full rounded-full bg-emerald-600 dark:bg-emerald-500" />
               </div>
             )}
 
@@ -1632,7 +1697,11 @@ export default function App() {
                   }}
                   className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60 dark:bg-emerald-500 dark:hover:bg-emerald-600"
                 >
-                  <RotateCw className={`h-4 w-4 ${updateRestartBusy ? 'animate-spin' : ''}`} />
+                  {updateRestartBusy ? (
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                  ) : (
+                    <RotateCw className="h-4 w-4 shrink-0" />
+                  )}
                   <span>
                     {updateRestartBusy
                       ? '正在重启并安装…'

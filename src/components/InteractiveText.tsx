@@ -60,11 +60,21 @@ export const PageAnalysisContext = createContext<PageAnalysisContextValue>({
   onToggleInlineGloss: () => {},
 });
 
+export interface OriginPhraseContext {
+  text: string;
+  surface: string;
+  glossaryKey?: string;
+  phraseKey?: string;
+  words: string[];
+}
+
 export interface WordClickPayload {
   surface: string;
   matchedGlossaryKey?: string;
   matchedPhraseKey?: string;
   preAnalyzed?: LookupResult;
+  blockAnalysis?: PageBlockAnalysis;
+  originPhrase?: OriginPhraseContext;
   sentence: string;
   anchorRect: DOMRect;
   glossary?: Record<string, string>;
@@ -218,6 +228,7 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
         matchedGlossaryKey: glossaryKey,
         matchedPhraseKey: phraseKey,
         ...(preAnalyzed ? { preAnalyzed } : {}),
+        ...(effectiveAnalysis ? { blockAnalysis: effectiveAnalysis } : {}),
         sentence,
         anchorRect: rect,
         glossary,

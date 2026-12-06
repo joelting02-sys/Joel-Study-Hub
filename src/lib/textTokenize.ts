@@ -282,3 +282,23 @@ export function segmentEnglishText(
 
   return segments;
 }
+
+/**
+ * Extract unique clickable constituent words from an English phrase in original order.
+ */
+export function extractPhraseWords(phrase: string): string[] {
+  if (!phrase || !phrase.trim()) return [];
+  const segments = segmentEnglishText(phrase);
+  const words: string[] = [];
+  const seen = new Set<string>();
+  for (const seg of segments) {
+    if (seg.type !== 'word') continue;
+    const cleaned = cleanToken(seg.text);
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    words.push(seg.text);
+  }
+  return words;
+}

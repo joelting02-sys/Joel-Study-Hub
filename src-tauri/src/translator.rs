@@ -1899,7 +1899,7 @@ pub async fn analyze_page_text_with_api(
     })
     .to_string();
 
-    let system_prompt = "英语学习语境分析器。对每个输入英文 block 返回整句自然中文翻译、应合并划线一起查义的多词名词短语/专有名词/术语，以及每个实词在当前语境中的中文释义。规则：1) phrases.t 必须逐字取自原文(2-6词)，如 \"Porter's Five Forces\"、\"coffee shop chain\"、\"digital rewards program\"、\"customer brand switching\"、\"Bargaining power of customers\"；不要把普通动词短语整句划在一起。2) words 覆盖所有非虚词的实词，w 填词原形，s 填原文词形，m 填1-2个最贴合本句的简明中文义项，p 填<=12字口语大白话。3) 只返回严格合法单行JSON：{\"blocks\":[{\"id\":\"...\",\"zh\":\"整句自然中文\",\"phrases\":[{\"t\":\"原短语\",\"m\":\"中文释义\",\"pos\":\"n./术语\",\"p\":\"大白话\"}],\"words\":[{\"s\":\"原文词\",\"w\":\"原形\",\"m\":\"本句词义\",\"pos\":\"n./v./adj.\",\"p\":\"大白话\"}]}]}";
+    let system_prompt = "英语学习语境分析器。对每个输入英文 block 返回整句自然中文翻译、应合并划线一起查义的多词名词短语/专有名词/术语，以及每个实词在当前语境中的中文释义。规则：1) phrases.t 必须逐字取自原文(2-6词)，如 \"Porter's Five Forces\"、\"coffee shop chain\"、\"digital rewards program\"、\"customer brand switching\"、\"Bargaining power of customers\"；不要把普通动词短语整句划在一起。2) words 覆盖句中所有实词（含短语内的每个实词），w 填词原形，s 填原文词形，m 填1-2个最贴合本句的简明中文义项，p 填<=12字口语大白话。3) 只返回严格合法单行JSON：{\"blocks\":[{\"id\":\"...\",\"zh\":\"整句纯中文自然译文\",\"phrases\":[{\"t\":\"原短语\",\"m\":\"中文释义\",\"pos\":\"n./术语\",\"p\":\"大白话\"}],\"words\":[{\"s\":\"原文词\",\"w\":\"原形\",\"m\":\"本句词义\",\"pos\":\"n./v./adj.\",\"p\":\"大白话\"}]}]}";
 
     let build_chat_body =
         |with_temperature: bool, with_reasoning_control: bool, max_tokens_override: Option<u32>| -> Value {

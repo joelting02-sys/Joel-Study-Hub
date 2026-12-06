@@ -10,6 +10,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, CheckCircle2, Languages, Loader2, Plus, RefreshCw, RotateCcw, X } from 'lucide-react';
 import type {
   LookupResult,
+  PageBlockAnalysis,
   SpeechAccent,
   SpeechEngine,
   SpeechRate,
@@ -19,7 +20,10 @@ import type {
 } from '../types/studyhub';
 import { extractErrorMessage } from '../lib/errors';
 import { formatPhoneticDisplay, isDedicatedTranslationModel } from '../lib/lookupHelpers';
+import { cleanToken, extractPhraseWords, segmentEnglishText } from '../lib/textTokenize';
 import { vocabAiCacheFromLookup } from '../lib/translationCache';
+import { normalizeWordKey } from '../lib/vocabLogic';
+import type { OriginPhraseContext } from './InteractiveText';
 import { WordSpeakButton } from './WordSpeakButton';
 
 export interface ActiveLookupState {
@@ -29,6 +33,10 @@ export interface ActiveLookupState {
   autoSaved?: boolean;
   openedBy?: 'hover' | 'click';
   triggerKey?: string;
+  activeSurface?: string;
+  glossary?: Record<string, string>;
+  blockAnalysis?: PageBlockAnalysis;
+  originPhrase?: OriginPhraseContext;
   result: LookupResult | null;
   sentence: string;
   source: string;
@@ -47,6 +55,8 @@ interface WordLookupPopoverProps {
   onToggleAccent: () => void;
   onRequestApiTranslate: () => Promise<void>;
   onSelectSynonym?: (word: string) => void;
+  onLookupPhraseWord?: (word: string) => void;
+  onReturnOriginPhrase?: () => void;
   onAddVocab: (payload: {
     word: string;
     meaning_zh: string;
@@ -83,6 +93,8 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
   onToggleAccent,
   onRequestApiTranslate,
   onSelectSynonym,
+  onLookupPhraseWord,
+  onReturnOriginPhrase,
   onAddVocab,
   onUpdateExistingMeaning,
   onToggleWordStatus,
@@ -130,7 +142,7 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
     }
 
     setPosition({ top, left });
-  }, [lookup, lookup?.loading, lookup?.translatingApi, lookup?.result, lookup?.apiError]);
+  }, [lookup, lookup?.loading, lookup?.translatingApi, lookup?.result, lookup?.apiError, lookup?.originPhrase]);
 
   // Esc 键关闭 + 点击卡片外空白处关闭
   useEffect(() => {
@@ -184,6 +196,27 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
   if (!lookup) return null;
 
   const { result, loading, translatingApi, apiError, autoSaved } = lookup;
+  const fallbackPhraseWords = result ? extractPhraseWords(result.word) : [];
+  const effectivePhrase =
+    lookup.originPhrase ??
+    (result && fallbackPhraseWords.length >= 2
+      ? {
+          text: result.word,
+          surface: result.surface || result.word,
+          words: fallbackPhraseWords,
+        }
+      : null);
+  const currentSurfaceNorm = normalizeWordKey(lookup.activeSurface || result?.surface || '');
+  const currentWordNorm = normalizeWordKey(result?.word || '');
+  const originTextNorm = effectivePhrase ? normalizeWordKey(effectivePhrase.text) : '';
+  const originSurfaceNorm = effectivePhrase ? normalizeWordKey(effectivePhrase.surface) : '';
+  const isViewingSubWord = Boolean(
+    effectivePhrase &&
+      currentWordNorm !== originTextNorm &&
+      currentSurfaceNorm !== originTextNorm &&
+      currentSurfaceNorm !== originSurfaceNorm,
+  );
+  const headingWords = result ? extractPhraseWords(result.word) : [];
   const effectiveMeaning = result?.found ? result.meaning_zh : manualMeaning.trim();
   const canUpdateExistingMeaning = Boolean(
     existingEntry &&
@@ -277,7 +310,26 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
             <>
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-50">
-                  {result.word}
+                  {onLookupPhraseWord && headingWords.length >= 2
+                    ? segmentEnglishText(result.word).map((seg, idx) =>
+                        seg.type === 'word' ? (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onLookupPhraseWord(seg.text);
+                            }}
+                            title={`点击单独翻译 ${seg.text}`}
+                            className="inline cursor-pointer rounded px-0.5 -mx-0.5 transition-colors hover:bg-blue-50 hover:text-blue-700 hover:underline hover:decoration-blue-400 hover:underline-offset-4 dark:hover:bg-blue-950/60 dark:hover:text-blue-300"
+                          >
+                            {seg.text}
+                          </button>
+                        ) : (
+                          <React.Fragment key={idx}>{seg.text}</React.Fragment>
+                        ),
+                      )
+                    : result.word}
                 </span>
                 <WordSpeakButton
                   text={result.word}
@@ -477,6 +529,66 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
                   className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:focus:border-blue-400"
                 />
               </label>
+            </div>
+          )}
+
+          {effectivePhrase && onLookupPhraseWord && (
+            <div
+              data-testid="phrase-word-breakdown"
+              className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2.5 dark:border-slate-800"
+            >
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                {isViewingSubWord ? '原词组：' : '单独查词：'}
+              </span>
+              {isViewingSubWord && onReturnOriginPhrase && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onReturnOriginPhrase();
+                  }}
+                  title={`返回整组翻译：${effectivePhrase.text}`}
+                  className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-blue-600 dark:hover:bg-blue-950/40 dark:hover:text-blue-300"
+                >
+                  ← 整组
+                </button>
+              )}
+              {effectivePhrase.words.map((token, i) => {
+                const tokenNorm = normalizeWordKey(cleanToken(token) || token);
+                const activeSurfNorm = normalizeWordKey(
+                  cleanToken(lookup.activeSurface || result.surface || '') ||
+                    (lookup.activeSurface || result.surface || ''),
+                );
+                const activeWordNorm = normalizeWordKey(
+                  cleanToken(result.word || '') || result.word || '',
+                );
+                const isActiveChip = Boolean(
+                  isViewingSubWord &&
+                    tokenNorm &&
+                    (tokenNorm === activeSurfNorm || tokenNorm === activeWordNorm),
+                );
+                return (
+                  <button
+                    key={`${token}-${i}`}
+                    type="button"
+                    aria-pressed={isActiveChip}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!isActiveChip) {
+                        onLookupPhraseWord(token);
+                      }
+                    }}
+                    title={isActiveChip ? `当前正在查看 ${token}` : `点击单独翻译 ${token}`}
+                    className={`rounded-md border px-2 py-0.5 font-mono text-xs transition-colors ${
+                      isActiveChip
+                        ? 'border-blue-400 bg-blue-50 font-semibold text-blue-700 dark:border-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
+                        : 'border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-blue-600 dark:hover:bg-blue-950/40 dark:hover:text-blue-300'
+                    }`}
+                  >
+                    {token}
+                  </button>
+                );
+              })}
             </div>
           )}
 

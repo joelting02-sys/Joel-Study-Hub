@@ -12,7 +12,7 @@ import {
   PersistentPageAnalysisCache,
   sanitizePageBlockAnalysis,
 } from './pageAnalysis.ts';
-import { segmentEnglishText } from './textTokenize.ts';
+import { extractPhraseWords, segmentEnglishText } from './textTokenize.ts';
 import { analyzePageTextWithApi, parsePageAnalysisPayload, saveTranslationConfig } from '../../server/translator.ts';
 import type { PageBlockAnalysis } from '../types/studyhub.ts';
 
@@ -212,4 +212,59 @@ test('parsePageAnalysisPayload validates phrases against source and analyzePageT
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('extractPhraseWords splits phrases into unique constituent words and resolves sub-words from block analysis', () => {
+  assert.deepEqual(extractPhraseWords('warehouse employees'), ['warehouse', 'employees']);
+  assert.deepEqual(extractPhraseWords("Porter's Five Forces"), ["Porter's", 'Five', 'Forces']);
+  assert.deepEqual(extractPhraseWords('peer to peer'), ['peer', 'to']);
+  assert.deepEqual(extractPhraseWords('e-commerce'), ['e-commerce']);
+  assert.deepEqual(extractPhraseWords('initiative'), ['initiative']);
+  assert.deepEqual(extractPhraseWords(''), []);
+
+  const analysis: PageBlockAnalysis = sanitizePageBlockAnalysis(
+    {
+      id: 'b0',
+      translation_zh: '招募并培训仓库员工。',
+      phrases: [
+        {
+          text: 'warehouse employees',
+          meaning_zh: '仓库员工',
+          pos: 'n.',
+          plain_zh: '仓库人员',
+        },
+      ],
+      words: [
+        {
+          surface: 'warehouse',
+          lemma: 'warehouse',
+          meaning_zh: '仓库；货栈',
+          pos: 'n.',
+          plain_zh: '存货的地方',
+        },
+        {
+          surface: 'employees',
+          lemma: 'employee',
+          meaning_zh: '员工；雇员',
+          pos: 'n.',
+          plain_zh: '打工的人',
+        },
+      ],
+    },
+    'Recruit and train warehouse employees.',
+  );
+
+  const phraseHit = buildLookupFromPageAnalysis(analysis, 'warehouse employees', 'warehouse employees');
+  assert.ok(phraseHit);
+  assert.equal(phraseHit.meaning_zh, '仓库员工');
+
+  const firstSub = buildLookupFromPageAnalysis(analysis, 'warehouse');
+  assert.ok(firstSub);
+  assert.equal(firstSub.word, 'warehouse');
+  assert.equal(firstSub.meaning_zh, '仓库；货栈');
+
+  const secondSub = buildLookupFromPageAnalysis(analysis, 'employees');
+  assert.ok(secondSub);
+  assert.equal(secondSub.word, 'employee');
+  assert.equal(secondSub.meaning_zh, '员工；雇员');
 });
