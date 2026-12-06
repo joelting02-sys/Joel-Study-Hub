@@ -193,6 +193,23 @@ test('Fresh StudyHub data directory starts blank and auto-generates AGENT_GUIDE.
     store.writeQuizProgress(progressPayload);
     assert.deepEqual(store.readQuizProgress(), progressPayload);
 
+    // Page analysis cache read/write round-trip
+    const defaultPageCache = store.readPageAnalysisCache();
+    assert.equal(defaultPageCache.version, 1);
+    const pageCachePayload = {
+      version: 1,
+      entries: {
+        'model|abcd1234': {
+          id: 'b0',
+          translation_zh: '波特五力模型',
+          phrases: [{ text: "Porter's Five Forces", meaning_zh: '波特五力模型' }],
+          words: [],
+        },
+      },
+    };
+    store.writePageAnalysisCache(pageCachePayload);
+    assert.deepEqual(store.readPageAnalysisCache(), pageCachePayload);
+
     // listResults sorts by finished_at descending across different quiz_ids
     store.saveQuizResult('z-quiz_20261206_010000.json', {
       quiz_id: 'z-quiz',

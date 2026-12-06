@@ -1,0 +1,215 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { lookupWord } from './dictionary.ts';
+import { mergeLookupEnrichment } from './lookupHelpers.ts';
+import {
+  buildLookupFromPageAnalysis,
+  extractLocalProperNounPhrases,
+  getShortInlineGloss,
+  PersistentPageAnalysisCache,
+  sanitizePageBlockAnalysis,
+} from './pageAnalysis.ts';
+import { segmentEnglishText } from './textTokenize.ts';
+import { analyzePageTextWithApi, parsePageAnalysisPayload, saveTranslationConfig } from '../../server/translator.ts';
+import type { PageBlockAnalysis } from '../types/studyhub.ts';
+
+test('extractLocalProperNounPhrases detects Porter\'s Five Forces and avoids false positives', () => {
+  const stem =
+    "A coffee shop chain introduces a digital rewards program where customers collect points to earn free beverages and customized discounts. Which of Porter's Five Forces is this initiative primarily designed to address by reducing customer brand switching?";
+  const phrases = extractLocalProperNounPhrases(stem);
+  assert.deepEqual(phrases, ["Porter's Five Forces"]);
+
+  const multi =
+    'Within the Value Chain Model, Customer Relationship Management integrates with Dr. Navaratnam guidelines and Sdn. Bhd. rules.';
+  const multiPhrases = extractLocalProperNounPhrases(multi);
+  assert.ok(multiPhrases.includes('Value Chain Model'));
+  assert.ok(multiPhrases.includes('Customer Relationship Management'));
+  assert.ok(multiPhrases.includes('Dr. Navaratnam'));
+  assert.ok(multiPhrases.includes('Sdn. Bhd.'));
+
+  const titleCaseHeading = 'Understanding Competitive Advantage Through Strategic Information Systems';
+  assert.deepEqual(extractLocalProperNounPhrases(titleCaseHeading), []);
+});
+
+test('segmentEnglishText groups AI phrases, respects glossary priority, and handles curly apostrophes', () => {
+  const stem =
+    "A coffee shop chain introduces a digital rewards program. Which of Porter’s Five Forces is this initiative primarily designed to address by reducing customer brand switching?";
+  const segments = segmentEnglishText(
+    stem,
+    { 'digital rewards program': '数字积分奖励计划' },
+    ["Porter's Five Forces", 'coffee shop chain', 'digital rewards program', 'customer brand switching'],
+  );
+
+  const glossarySegs = segments.filter((s) => s.type === 'glossary');
+  const phraseSegs = segments.filter((s) => s.type === 'phrase');
+
+  assert.equal(glossarySegs.length, 1);
+  assert.equal(glossarySegs[0].text, 'digital rewards program');
+
+  assert.deepEqual(
+    phraseSegs.map((s) => s.text),
+    ['coffee shop chain', 'Porter’s Five Forces', 'customer brand switching'],
+  );
+  assert.equal(phraseSegs[1].phraseKey, "Porter's Five Forces");
+});
+
+test('buildLookupFromPageAnalysis resolves phrases and words with ECDICT phonetic enrichment', () => {
+  const analysis: PageBlockAnalysis = sanitizePageBlockAnalysis(
+    {
+      id: 'b0',
+      translation_zh: '这项举措主要针对波特五力中的哪一项，通过降低客户品牌转换率来实现？',
+      phrases: [
+        {
+          text: "Porter's Five Forces",
+          meaning_zh: '波特五力模型',
+          pos: '术语',
+          plain_zh: '行业竞争的五种力量',
+        },
+      ],
+      words: [
+        {
+          surface: 'reducing',
+          lemma: 'reduce',
+          meaning_zh: '降低；减少',
+          pos: 'v.',
+          plain_zh: '让……变少',
+        },
+      ],
+    },
+    "Which of Porter's Five Forces is this initiative primarily designed to address by reducing customer brand switching?",
+  );
+
+  const phraseHit = buildLookupFromPageAnalysis(
+    analysis,
+    "Porter's Five Forces",
+    "Porter's Five Forces",
+  );
+  assert.ok(phraseHit);
+  assert.equal(phraseHit.word, "Porter's Five Forces");
+  assert.equal(phraseHit.meaning_zh, '波特五力模型');
+  assert.equal(phraseHit.plain_zh, '行业竞争的五种力量');
+  assert.match(phraseHit.context_zh || '', /波特五力/);
+
+  const wordHit = buildLookupFromPageAnalysis(analysis, 'reducing');
+  assert.ok(wordHit);
+  assert.equal(wordHit.word, 'reduce');
+  assert.equal(wordHit.lemmaNote, 'reducing → reduce');
+
+  const localBase = lookupWord('reducing');
+  const merged = mergeLookupEnrichment(localBase, wordHit);
+  assert.equal(merged.meaning_zh, '降低；减少');
+  assert.ok(merged.phonetic.length > 0);
+});
+
+test('getShortInlineGloss trims multi-sense meanings concisely for ruby annotations', () => {
+  assert.equal(getShortInlineGloss('降低；减少；缩减'), '降低');
+  assert.equal(getShortInlineGloss('波特五力模型（行业竞争分析框架）'), '波特五力模型');
+  assert.equal(getShortInlineGloss('非常长的一个专业商业术语解释内容'), '非常长的一个专业商…');
+});
+
+test('PersistentPageAnalysisCache normalizes whitespace/apostrophes, isolates models, and evicts LRU', () => {
+  const mem = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+  };
+
+  const cache = new PersistentPageAnalysisCache(storage, 'test_page_cache', 2);
+  cache.set('model-a', "Which of Porter's Five Forces?", {
+    id: 'b0',
+    translation_zh: '波特五力中的哪一项？',
+    phrases: [{ text: "Porter's Five Forces", meaning_zh: '波特五力模型' }],
+    words: [],
+  });
+
+  const hit = cache.get('model-a', '  Which of   Porter’s Five Forces? ');
+  assert.ok(hit);
+  assert.equal(hit.phrases.length, 1);
+  assert.equal(cache.get('model-b', "Which of Porter's Five Forces?"), undefined);
+
+  cache.set('model-a', 'Second sentence', {
+    id: 'b1',
+    translation_zh: '第二句',
+    phrases: [],
+    words: [],
+  });
+  cache.set('model-a', 'Third sentence', {
+    id: 'b2',
+    translation_zh: '第三句',
+    phrases: [],
+    words: [],
+  });
+
+  // LRU max=2 should have evicted first entry
+  assert.equal(cache.get('model-a', "Which of Porter's Five Forces?"), undefined);
+  assert.ok(cache.get('model-a', 'Second sentence'));
+  assert.ok(cache.get('model-a', 'Third sentence'));
+});
+
+test('parsePageAnalysisPayload validates phrases against source and analyzePageTextWithApi rejects dedicated models', async () => {
+  const parsed = parsePageAnalysisPayload(
+    {
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              blocks: [
+                {
+                  id: 'b0',
+                  zh: '一家连锁咖啡店推出了数字积分奖励计划。',
+                  phrases: [
+                    { t: 'coffee shop chain', m: '连锁咖啡店', pos: 'n.' },
+                    { t: 'digital rewards program', m: '数字积分奖励计划', pos: 'n.' },
+                    { t: 'hallucinated phrase', m: '幻觉词组' },
+                    { t: 'A coffee shop chain introduces a digital', m: '超长七词' },
+                  ],
+                  words: [{ s: 'introduces', w: 'introduce', m: '推出；引入', pos: 'v.' }],
+                },
+              ],
+            }),
+          },
+        },
+      ],
+    },
+    [{ id: 'b0', text: 'A coffee shop chain introduces a digital rewards program.' }],
+    'auto/deepseek-v4.1-flash',
+  );
+
+  assert.equal(parsed.blocks.length, 1);
+  assert.deepEqual(
+    parsed.blocks[0].phrases.map((p) => p.text),
+    ['coffee shop chain', 'digital rewards program'],
+  );
+  assert.equal(parsed.blocks[0].words.length, 1);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studyhub-page-dedicated-'));
+  const cfgPath = path.join(tmpDir, 'config.json');
+  try {
+    saveTranslationConfig(
+      {
+        baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+        apiKey: 'test-key',
+        model: 'doubao-seed-translation-250915',
+      },
+      cfgPath,
+    );
+
+    await assert.rejects(
+      () =>
+        analyzePageTextWithApi(
+          { blocks: [{ id: 'b0', text: "Porter's Five Forces" }] },
+          {},
+          fetch,
+          cfgPath,
+        ),
+      /纯直译模型/,
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

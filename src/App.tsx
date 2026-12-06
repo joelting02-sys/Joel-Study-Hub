@@ -27,6 +27,7 @@ import type {
   FlashcardDeckFile,
   FolderStatus,
   LookupResult,
+  PageBlockAnalysis,
   QuizFile,
   QuizProgressEntry,
   QuizProgressFile,
@@ -39,7 +40,15 @@ import type {
 import { studyhubApi } from './api/studyhubApi';
 import { extractErrorMessage } from './lib/errors';
 import { findVocabEntryForWord, formatDateYmd, getDueReviewWords, normalizeWordKey } from './lib/vocabLogic';
-import { mergeLookupEnrichment } from './lib/lookupHelpers';
+import { isDedicatedTranslationModel, mergeLookupEnrichment } from './lib/lookupHelpers';
+import {
+  buildLookupFromPageAnalysis,
+  hasAnalyzableEnglish,
+  pageAnalysisCacheKey,
+  PersistentPageAnalysisCache,
+  sanitizePageBlockAnalysis,
+  stripBasicMarkdown,
+} from './lib/pageAnalysis';
 import {
   buildLookupFromVocabAiCache,
   hashSentence,
@@ -52,6 +61,7 @@ import {
 } from './lib/translationCache';
 import { setDefaultSpeechVoiceName } from './lib/speech';
 import {
+  PageAnalysisContext,
   WordLookupBehaviorContext,
   type WordClickPayload,
 } from './components/InteractiveText';
@@ -125,6 +135,8 @@ function loadPreferences(): AppPreferences {
         quizSafeAnswerMode: Boolean(parsed.quizSafeAnswerMode),
         quizShuffleQuestions: Boolean(parsed.quizShuffleQuestions),
         quizShuffleOptions: Boolean(parsed.quizShuffleOptions),
+        autoPreAnalyzePage: parsed.autoPreAnalyzePage !== false,
+        showInlineGloss: Boolean(parsed.showInlineGloss),
       };
     }
   } catch {
@@ -143,6 +155,8 @@ function loadPreferences(): AppPreferences {
     quizSafeAnswerMode: false,
     quizShuffleQuestions: false,
     quizShuffleOptions: false,
+    autoPreAnalyzePage: true,
+    showInlineGloss: false,
   };
 }
 
@@ -184,6 +198,13 @@ export default function App() {
   if (!persistentCacheRef.current) {
     persistentCacheRef.current = new PersistentTranslationCache();
   }
+  const pageAnalysisCacheRef = useRef<PersistentPageAnalysisCache | null>(null);
+  if (!pageAnalysisCacheRef.current) {
+    pageAnalysisCacheRef.current = new PersistentPageAnalysisCache();
+  }
+  const inFlightPageKeysRef = useRef<Set<string>>(new Set());
+  const pageErrorsRef = useRef<Map<string, string>>(new Map());
+  const [pageAnalysisTick, setPageAnalysisTick] = useState(0);
   const inFlightTranslateRef = useRef<Map<string, Promise<LookupResult>>>(new Map());
   const failedAutoTranslateIdsRef = useRef<Set<string>>(new Set());
   const autoTranslatingIdRef = useRef<string | null>(null);
@@ -251,7 +272,7 @@ export default function App() {
   const refreshAll = useCallback(async () => {
     setLoadError('');
     try {
-      const [vocabRes, quizRes, flashcardRes, resultRes, statusRes, tStatus, fileCache, diskProgress] = await Promise.all([
+      const [vocabRes, quizRes, flashcardRes, resultRes, statusRes, tStatus, fileCache, diskProgress, pageCache] = await Promise.all([
         studyhubApi.getVocab(),
         studyhubApi.getQuizzes(),
         studyhubApi.getFlashcards().catch(() => ({ decks: [] as FlashcardDeckFile[] })),
@@ -260,9 +281,14 @@ export default function App() {
         studyhubApi.getTranslationStatus(),
         studyhubApi.getTranslationCache().catch(() => ({ version: 4, entries: {} })),
         studyhubApi.getQuizProgress().catch(() => null),
+        studyhubApi.getPageAnalysisCache().catch(() => ({ version: 1, entries: {} })),
       ]);
       if (fileCache && fileCache.version === 4 && fileCache.entries) {
         persistentCacheRef.current?.importEntries(fileCache.entries);
+      }
+      if (pageCache && pageCache.version === 1 && pageCache.entries) {
+        pageAnalysisCacheRef.current?.importEntries(pageCache.entries as Record<string, PageBlockAnalysis>);
+        setPageAnalysisTick((t) => t + 1);
       }
       if (diskProgress && typeof diskProgress === 'object' && diskProgress.entries) {
         const normalizedProgress = normalizeQuizProgressFile(diskProgress);
@@ -304,6 +330,26 @@ export default function App() {
         window.clearTimeout(saveTimer);
       }
       persistentCacheRef.current?.setOnPersist(null);
+    };
+  }, []);
+
+  // 永久本地页面预译缓存防抖写入 StudyHub/page_analysis_cache.json
+  useEffect(() => {
+    let saveTimer: number | null = null;
+    pageAnalysisCacheRef.current?.setOnPersist((entries) => {
+      if (saveTimer !== null) {
+        window.clearTimeout(saveTimer);
+      }
+      saveTimer = window.setTimeout(() => {
+        saveTimer = null;
+        void studyhubApi.savePageAnalysisCache({ version: 1, entries }).catch(() => {});
+      }, 600);
+    });
+    return () => {
+      if (saveTimer !== null) {
+        window.clearTimeout(saveTimer);
+      }
+      pageAnalysisCacheRef.current?.setOnPersist(null);
     };
   }, []);
 
@@ -479,7 +525,8 @@ export default function App() {
 
       const apiConfigured = Boolean(translationStatus?.configured);
       const model = translationStatus?.model || '';
-      const targetSurface = payload.matchedGlossaryKey || payload.surface;
+      const targetSurface =
+        payload.matchedGlossaryKey || payload.matchedPhraseKey || payload.surface;
       const cacheWordKey = normalizeWordKey(result.word || targetSurface);
       const cache = persistentCacheRef.current!;
 
@@ -503,6 +550,32 @@ export default function App() {
           await recordExistingWordLookupCount(mergedCached, payload, trigger, false);
           return;
         }
+      }
+
+      // 若页面预译已包含该词组或单词，0ms 直接命中（后台绝不自动写入 vocab.json）
+      const preAnalyzed =
+        payload.preAnalyzed ??
+        (apiConfigured
+          ? buildLookupFromPageAnalysis(
+              pageAnalysisCacheRef.current?.get(model, payload.sentence),
+              payload.surface,
+              payload.matchedPhraseKey,
+            )
+          : null);
+      if (preAnalyzed) {
+        const mergedPre = mergeLookupEnrichment(result, preAnalyzed);
+        setActiveLookup((prev) =>
+          prev
+            ? {
+                ...prev,
+                loading: false,
+                translatingApi: false,
+                result: mergedPre,
+              }
+            : null,
+        );
+        await recordExistingWordLookupCount(mergedPre, payload, trigger, false);
+        return;
       }
 
       const wordFallback = shouldCallApi ? cache.getWordFallback(model, cacheWordKey) : undefined;
@@ -974,9 +1047,141 @@ export default function App() {
     [preferences.wordLookupTrigger, scheduleHoverClose, cancelHoverClose],
   );
 
+  const activeTranslationModel = translationStatus?.model || '';
+  const canAutoPreAnalyze = Boolean(
+    translationStatus?.configured && !isDedicatedTranslationModel(activeTranslationModel),
+  );
+
+  const getBlockAnalysis = useCallback(
+    (text: string): PageBlockAnalysis | undefined => {
+      void pageAnalysisTick;
+      if (!activeTranslationModel || !text) return undefined;
+      return pageAnalysisCacheRef.current?.get(activeTranslationModel, text);
+    },
+    [activeTranslationModel, pageAnalysisTick],
+  );
+
+  const isAnalyzingText = useCallback(
+    (text: string): boolean => {
+      void pageAnalysisTick;
+      if (!activeTranslationModel || !text) return false;
+      return inFlightPageKeysRef.current.has(pageAnalysisCacheKey(activeTranslationModel, text));
+    },
+    [activeTranslationModel, pageAnalysisTick],
+  );
+
+  const getAnalysisError = useCallback(
+    (text: string): string | undefined => {
+      void pageAnalysisTick;
+      if (!activeTranslationModel || !text) return undefined;
+      return pageErrorsRef.current.get(pageAnalysisCacheKey(activeTranslationModel, text));
+    },
+    [activeTranslationModel, pageAnalysisTick],
+  );
+
+  const requestPageAnalysis = useCallback(
+    async (
+      texts: string[],
+      options?: { subject?: string; force?: boolean; silent?: boolean },
+    ): Promise<void> => {
+      if (!canAutoPreAnalyze) return;
+      if (!options?.force && !preferences.autoPreAnalyzePage) return;
+
+      const model = activeTranslationModel;
+      const cache = pageAnalysisCacheRef.current;
+      if (!cache || !model) return;
+
+      const uniqueItems: Array<{ raw: string; key: string }> = [];
+      const seenKeys = new Set<string>();
+      for (const raw of texts) {
+        if (!hasAnalyzableEnglish(raw)) continue;
+        const key = pageAnalysisCacheKey(model, raw);
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        uniqueItems.push({ raw, key });
+      }
+      if (uniqueItems.length === 0) return;
+
+      if (options?.force) {
+        for (const item of uniqueItems) {
+          cache.delete(model, item.raw);
+          pageErrorsRef.current.delete(item.key);
+        }
+      }
+
+      const missing = uniqueItems.filter(
+        (item) => !cache.get(model, item.raw) && !inFlightPageKeysRef.current.has(item.key),
+      );
+      if (missing.length === 0) return;
+
+      for (const item of missing) {
+        inFlightPageKeysRef.current.add(item.key);
+        pageErrorsRef.current.delete(item.key);
+      }
+      if (!options?.silent) {
+        setPageAnalysisTick((t) => t + 1);
+      }
+
+      try {
+        const res = await studyhubApi.analyzePageText({
+          blocks: missing.map((item, idx) => ({
+            id: `b${idx}`,
+            text: stripBasicMarkdown(item.raw),
+          })),
+          subject: options?.subject,
+        });
+        const byId = new Map(missing.map((item, idx) => [`b${idx}`, item]));
+        for (const block of res.blocks || []) {
+          const target = byId.get(block.id);
+          if (!target) continue;
+          cache.set(model, target.raw, sanitizePageBlockAnalysis(block, target.raw));
+          pageErrorsRef.current.delete(target.key);
+        }
+      } catch (err) {
+        if (!options?.silent) {
+          const msg = extractErrorMessage(err, '页面预译失败');
+          for (const item of missing) {
+            pageErrorsRef.current.set(item.key, msg);
+          }
+        }
+      } finally {
+        for (const item of missing) {
+          inFlightPageKeysRef.current.delete(item.key);
+        }
+        setPageAnalysisTick((t) => t + 1);
+      }
+    },
+    [canAutoPreAnalyze, preferences.autoPreAnalyzePage, activeTranslationModel],
+  );
+
+  const pageAnalysisContextValue = useMemo(
+    () => ({
+      getBlockAnalysis,
+      requestPageAnalysis,
+      isAnalyzingText,
+      getAnalysisError,
+      canAutoPreAnalyze,
+      autoPreAnalyzeEnabled: preferences.autoPreAnalyzePage,
+      showInlineGloss: preferences.showInlineGloss,
+      onToggleInlineGloss: () =>
+        updatePreferences({ showInlineGloss: !preferences.showInlineGloss }),
+    }),
+    [
+      getBlockAnalysis,
+      requestPageAnalysis,
+      isAnalyzingText,
+      getAnalysisError,
+      canAutoPreAnalyze,
+      preferences.autoPreAnalyzePage,
+      preferences.showInlineGloss,
+      updatePreferences,
+    ],
+  );
+
   return (
     <WordLookupBehaviorContext.Provider value={wordLookupBehavior}>
-      <div className="flex min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
+      <PageAnalysisContext.Provider value={pageAnalysisContextValue}>
+        <div className="flex min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
       {/* 移动端顶部导航栏 */}
       <header className="fixed inset-x-0 top-0 z-30 flex h-14 items-center justify-between border-b border-slate-200 bg-white px-4 lg:hidden dark:border-slate-800 dark:bg-[#0F172A]">
         <div className="flex items-center gap-3">
@@ -1440,6 +1645,7 @@ export default function App() {
         </div>
       )}
       </div>
+      </PageAnalysisContext.Provider>
     </WordLookupBehaviorContext.Provider>
   );
 }

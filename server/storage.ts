@@ -785,4 +785,24 @@ export class StudyHubStorage extends EventEmitter {
     const filePath = path.join(this.dataDir, 'quiz_progress.json');
     atomicWriteFileSync(filePath, JSON.stringify(payload, null, 2));
   }
+
+  public readPageAnalysisCache(): Record<string, unknown> {
+    const filePath = path.join(this.dataDir, 'page_analysis_cache.json');
+    try {
+      if (fs.existsSync(filePath)) {
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, unknown>;
+        }
+      }
+    } catch {
+      // ignore corrupted page analysis cache file
+    }
+    return { version: 1, entries: {} };
+  }
+
+  public writePageAnalysisCache(payload: Record<string, unknown>): void {
+    const filePath = path.join(this.dataDir, 'page_analysis_cache.json');
+    atomicWriteFileSync(filePath, JSON.stringify(payload, null, 2));
+  }
 }

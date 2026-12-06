@@ -19,7 +19,13 @@ interface SelectionToolbarProps {
   onTranslateSelection: (payload: WordClickPayload) => void;
 }
 
-const MULTI_WORD_ENGLISH_RE = /[A-Za-z]{2,}\s+[A-Za-z]{2,}/;
+const MULTI_WORD_ENGLISH_RE = /[A-Za-z][A-Za-z0-9'’-]*\s+[A-Za-z]/;
+
+function extractSelectedEnglishText(range: Range): string {
+  const frag = range.cloneContents();
+  frag.querySelectorAll('rt').forEach((el) => el.remove());
+  return (frag.textContent || '').replace(/\s+/g, ' ').trim();
+}
 
 export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
   speechAccent,
@@ -37,13 +43,13 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
       return;
     }
 
-    const rawText = sel.toString().replace(/\s+/g, ' ').trim();
+    const range = sel.getRangeAt(0);
+    const rawText = extractSelectedEnglishText(range) || sel.toString().replace(/\s+/g, ' ').trim();
     if (!rawText || rawText.length > 240 || !MULTI_WORD_ENGLISH_RE.test(rawText)) {
       setSelection(null);
       return;
     }
 
-    const range = sel.getRangeAt(0);
     const anchorNode = range.commonAncestorContainer;
     const anchorEl =
       anchorNode.nodeType === Node.ELEMENT_NODE

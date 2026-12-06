@@ -5,14 +5,14 @@
  * - 当 interactive=true 时，段落、列表、加粗、斜体、表格中的英文单词均可点击查词，且不破坏事件冒泡隔离
  */
 
-import React, { useMemo } from 'react';
+import React, { useContext, useMemo } from 'react';
 import {
   parseStudyMarkdown,
   type MarkdownBlock,
   type MarkdownInline,
 } from '../lib/markdown';
-import type { VocabEntry } from '../types/studyhub';
-import { InteractiveText, type WordClickPayload } from './InteractiveText';
+import type { PageBlockAnalysis, VocabEntry } from '../types/studyhub';
+import { InteractiveText, PageAnalysisContext, type WordClickPayload } from './InteractiveText';
 
 interface MarkdownContentProps {
   text: string;
@@ -30,6 +30,7 @@ interface MarkdownContentProps {
 interface InlineRenderContext {
   interactive: boolean;
   glossary?: Record<string, string>;
+  blockAnalysis?: PageBlockAnalysis;
   source: string;
   subject: string;
   vocabLookupMap?: Map<string, VocabEntry>;
@@ -47,6 +48,7 @@ function renderInlines(inlines: MarkdownInline[], ctx: InlineRenderContext): Rea
               key={idx}
               text={node.text}
               contextText={ctx.blockPlainText}
+              blockAnalysis={ctx.blockAnalysis}
               glossary={ctx.glossary}
               source={ctx.source}
               subject={ctx.subject}
@@ -319,13 +321,16 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({
   compact = false,
   className = '',
 }) => {
+  const { getBlockAnalysis, showInlineGloss } = useContext(PageAnalysisContext);
   const blocks = useMemo(() => parseStudyMarkdown(text), [text]);
+  const blockAnalysis = interactive ? getBlockAnalysis(text) : undefined;
 
   if (blocks.length === 0) return null;
 
   const baseCtx: Omit<InlineRenderContext, 'blockPlainText'> = {
     interactive,
     glossary,
+    blockAnalysis,
     source,
     subject,
     vocabLookupMap,
@@ -335,7 +340,9 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({
   return (
     <div
       data-testid="markdown-content"
-      className={`${compact ? 'space-y-1.5' : 'space-y-2.5'} ${className}`.trim()}
+      className={`${compact ? 'space-y-1.5' : 'space-y-2.5'} ${
+        interactive && showInlineGloss ? 'study-inline-gloss-active' : ''
+      } ${className}`.trim()}
     >
       {renderBlocks(blocks, baseCtx, compact)}
     </div>

@@ -6,7 +6,7 @@
  * - 支持空格翻面、左右方向键切换、1/2 快速标记「还需复习 / 已掌握」、随机打乱与错题重刷
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -16,8 +16,12 @@ import {
   Eye,
   EyeOff,
   FolderOpen,
+  Languages,
+  Loader2,
+  RefreshCw,
   RotateCcw,
   Shuffle,
+  Sparkles,
 } from 'lucide-react';
 import type {
   FlashcardDeckFile,
@@ -26,7 +30,7 @@ import type {
   SubjectCode,
   VocabEntry,
 } from '../types/studyhub';
-import type { WordClickPayload } from './InteractiveText';
+import { PageAnalysisContext, type WordClickPayload } from './InteractiveText';
 import { MarkdownContent } from './MarkdownContent';
 
 interface FlashcardsViewProps {
@@ -68,6 +72,18 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
   const [masteredIds, setMasteredIds] = useState<string[]>([]);
   const [needsReviewIds, setNeedsReviewIds] = useState<string[]>([]);
   const [sessionDone, setSessionDone] = useState(false);
+  const [showCardTranslation, setShowCardTranslation] = useState(false);
+
+  const {
+    getBlockAnalysis,
+    requestPageAnalysis,
+    isAnalyzingText,
+    getAnalysisError,
+    canAutoPreAnalyze,
+    autoPreAnalyzeEnabled,
+    showInlineGloss,
+    onToggleInlineGloss,
+  } = useContext(PageAnalysisContext);
 
   const subjectGroups = useMemo(() => {
     const map = new Map<
@@ -126,6 +142,47 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
   }, [activeDeck, isShuffled, sessionCards]);
 
   const currentCard = activeDeck && !sessionDone ? sessionCards[currentIndex] ?? null : null;
+
+  useEffect(() => {
+    setShowCardTranslation(false);
+  }, [activeDeck?.deck_id, currentIndex]);
+
+  useEffect(() => {
+    if (!activeDeck || sessionDone || !currentCard || !canAutoPreAnalyze || !autoPreAnalyzeEnabled) {
+      return;
+    }
+    const currentBlocks = [currentCard.front, currentCard.back];
+    const currentTimer = window.setTimeout(() => {
+      void requestPageAnalysis(currentBlocks, { subject: activeDeck.subject });
+    }, 80);
+
+    const nextCard = sessionCards[currentIndex + 1];
+    let prefetchTimer: number | null = null;
+    if (nextCard) {
+      prefetchTimer = window.setTimeout(() => {
+        void requestPageAnalysis([nextCard.front, nextCard.back], {
+          subject: activeDeck.subject,
+          silent: true,
+        });
+      }, 1200);
+    }
+
+    return () => {
+      window.clearTimeout(currentTimer);
+      if (prefetchTimer !== null) {
+        window.clearTimeout(prefetchTimer);
+      }
+    };
+  }, [
+    activeDeck,
+    sessionDone,
+    currentCard,
+    currentIndex,
+    sessionCards,
+    canAutoPreAnalyze,
+    autoPreAnalyzeEnabled,
+    requestPageAnalysis,
+  ]);
 
   const goPrev = useCallback(() => {
     if (!activeDeck || currentIndex <= 0) return;
@@ -270,6 +327,16 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
   if (activeDeck && currentCard) {
     const progressPercent = Math.round(((currentIndex + 1) / sessionCards.length) * 100);
     const cardSource = `${activeDeck.title} · C${currentIndex + 1}`;
+    const cardBlocks = [currentCard.front, currentCard.back];
+    const frontAnalysis = getBlockAnalysis(currentCard.front);
+    const backAnalysis = getBlockAnalysis(currentCard.back);
+    const analyzingCard = isAnalyzingText(currentCard.front);
+    const cardAnalysisError = getAnalysisError(currentCard.front);
+    const cardPhraseCount = new Set(
+      [...(frontAnalysis?.phrases || []), ...(backAnalysis?.phrases || [])].map((p) =>
+        p.text.toLowerCase(),
+      ),
+    ).size;
 
     return (
       <div className="mx-auto max-w-4xl space-y-6">
@@ -343,9 +410,110 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
         >
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
             <span>
-              正面 · 问题（点单词查义 · 点击卡片空白处或按空格翻面）
+              正面 · 问题（点单词/虚线词组查义 · 点击卡片空白处或按空格翻面）
             </span>
-            {currentCard.source && <span>{currentCard.source}</span>}
+            <div className="flex flex-wrap items-center gap-2">
+              {canAutoPreAnalyze && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {analyzingCard ? (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:bg-blue-950/50 dark:text-blue-300">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      <span>AI 识别词组与词义中…</span>
+                    </span>
+                  ) : cardAnalysisError ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void requestPageAnalysis(cardBlocks, {
+                          subject: activeDeck.subject,
+                          force: true,
+                        });
+                      }}
+                      title={cardAnalysisError}
+                      className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      <span>AI 预译失败 · 重试</span>
+                    </button>
+                  ) : frontAnalysis ? (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-blue-50/80 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
+                      <Sparkles className="h-3 w-3" />
+                      <span>已识别 {cardPhraseCount} 个词组</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void requestPageAnalysis(cardBlocks, {
+                          subject: activeDeck.subject,
+                          force: true,
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:border-blue-300 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      <span>AI 分析本卡词组</span>
+                    </button>
+                  )}
+
+                  {frontAnalysis && (
+                    <>
+                      <button
+                        type="button"
+                        aria-pressed={showCardTranslation}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setShowCardTranslation((prev) => !prev);
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                          showCardTranslation
+                            ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <Languages className="h-3 w-3" />
+                        <span>译文</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        aria-pressed={showInlineGloss}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleInlineGloss();
+                        }}
+                        title="在英文单词和词组上方显示精简中文注"
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                          showInlineGloss
+                            ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <span>逐词注</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        title="重新用 AI 分析本卡词组与释义"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void requestPageAnalysis(cardBlocks, {
+                            subject: activeDeck.subject,
+                            force: true,
+                          });
+                        }}
+                        className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white p-1 text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+              {currentCard.source && <span>{currentCard.source}</span>}
+            </div>
           </div>
 
           <div
@@ -364,6 +532,15 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
               onWordClick={onWordClick}
             />
           </div>
+
+          {showCardTranslation && frontAnalysis?.translation_zh && (
+            <div className="mt-3 rounded-lg border border-blue-100 bg-blue-50/60 px-3.5 py-2.5 text-sm leading-relaxed text-slate-700 dark:border-blue-900/50 dark:bg-blue-950/25 dark:text-slate-200">
+              <span className="mr-1.5 text-xs font-semibold text-blue-700 dark:text-blue-300">
+                正面参考译文：
+              </span>
+              <span>{frontAnalysis.translation_zh}</span>
+            </div>
+          )}
 
           {isFlipped && (
             <div className="mt-6 border-t border-slate-200 pt-6 dark:border-slate-800">
@@ -386,6 +563,14 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                   onWordClick={onWordClick}
                 />
               </div>
+              {showCardTranslation && backAnalysis?.translation_zh && (
+                <div className="mt-3 rounded-lg border border-emerald-200/80 bg-emerald-50/60 px-3.5 py-2.5 text-sm leading-relaxed text-slate-700 dark:border-emerald-900/50 dark:bg-emerald-950/25 dark:text-slate-200">
+                  <span className="mr-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                    背面参考译文：
+                  </span>
+                  <span>{backAnalysis.translation_zh}</span>
+                </div>
+              )}
             </div>
           )}
 

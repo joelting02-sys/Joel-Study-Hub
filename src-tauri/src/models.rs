@@ -429,6 +429,65 @@ pub struct TranslateWordInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PageAnalysisBlockInput {
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalyzePageInput {
+    pub blocks: Vec<PageAnalysisBlockInput>,
+    #[serde(default)]
+    pub subject: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PagePhraseAnnotation {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub meaning_zh: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pos: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain_zh: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PageWordAnnotation {
+    #[serde(default)]
+    pub surface: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lemma: Option<String>,
+    #[serde(default)]
+    pub meaning_zh: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pos: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain_zh: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PageBlockAnalysis {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub translation_zh: String,
+    #[serde(default)]
+    pub phrases: Vec<PagePhraseAnnotation>,
+    #[serde(default)]
+    pub words: Vec<PageWordAnnotation>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AnalyzePageResult {
+    #[serde(default)]
+    pub blocks: Vec<PageBlockAnalysis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TtsAudioInput {
     pub text: String,

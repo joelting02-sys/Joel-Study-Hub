@@ -239,6 +239,43 @@ export interface TranslateWordInput {
   subject?: string;
 }
 
+export interface PageAnalysisBlockInput {
+  id: string;
+  text: string;
+}
+
+export interface AnalyzePageInput {
+  blocks: PageAnalysisBlockInput[];
+  subject?: string;
+}
+
+export interface PagePhraseAnnotation {
+  text: string;
+  meaning_zh: string;
+  pos?: string;
+  plain_zh?: string;
+}
+
+export interface PageWordAnnotation {
+  surface: string;
+  lemma?: string;
+  meaning_zh: string;
+  pos?: string;
+  plain_zh?: string;
+}
+
+export interface PageBlockAnalysis {
+  id: string;
+  translation_zh: string;
+  phrases: PagePhraseAnnotation[];
+  words: PageWordAnnotation[];
+}
+
+export interface AnalyzePageResult {
+  blocks: PageBlockAnalysis[];
+  model?: string;
+}
+
 export interface EcdictRecord {
   word: string;
   phonetic: string;
@@ -280,6 +317,8 @@ export interface AppPreferences {
   quizSafeAnswerMode: boolean;
   quizShuffleQuestions: boolean;
   quizShuffleOptions: boolean;
+  autoPreAnalyzePage: boolean;
+  showInlineGloss: boolean;
 }
 
 export interface FolderStatus {

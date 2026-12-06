@@ -11,7 +11,7 @@
  *   - 作答只能点左侧字母按钮 A/B/C/D、选项空白处，或按键盘 1–4
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -21,12 +21,16 @@ import {
   FolderOpen,
   HelpCircle,
   History,
+  Languages,
   LayoutGrid,
+  Loader2,
   Play,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Shuffle,
   SkipForward,
+  Sparkles,
   Target,
   Trophy,
   XCircle,
@@ -58,7 +62,7 @@ import {
   type QuizProgressMetrics,
 } from '../lib/quizLogic';
 import { extractErrorMessage } from '../lib/errors';
-import type { WordClickPayload } from './InteractiveText';
+import { PageAnalysisContext, type WordClickPayload } from './InteractiveText';
 import { MarkdownContent } from './MarkdownContent';
 
 interface QuizViewProps {
@@ -119,6 +123,18 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const [sessionStartedAt, setSessionStartedAt] = useState<string>('');
   const [gradeSummary, setGradeSummary] = useState<QuizGradeSummary | null>(null);
   const [saveNotice, setSaveNotice] = useState<string>('');
+  const [showQuestionTranslation, setShowQuestionTranslation] = useState(false);
+
+  const {
+    getBlockAnalysis,
+    requestPageAnalysis,
+    isAnalyzingText,
+    getAnalysisError,
+    canAutoPreAnalyze,
+    autoPreAnalyzeEnabled,
+    showInlineGloss,
+    onToggleInlineGloss,
+  } = useContext(PageAnalysisContext);
 
   const attemptsByQuizId = useMemo(() => {
     const map = new Map<string, QuizAttemptsOverview>();
@@ -359,6 +375,80 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const currentAnswer = currentQuestion ? answersMap[currentQuestion.id] : undefined;
   const isSkipped = currentAnswer?.chosen_index === -1;
   const isLockedAnswered = currentAnswer !== undefined && currentAnswer.chosen_index >= 0;
+
+  useEffect(() => {
+    setShowQuestionTranslation(false);
+  }, [activeQuiz?.quiz_id, currentIndex]);
+
+  // 翻页自动触发本页 AI 词组识别与逐词预译（并静默预加载下一题）
+  useEffect(() => {
+    if (!activeQuiz || gradeSummary || !currentQuestion || !canAutoPreAnalyze || !autoPreAnalyzeEnabled) {
+      return;
+    }
+    const currentBlocks = [
+      currentQuestion.stem,
+      ...currentQuestion.options,
+      ...(currentQuestion.explanation_zh ? [currentQuestion.explanation_zh] : []),
+    ];
+    const currentTimer = window.setTimeout(() => {
+      void requestPageAnalysis(currentBlocks, { subject: activeQuiz.subject });
+    }, 80);
+
+    const nextQ = sessionQuestions[currentIndex + 1];
+    let prefetchTimer: number | null = null;
+    if (nextQ) {
+      const nextBlocks = [
+        nextQ.stem,
+        ...nextQ.options,
+        ...(nextQ.explanation_zh ? [nextQ.explanation_zh] : []),
+      ];
+      prefetchTimer = window.setTimeout(() => {
+        void requestPageAnalysis(nextBlocks, { subject: activeQuiz.subject, silent: true });
+      }, 1200);
+    }
+
+    return () => {
+      window.clearTimeout(currentTimer);
+      if (prefetchTimer !== null) {
+        window.clearTimeout(prefetchTimer);
+      }
+    };
+  }, [
+    activeQuiz,
+    gradeSummary,
+    currentQuestion,
+    currentIndex,
+    sessionQuestions,
+    canAutoPreAnalyze,
+    autoPreAnalyzeEnabled,
+    requestPageAnalysis,
+  ]);
+
+  // 展开提示时自动预译提示文本
+  useEffect(() => {
+    if (
+      !activeQuiz ||
+      gradeSummary ||
+      !currentQuestion?.hint ||
+      !hintRevealedMap[currentQuestion.id] ||
+      !canAutoPreAnalyze ||
+      !autoPreAnalyzeEnabled
+    ) {
+      return;
+    }
+    void requestPageAnalysis([currentQuestion.hint], {
+      subject: activeQuiz.subject,
+      silent: true,
+    });
+  }, [
+    activeQuiz,
+    gradeSummary,
+    currentQuestion,
+    hintRevealedMap,
+    canAutoPreAnalyze,
+    autoPreAnalyzeEnabled,
+    requestPageAnalysis,
+  ]);
 
   const displayOptionOrder = useMemo(
     () => (currentQuestion ? getOptionOrderForQuestion(currentQuestion, optionOrders) : []),
@@ -1190,7 +1280,27 @@ export const QuizView: React.FC<QuizViewProps> = ({
     const firstPendingIdx = sessionStats.pendingIndices[0] ?? -1;
 
     const lookupHintText =
-      wordLookupTrigger === 'hover' ? '指到英文单词自动查词' : '点英文单词查词翻译';
+      wordLookupTrigger === 'hover'
+        ? '指到英文单词/虚线词组自动查词'
+        : '点英文单词/虚线词组查词翻译';
+    const currentBlocks = [
+      currentQuestion.stem,
+      ...currentQuestion.options,
+      ...(currentQuestion.explanation_zh ? [currentQuestion.explanation_zh] : []),
+    ];
+    const stemAnalysis = getBlockAnalysis(currentQuestion.stem);
+    const analyzingQuestion = isAnalyzingText(currentQuestion.stem);
+    const questionAnalysisError = getAnalysisError(currentQuestion.stem);
+    const detectedPhraseCount = (() => {
+      const uniq = new Set<string>();
+      for (const blk of [currentQuestion.stem, ...currentQuestion.options]) {
+        const a = getBlockAnalysis(blk);
+        for (const p of a?.phrases || []) {
+          uniq.add(p.text.toLowerCase());
+        }
+      }
+      return uniq.size;
+    })();
     const answerHintText = quizSafeAnswerMode
       ? `仅点左侧 ${OPTION_LETTERS.slice(0, currentQuestion.options.length).join('/')} 或按 1–${currentQuestion.options.length} / A–${OPTION_LETTERS[currentQuestion.options.length - 1] || 'D'} 作答`
       : `点左侧字母、选项空白处或按 1–${currentQuestion.options.length} / A–${OPTION_LETTERS[currentQuestion.options.length - 1] || 'D'} 作答`;
@@ -1402,7 +1512,99 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 </span>
               )}
             </div>
-            {currentQuestion.source && <span>{currentQuestion.source}</span>}
+            <div className="flex flex-wrap items-center gap-2">
+              {canAutoPreAnalyze && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {analyzingQuestion ? (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:bg-blue-950/50 dark:text-blue-300">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      <span>AI 识别词组与词义中…</span>
+                    </span>
+                  ) : questionAnalysisError ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void requestPageAnalysis(currentBlocks, {
+                          subject: activeQuiz.subject,
+                          force: true,
+                        })
+                      }
+                      title={questionAnalysisError}
+                      className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      <span>AI 预译失败 · 重试</span>
+                    </button>
+                  ) : stemAnalysis ? (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-blue-50/80 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
+                      <Sparkles className="h-3 w-3" />
+                      <span>已识别 {detectedPhraseCount} 个词组</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void requestPageAnalysis(currentBlocks, {
+                          subject: activeQuiz.subject,
+                          force: true,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:border-blue-300 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      <span>AI 分析本页词组</span>
+                    </button>
+                  )}
+
+                  {stemAnalysis && (
+                    <>
+                      <button
+                        type="button"
+                        aria-pressed={showQuestionTranslation}
+                        onClick={() => setShowQuestionTranslation((prev) => !prev)}
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                          showQuestionTranslation
+                            ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <Languages className="h-3 w-3" />
+                        <span>译文</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        aria-pressed={showInlineGloss}
+                        onClick={onToggleInlineGloss}
+                        title="在英文单词和词组上方显示精简中文注"
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                          showInlineGloss
+                            ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <span>逐词注</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        title="重新用 AI 分析本题词组与释义"
+                        onClick={() =>
+                          void requestPageAnalysis(currentBlocks, {
+                            subject: activeQuiz.subject,
+                            force: true,
+                          })
+                        }
+                        className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white p-1 text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+              {currentQuestion.source && <span>{currentQuestion.source}</span>}
+            </div>
           </div>
 
           <div
@@ -1422,6 +1624,15 @@ export const QuizView: React.FC<QuizViewProps> = ({
               onWordClick={handleQuizWordClick}
             />
           </div>
+
+          {showQuestionTranslation && stemAnalysis?.translation_zh && (
+            <div className="mt-3 rounded-lg border border-blue-100 bg-blue-50/60 px-3.5 py-2.5 text-sm leading-relaxed text-slate-700 dark:border-blue-900/50 dark:bg-blue-950/25 dark:text-slate-200">
+              <span className="mr-1.5 text-xs font-semibold text-blue-700 dark:text-blue-300">
+                题干参考译文：
+              </span>
+              <span>{stemAnalysis.translation_zh}</span>
+            </div>
+          )}
 
           {isHintVisible && currentQuestion.hint && (
             <div
@@ -1520,6 +1731,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
                       vocabLookupMap={vocabLookupMap}
                       onWordClick={handleQuizWordClick}
                     />
+                    {showQuestionTranslation && getBlockAnalysis(optText)?.translation_zh && (
+                      <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                        {getBlockAnalysis(optText)?.translation_zh}
+                      </p>
+                    )}
                   </div>
                 </div>
               );

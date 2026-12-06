@@ -855,6 +855,32 @@ impl StudyHubStorage {
             .map_err(|e| format!("序列化测验进度失败: {e}"))?;
         atomic_write_file(&path, &text)
     }
+
+    pub fn page_analysis_cache_path(&self) -> PathBuf {
+        self.data_dir.join("page_analysis_cache.json")
+    }
+
+    pub fn read_page_analysis_cache(&self) -> serde_json::Value {
+        let path = self.page_analysis_cache_path();
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if parsed.is_object() {
+                    return parsed;
+                }
+            }
+        }
+        serde_json::json!({
+            "version": 1,
+            "entries": {}
+        })
+    }
+
+    pub fn write_page_analysis_cache(&self, payload: &serde_json::Value) -> Result<(), String> {
+        let path = self.page_analysis_cache_path();
+        let text = serde_json::to_string_pretty(payload)
+            .map_err(|e| format!("序列化页面预译缓存失败: {e}"))?;
+        atomic_write_file(&path, &text)
+    }
 }
 
 #[cfg(test)]
@@ -954,6 +980,27 @@ mod tests {
         store.write_quiz_progress(&progress_payload).unwrap();
         let loaded_progress = store.read_quiz_progress();
         assert_eq!(loaded_progress["entries"]["rust-parity-q1"]["answers"]["q1"]["chosen_index"], 0);
+
+        // Page analysis cache read/write round-trip
+        let default_page_cache = store.read_page_analysis_cache();
+        assert_eq!(default_page_cache["version"], 1);
+        let page_cache_payload = serde_json::json!({
+            "version": 1,
+            "entries": {
+                "model|abcd1234": {
+                    "id": "b0",
+                    "translation_zh": "波特五力模型",
+                    "phrases": [{ "text": "Porter's Five Forces", "meaning_zh": "波特五力模型" }],
+                    "words": []
+                }
+            }
+        });
+        store.write_page_analysis_cache(&page_cache_payload).unwrap();
+        let loaded_page_cache = store.read_page_analysis_cache();
+        assert_eq!(
+            loaded_page_cache["entries"]["model|abcd1234"]["phrases"][0]["text"],
+            "Porter's Five Forces"
+        );
 
         // Results sorted descending by finished_at across different quiz_ids
         let r_older = QuizResultFile {

@@ -12,6 +12,7 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { StudyHubStorage, type StorageChangeEvent } from './server/storage.ts';
 import {
+  analyzePageTextWithApi,
   deleteTranslationProfile,
   fetchAvailableModels,
   getTranslationApiStatus,
@@ -202,6 +203,35 @@ async function startServer() {
     }
   });
 
+  app.post('/api/dict/analyze-page', async (req, res) => {
+    try {
+      const { blocks, subject } = (req.body || {}) as {
+        blocks?: unknown;
+        subject?: unknown;
+      };
+      if (!Array.isArray(blocks) || blocks.length === 0) {
+        res.status(400).json({ error: '缺少待分析的页面文本块' });
+        return;
+      }
+      const normalizedBlocks = blocks
+        .filter((b): b is { id: string; text: string } => {
+          if (!b || typeof b !== 'object' || Array.isArray(b)) return false;
+          const rec = b as Record<string, unknown>;
+          return typeof rec.id === 'string' && typeof rec.text === 'string';
+        })
+        .map((b) => ({ id: b.id, text: b.text }));
+      const analyzed = await analyzePageTextWithApi({
+        blocks: normalizedBlocks,
+        subject: typeof subject === 'string' ? subject : '',
+      });
+      res.json(analyzed);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '调用页面预译接口失败';
+      const statusCode = message.includes('尚未完成') ? 503 : 502;
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
   app.post('/api/tts', async (req, res) => {
     try {
       const { text, accent } = (req.body || {}) as { text?: unknown; accent?: unknown };
@@ -372,6 +402,24 @@ async function startServer() {
       res.json({ ok: true });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : '保存测验进度失败' });
+    }
+  });
+
+  app.get('/api/page-analysis-cache', (_req, res) => {
+    res.json(storage.readPageAnalysisCache());
+  });
+
+  app.put('/api/page-analysis-cache', (req, res) => {
+    try {
+      const body = req.body;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({ error: '页面预译缓存格式无效' });
+        return;
+      }
+      storage.writePageAnalysisCache(body as Record<string, unknown>);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '保存页面预译缓存失败' });
     }
   });
 

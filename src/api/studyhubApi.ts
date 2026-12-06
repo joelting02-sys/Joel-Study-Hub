@@ -7,12 +7,15 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type {
+  AnalyzePageInput,
+  AnalyzePageResult,
   AppUpdateState,
   FetchModelsInput,
   FetchModelsResult,
   FlashcardDeckFile,
   FolderStatus,
   LookupResult,
+  PageBlockAnalysis,
   QuizFile,
   QuizProgressFile,
   QuizResultFile,
@@ -315,6 +318,16 @@ export const studyhubApi = {
     });
   },
 
+  analyzePageText(input: AnalyzePageInput): Promise<AnalyzePageResult> {
+    if (isTauriDesktop()) {
+      return invoke<AnalyzePageResult>('analyze_page_text_cmd', { input });
+    }
+    return requestJson<AnalyzePageResult>('/api/dict/analyze-page', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
   fetchTtsAudio(input: TtsAudioInput): Promise<TtsAudioResult> {
     if (isTauriDesktop()) {
       return invoke<TtsAudioResult>('fetch_tts_audio', { input });
@@ -354,6 +367,23 @@ export const studyhubApi = {
       return invoke<{ ok: boolean }>('save_quiz_progress', { payload });
     }
     return requestJson<{ ok: boolean }>('/api/quiz-progress', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getPageAnalysisCache(): Promise<{ version?: number; entries?: Record<string, PageBlockAnalysis> }> {
+    if (isTauriDesktop()) {
+      return invoke<{ version?: number; entries?: Record<string, PageBlockAnalysis> }>('get_page_analysis_cache');
+    }
+    return requestJson<{ version?: number; entries?: Record<string, PageBlockAnalysis> }>('/api/page-analysis-cache');
+  },
+
+  savePageAnalysisCache(payload: { version: number; entries: Record<string, PageBlockAnalysis> }): Promise<{ ok: boolean }> {
+    if (isTauriDesktop()) {
+      return invoke<{ ok: boolean }>('save_page_analysis_cache', { payload });
+    }
+    return requestJson<{ ok: boolean }>('/api/page-analysis-cache', {
       method: 'PUT',
       body: JSON.stringify(payload),
     });

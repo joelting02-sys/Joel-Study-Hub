@@ -3,11 +3,13 @@
  */
 
 export interface TextSegment {
-  type: 'glossary' | 'word' | 'separator';
+  type: 'glossary' | 'phrase' | 'word' | 'separator';
   /** 展示的原始文本 */
   text: string;
   /** 如果是 glossary，记录匹配到的 glossary 原始键 */
   glossaryKey?: string;
+  /** 如果是 phrase，记录匹配到的 AI/本地识别短语键 */
+  phraseKey?: string;
   /** 在整段文本中的起始字符索引 */
   start: number;
   /** 在整段文本中的结束字符索引 */
@@ -88,14 +90,59 @@ export function extractSentenceAt(text: string, charIndex: number): string {
   return text.slice(start, end).trim().replace(/\s+/g, ' ');
 }
 
+function buildFlexiblePhrasePattern(rawKey: string): string {
+  return rawKey
+    .trim()
+    .toLowerCase()
+    .replace(/[’‘]/g, "'")
+    .replace(/[–—]/g, '-')
+    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/'/g, "['’]")
+    .replace(/-/g, '[-–—]')
+    .replace(/\s+/g, '\\s+');
+}
+
+function tryAddMatches(
+  lowerText: string,
+  occupied: Uint8Array,
+  regex: RegExp,
+  type: 'glossary' | 'phrase',
+  key: string,
+  out: Array<{ start: number; end: number; type: 'glossary' | 'phrase'; key: string }>,
+): number {
+  let added = 0;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(lowerText)) !== null) {
+    const start = m.index;
+    const end = start + m[0].length;
+    let overlap = false;
+    for (let i = start; i < end; i++) {
+      if (occupied[i]) {
+        overlap = true;
+        break;
+      }
+    }
+    if (!overlap) {
+      for (let i = start; i < end; i++) {
+        occupied[i] = 1;
+      }
+      out.push({ start, end, type, key });
+      added++;
+    }
+  }
+  return added;
+}
+
 /**
  * 将一段英文文本拆分为可点击的片段：
  * 1. 优先按 glossary 进行整组最长匹配（忽略大小写，要求词边界）
- * 2. 其余部分拆分为可点击的英文单词与非单词分隔符
+ * 2. 其次按 phrases（AI/本地识别的多词名词短语）进行整组最长匹配
+ * 3. 其余部分拆分为可点击的英文单词与非单词分隔符
  */
 export function segmentEnglishText(
   text: string,
   glossary?: Record<string, string>,
+  phrases?: string[],
 ): TextSegment[] {
   if (!text) return [];
 
@@ -106,39 +153,54 @@ export function segmentEnglishText(
         .sort((a, b) => b.length - a.length)
     : [];
 
-  // 找出所有不重叠的 glossary 匹配区间
-  const matches: Array<{ start: number; end: number; key: string }> = [];
-  if (glossaryKeys.length > 0) {
+  // 收集按长度降序排列的多词短语（2..6 词，去重）
+  const phraseKeys: string[] = [];
+  if (phrases && phrases.length > 0) {
+    const seen = new Set<string>();
+    for (const raw of phrases) {
+      const trimmed = (raw || '').trim().replace(/\s+/g, ' ');
+      if (!trimmed || !/\s/.test(trimmed)) continue;
+      const wordCount = trimmed.split(/\s+/).length;
+      if (wordCount < 2 || wordCount > 6) continue;
+      const norm = trimmed.toLowerCase().replace(/[’‘]/g, "'");
+      if (!seen.has(norm)) {
+        seen.add(norm);
+        phraseKeys.push(trimmed);
+      }
+    }
+    phraseKeys.sort((a, b) => b.length - a.length);
+  }
+
+  // 找出所有不重叠的 glossary 与 phrase 匹配区间
+  const matches: Array<{ start: number; end: number; type: 'glossary' | 'phrase'; key: string }> =
+    [];
+  if (glossaryKeys.length > 0 || phraseKeys.length > 0) {
     const lowerText = text.toLowerCase();
     const occupied = new Uint8Array(text.length);
 
     for (const key of glossaryKeys) {
-      const escaped = key
-        .trim()
-        .toLowerCase()
-        .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-        .replace(/\s+/g, '\\s+');
+      const pattern = buildFlexiblePhrasePattern(key);
       // 允许词组末尾带轻微复数或所有格，但要求前后为非字母边界
-      const regex = new RegExp(`(?<![A-Za-z0-9])${escaped}(?:['’]s|['’])?(?![A-Za-z0-9])`, 'g');
-      let m: RegExpExecArray | null;
-      while ((m = regex.exec(lowerText)) !== null) {
-        const start = m.index;
-        const end = start + m[0].length;
-        let overlap = false;
-        for (let i = start; i < end; i++) {
-          if (occupied[i]) {
-            overlap = true;
-            break;
-          }
-        }
-        if (!overlap) {
-          for (let i = start; i < end; i++) {
-            occupied[i] = 1;
-          }
-          matches.push({ start, end, key });
-        }
+      const regex = new RegExp(`(?<![A-Za-z0-9])${pattern}(?:['’]s|['’])?(?![A-Za-z0-9])`, 'g');
+      tryAddMatches(lowerText, occupied, regex, 'glossary', key, matches);
+    }
+
+    for (const key of phraseKeys) {
+      const pattern = buildFlexiblePhrasePattern(key);
+      const exactRegex = new RegExp(
+        `(?<![A-Za-z0-9])${pattern}(?:['’]s|['’])?(?![A-Za-z0-9])`,
+        'g',
+      );
+      const hits = tryAddMatches(lowerText, occupied, exactRegex, 'phrase', key, matches);
+      if (hits === 0) {
+        const pluralRegex = new RegExp(
+          `(?<![A-Za-z0-9])${pattern}(?:['’]s|['’]|es|s)?(?![A-Za-z0-9])`,
+          'g',
+        );
+        tryAddMatches(lowerText, occupied, pluralRegex, 'phrase', key, matches);
       }
     }
+
     matches.sort((a, b) => a.start - b.start);
   }
 
@@ -205,9 +267,9 @@ export function segmentEnglishText(
       pushPlainSlice(cursor, match.start);
     }
     segments.push({
-      type: 'glossary',
+      type: match.type,
       text: text.slice(match.start, match.end),
-      glossaryKey: match.key,
+      ...(match.type === 'glossary' ? { glossaryKey: match.key } : { phraseKey: match.key }),
       start: match.start,
       end: match.end,
     });

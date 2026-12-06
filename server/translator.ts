@@ -10,9 +10,15 @@ import fs from 'fs';
 import net from 'net';
 import path from 'path';
 import type {
+  AnalyzePageInput,
+  AnalyzePageResult,
   FetchModelsInput,
   FetchModelsResult,
   LookupResult,
+  PageAnalysisBlockInput,
+  PageBlockAnalysis,
+  PagePhraseAnnotation,
+  PageWordAnnotation,
   ReasoningEffortSetting,
   SaveTranslationConfigInput,
   TranslateWordInput,
@@ -1354,4 +1360,327 @@ export async function translateWordWithApi(
   }
 
   return parseModelTranslationPayload(chatResp.payload, surface);
+}
+
+function normalizeAnalysisCmp(raw: string): string {
+  return (raw || '')
+    .trim()
+    .replace(/[’‘]/g, "'")
+    .replace(/[–—]/g, '-')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function normalizePhraseCmp(raw: string): string {
+  return normalizeAnalysisCmp(raw)
+    .replace(/['’]s$/i, '')
+    .replace(/['’]+$/g, '')
+    .trim();
+}
+
+function phraseMatchesSource(phrase: string, sourceText: string): boolean {
+  const normPhrase = normalizePhraseCmp(phrase);
+  if (!normPhrase || !/\s/.test(normPhrase)) return false;
+  const wordCount = normPhrase.split(/\s+/).length;
+  if (wordCount < 2 || wordCount > 6) return false;
+  const normSource = normalizeAnalysisCmp(sourceText);
+  const escaped = normPhrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+  const re = new RegExp(`(?<![a-z0-9])${escaped}(?:'s|'|es|s)?(?![a-z0-9])`, 'i');
+  return re.test(normSource);
+}
+
+function hasAnalyzableEnglish(text: string): boolean {
+  return /[A-Za-z]{2,}/.test(text || '');
+}
+
+function extractPageAnalysisJsonObject(rawPayload: unknown): Record<string, unknown> | null {
+  if (typeof rawPayload === 'string') {
+    return extractFirstJsonObject(rawPayload);
+  }
+  if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
+    return null;
+  }
+  const record = rawPayload as Record<string, unknown>;
+  if (Array.isArray(record.choices) && record.choices.length > 0) {
+    const first = record.choices[0] as Record<string, unknown>;
+    const msg = first?.message as Record<string, unknown> | undefined;
+    const content =
+      typeof msg?.content === 'string'
+        ? msg.content
+        : typeof first?.text === 'string'
+          ? first.text
+          : '';
+    return content ? extractFirstJsonObject(content) : null;
+  }
+  if (record.output || record.output_text) {
+    const respText = extractTextFromResponsesApi(record);
+    return respText ? extractFirstJsonObject(respText) : null;
+  }
+  if (Array.isArray(record.blocks)) {
+    return record;
+  }
+  return null;
+}
+
+export function parsePageAnalysisPayload(
+  rawPayload: unknown,
+  inputBlocks: PageAnalysisBlockInput[],
+  model?: string,
+): AnalyzePageResult {
+  const obj = extractPageAnalysisJsonObject(rawPayload);
+  if (!obj || !Array.isArray(obj.blocks)) {
+    throw new Error('页面预译返回格式无效，无法解析 JSON');
+  }
+
+  const inputById = new Map(inputBlocks.map((b) => [b.id, b.text]));
+  const parsedBlocks: PageBlockAnalysis[] = [];
+
+  obj.blocks.forEach((rawBlock, idx) => {
+    if (!rawBlock || typeof rawBlock !== 'object' || Array.isArray(rawBlock)) return;
+    const rec = rawBlock as Record<string, unknown>;
+    const id = pickString(rec, ['id']) || inputBlocks[idx]?.id || '';
+    const sourceText = inputById.get(id);
+    if (sourceText === undefined) return;
+
+    const rawZh = pickString(rec, ['zh', 'translation_zh', 'translation', 'context_zh']);
+    const translationZh = looksLikeJsonFragment(rawZh) ? '' : rawZh;
+
+    const seenPhrases = new Set<string>();
+    const phrases: PagePhraseAnnotation[] = [];
+    if (Array.isArray(rec.phrases)) {
+      for (const pItem of rec.phrases) {
+        if (!pItem || typeof pItem !== 'object' || Array.isArray(pItem)) continue;
+        const prec = pItem as Record<string, unknown>;
+        const text = pickString(prec, ['t', 'text', 'phrase', 'surface']).replace(/\s+/g, ' ');
+        const meaning = pickString(prec, ['m', 'meaning_zh', 'meaning', 'zh']);
+        if (!text || !meaning || looksLikeJsonFragment(meaning)) continue;
+        if (!phraseMatchesSource(text, sourceText)) continue;
+        const cmpKey = normalizePhraseCmp(text);
+        if (seenPhrases.has(cmpKey)) continue;
+        seenPhrases.add(cmpKey);
+        const pos = pickString(prec, ['pos']);
+        const plain = pickString(prec, ['p', 'plain_zh', 'plain']);
+        phrases.push({
+          text,
+          meaning_zh: meaning,
+          ...(pos ? { pos } : {}),
+          ...(plain && !looksLikeJsonFragment(plain) ? { plain_zh: plain } : {}),
+        });
+      }
+    }
+
+    const seenWords = new Set<string>();
+    const words: PageWordAnnotation[] = [];
+    if (Array.isArray(rec.words)) {
+      for (const wItem of rec.words) {
+        if (!wItem || typeof wItem !== 'object' || Array.isArray(wItem)) continue;
+        const wrec = wItem as Record<string, unknown>;
+        const surface = pickString(wrec, ['s', 'surface', 'word', 't', 'text']);
+        const meaning = pickString(wrec, ['m', 'meaning_zh', 'meaning', 'zh']);
+        if (!surface || !meaning || looksLikeJsonFragment(meaning)) continue;
+        const cleanedKey = (cleanToken(surface) || surface).toLowerCase();
+        if (!cleanedKey || seenWords.has(cleanedKey)) continue;
+        seenWords.add(cleanedKey);
+        const lemma = pickString(wrec, ['w', 'lemma', 'base_form']);
+        const pos = pickString(wrec, ['pos']);
+        const plain = pickString(wrec, ['p', 'plain_zh', 'plain']);
+        words.push({
+          surface,
+          ...(lemma ? { lemma } : {}),
+          meaning_zh: meaning,
+          ...(pos ? { pos } : {}),
+          ...(plain && !looksLikeJsonFragment(plain) ? { plain_zh: plain } : {}),
+        });
+      }
+    }
+
+    parsedBlocks.push({
+      id,
+      translation_zh: translationZh,
+      phrases,
+      words,
+    });
+  });
+
+  return {
+    blocks: parsedBlocks,
+    ...(model ? { model } : {}),
+  };
+}
+
+async function postJsonWithCustomTimeout(
+  url: string,
+  headers: Record<string, string>,
+  body: Record<string, unknown>,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+): Promise<{ status: number; ok: boolean; payload: unknown; rawText: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    const rawText = await response.text();
+    let payload: unknown = rawText;
+    try {
+      payload = JSON.parse(rawText);
+    } catch {
+      // keep plain text
+    }
+    return { status: response.status, ok: response.ok, payload, rawText };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('页面预译请求超时（35 秒），请检查 Base URL 或网络状态');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function analyzePageTextWithApi(
+  input: AnalyzePageInput,
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = fetch,
+  configPath: string = CONFIG_FILE_PATH,
+): Promise<AnalyzePageResult> {
+  const { config, status } = readEffectiveConfig(env, configPath);
+  if (!config || !config.model) {
+    throw new Error(
+      status.error ||
+        '尚未完成翻译模型配置，请在「设置 → 翻译模型」填写 Base URL、API Key 并选择模型',
+    );
+  }
+
+  if (isDedicatedTranslationModel(config.model)) {
+    throw new Error(
+      '当前为纯直译模型，不支持整页词组识别与逐词预译；请在设置改选通用对话模型（如 deepseek-v4.1-flash）',
+    );
+  }
+
+  const blocks = (input.blocks || [])
+    .slice(0, 16)
+    .map((b) => ({
+      id: (b.id || '').trim(),
+      text: (b.text || '').trim().slice(0, 1200),
+    }))
+    .filter((b) => b.id && hasAnalyzableEnglish(b.text));
+
+  if (blocks.length === 0) {
+    return { blocks: [], model: config.model };
+  }
+
+  const subject = (input.subject || '').trim().slice(0, 80);
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (config.apiKey) {
+    headers.Authorization = `Bearer ${config.apiKey}`;
+  }
+
+  const chatUrl = buildApiPathUrl(config.baseUrl, 'chat/completions');
+  const reasoningEffort = resolveReasoningEffort(config.model, config.reasoningEffort);
+  const systemPrompt =
+    '英语学习语境分析器。对每个输入英文 block 返回整句自然中文翻译、应合并划线一起查义的多词名词短语/专有名词/术语，以及每个实词在当前语境中的中文释义。规则：1) phrases.t 必须逐字取自原文(2-6词)，如 "Porter\'s Five Forces"、"coffee shop chain"、"digital rewards program"、"customer brand switching"、"Bargaining power of customers"；不要把普通动词短语整句划在一起。2) words 覆盖所有非虚词的实词，w 填词原形，s 填原文词形，m 填1-2个最贴合本句的简明中文义项，p 填<=12字口语大白话。3) 只返回严格合法单行JSON：{"blocks":[{"id":"...","zh":"整句自然中文","phrases":[{"t":"原短语","m":"中文释义","pos":"n./术语","p":"大白话"}],"words":[{"s":"原文词","w":"原形","m":"本句词义","pos":"n./v./adj.","p":"大白话"}]}]}';
+  const userContent = JSON.stringify({ subject, blocks });
+
+  const buildChatPayload = (
+    withTemperature: boolean,
+    withReasoningControl: boolean,
+    maxTokensOverride?: number,
+  ): Record<string, unknown> => {
+    const payload: Record<string, unknown> = {
+      model: config.model,
+      ...(withTemperature ? { temperature: 0.1 } : {}),
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userContent },
+      ],
+    };
+    if (withReasoningControl && reasoningEffort) {
+      payload.reasoning_effort = reasoningEffort;
+      if (reasoningEffort === 'none') {
+        payload.max_tokens = maxTokensOverride ?? 2400;
+      } else if (reasoningEffort === 'low') {
+        payload.max_tokens = maxTokensOverride ?? 3200;
+      } else {
+        payload.max_tokens = maxTokensOverride ?? 4096;
+      }
+    } else {
+      payload.max_tokens = maxTokensOverride ?? 3200;
+    }
+    return payload;
+  };
+
+  let useTemperature = supportsCustomTemperature(config.model);
+  let useReasoningControl = Boolean(reasoningEffort);
+  let chatResp = await postJsonWithCustomTimeout(
+    chatUrl,
+    headers,
+    buildChatPayload(useTemperature, useReasoningControl),
+    fetchImpl,
+    35_000,
+  );
+  if (
+    !chatResp.ok &&
+    (useTemperature || useReasoningControl) &&
+    (chatResp.status === 400 || chatResp.status === 422)
+  ) {
+    const errLower = chatResp.rawText.toLowerCase();
+    const mentionsTemp = errLower.includes('temperature');
+    const mentionsEffort = errLower.includes('reasoning') || errLower.includes('effort');
+    if (mentionsTemp) useTemperature = false;
+    if (mentionsEffort) useReasoningControl = false;
+    if (!mentionsTemp && !mentionsEffort) {
+      useTemperature = false;
+      useReasoningControl = false;
+    }
+    chatResp = await postJsonWithCustomTimeout(
+      chatUrl,
+      headers,
+      buildChatPayload(useTemperature, useReasoningControl),
+      fetchImpl,
+      35_000,
+    );
+  }
+  if (!chatResp.ok) {
+    const snippet = chatResp.rawText.slice(0, 240);
+    throw new Error(`页面预译接口返回 HTTP ${chatResp.status}${snippet ? `: ${snippet}` : ''}`);
+  }
+
+  if (isChatResponseIncomplete(chatResp.payload)) {
+    try {
+      let retryResp = await postJsonWithCustomTimeout(
+        chatUrl,
+        headers,
+        buildChatPayload(useTemperature, useReasoningControl, 4096),
+        fetchImpl,
+        35_000,
+      );
+      if (
+        !retryResp.ok &&
+        (useTemperature || useReasoningControl) &&
+        (retryResp.status === 400 || retryResp.status === 422)
+      ) {
+        retryResp = await postJsonWithCustomTimeout(
+          chatUrl,
+          headers,
+          buildChatPayload(false, false, 4096),
+          fetchImpl,
+          35_000,
+        );
+      }
+      if (retryResp.ok) {
+        return parsePageAnalysisPayload(retryResp.payload, blocks, config.model);
+      }
+    } catch {
+      // fallback to first response
+    }
+  }
+
+  return parsePageAnalysisPayload(chatResp.payload, blocks, config.model);
 }

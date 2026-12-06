@@ -1,7 +1,9 @@
 use crate::dictionary::clean_token;
 use crate::models::{
-    FetchModelsInput, FetchModelsResult, LookupResult, SaveTranslationConfigInput,
-    TranslateWordInput, TranslationApiStatus, TranslationProfileSummary,
+    AnalyzePageInput, AnalyzePageResult, FetchModelsInput, FetchModelsResult, LookupResult,
+    PageAnalysisBlockInput, PageBlockAnalysis, PagePhraseAnnotation, PageWordAnnotation,
+    SaveTranslationConfigInput, TranslateWordInput, TranslationApiStatus,
+    TranslationProfileSummary,
 };
 use crate::storage::atomic_write_file;
 use reqwest::Url;
@@ -1579,6 +1581,443 @@ pub async fn translate_word_with_api(
     parse_translation_payload(&payload, &surface)
 }
 
+fn normalize_analysis_cmp(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_space = true;
+    for ch in raw.trim().chars() {
+        let mapped = match ch {
+            '’' | '‘' => '\'',
+            '–' | '—' => '-',
+            c if c.is_whitespace() => ' ',
+            c => c,
+        };
+        if mapped == ' ' {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            for lc in mapped.to_lowercase() {
+                out.push(lc);
+            }
+            prev_space = false;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn normalize_phrase_cmp(raw: &str) -> String {
+    let mut norm = normalize_analysis_cmp(raw);
+    if let Some(stripped) = norm.strip_suffix("'s") {
+        norm = stripped.to_string();
+    } else if let Some(stripped) = norm.strip_suffix('\'') {
+        norm = stripped.to_string();
+    }
+    norm.trim().to_string()
+}
+
+fn phrase_matches_source_text(phrase: &str, source_text: &str) -> bool {
+    let norm_phrase = normalize_phrase_cmp(phrase);
+    if norm_phrase.is_empty() || !norm_phrase.contains(' ') {
+        return false;
+    }
+    let word_count = norm_phrase.split_whitespace().count();
+    if !(2..=6).contains(&word_count) {
+        return false;
+    }
+    let norm_source = normalize_analysis_cmp(source_text);
+    let mut search_from = 0;
+    while let Some(rel_idx) = norm_source[search_from..].find(&norm_phrase) {
+        let start = search_from + rel_idx;
+        let end = start + norm_phrase.len();
+        let before_ok = norm_source[..start]
+            .chars()
+            .next_back()
+            .map(|c| !c.is_ascii_alphanumeric())
+            .unwrap_or(true);
+        if before_ok {
+            let tail = &norm_source[end..];
+            let suffix_len = if tail.starts_with("'s") {
+                2
+            } else if tail.starts_with("es") {
+                2
+            } else if tail.starts_with('\'') || tail.starts_with('s') {
+                1
+            } else {
+                0
+            };
+            let after_ok = tail[suffix_len..]
+                .chars()
+                .next()
+                .map(|c| !c.is_ascii_alphanumeric())
+                .unwrap_or(true);
+            if after_ok {
+                return true;
+            }
+        }
+        search_from = start + 1;
+        while search_from < norm_source.len() && !norm_source.is_char_boundary(search_from) {
+            search_from += 1;
+        }
+    }
+    false
+}
+
+fn has_analyzable_english(text: &str) -> bool {
+    let mut streak = 0usize;
+    for ch in text.chars() {
+        if ch.is_ascii_alphabetic() {
+            streak += 1;
+            if streak >= 2 {
+                return true;
+            }
+        } else {
+            streak = 0;
+        }
+    }
+    false
+}
+
+fn extract_json_object_from_payload(payload: &Value) -> Option<serde_json::Map<String, Value>> {
+    if let Some(s) = payload.as_str() {
+        return extract_first_json_object(s);
+    }
+    let map = payload.as_object()?;
+    if let Some(choices) = map.get("choices").and_then(|v| v.as_array()) {
+        if let Some(first) = choices.first() {
+            let content = first
+                .get("message")
+                .and_then(|m| m.get("content"))
+                .and_then(|c| c.as_str())
+                .or_else(|| first.get("text").and_then(|t| t.as_str()))
+                .unwrap_or("");
+            if !content.is_empty() {
+                return extract_first_json_object(content);
+            }
+        }
+    } else if map.contains_key("output") || map.contains_key("output_text") {
+        let text = extract_text_from_responses_api(map);
+        if !text.is_empty() {
+            return extract_first_json_object(&text);
+        }
+    } else if map.contains_key("blocks") {
+        return Some(map.clone());
+    }
+    None
+}
+
+pub fn parse_page_analysis_payload(
+    payload: &Value,
+    input_blocks: &[PageAnalysisBlockInput],
+    model: Option<String>,
+) -> Result<AnalyzePageResult, String> {
+    let obj = extract_json_object_from_payload(payload)
+        .ok_or_else(|| "页面预译返回格式无效，无法解析 JSON".to_string())?;
+    let raw_blocks = obj
+        .get("blocks")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "页面预译缺少 blocks 字段".to_string())?;
+
+    let input_by_id: HashMap<&str, &str> = input_blocks
+        .iter()
+        .map(|b| (b.id.as_str(), b.text.as_str()))
+        .collect();
+
+    let mut parsed_blocks = Vec::new();
+    for (idx, item) in raw_blocks.iter().enumerate() {
+        let Some(bmap) = item.as_object() else {
+            continue;
+        };
+        let mut id = pick_str(bmap, &["id"]);
+        if id.is_empty() {
+            if let Some(fallback) = input_blocks.get(idx) {
+                id = fallback.id.clone();
+            }
+        }
+        let Some(source_text) = input_by_id.get(id.as_str()).copied() else {
+            continue;
+        };
+
+        let raw_zh = pick_str(bmap, &["zh", "translation_zh", "translation", "context_zh"]);
+        let translation_zh = if looks_like_json_fragment(&raw_zh) {
+            String::new()
+        } else {
+            raw_zh
+        };
+
+        let mut seen_phrases = BTreeSet::new();
+        let mut phrases = Vec::new();
+        if let Some(arr) = bmap.get("phrases").and_then(|v| v.as_array()) {
+            for p_item in arr {
+                let Some(pmap) = p_item.as_object() else {
+                    continue;
+                };
+                let text = pick_str(pmap, &["t", "text", "phrase", "surface"])
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let meaning = pick_str(pmap, &["m", "meaning_zh", "meaning", "zh"]);
+                if text.is_empty() || meaning.is_empty() || looks_like_json_fragment(&meaning) {
+                    continue;
+                }
+                if !phrase_matches_source_text(&text, source_text) {
+                    continue;
+                }
+                let cmp_key = normalize_phrase_cmp(&text);
+                if !seen_phrases.insert(cmp_key) {
+                    continue;
+                }
+                let pos = pick_str(pmap, &["pos"]);
+                let plain = pick_str(pmap, &["p", "plain_zh", "plain"]);
+                phrases.push(PagePhraseAnnotation {
+                    text,
+                    meaning_zh: meaning,
+                    pos: if pos.is_empty() { None } else { Some(pos) },
+                    plain_zh: if plain.is_empty() || looks_like_json_fragment(&plain) {
+                        None
+                    } else {
+                        Some(plain)
+                    },
+                });
+            }
+        }
+
+        let mut seen_words = BTreeSet::new();
+        let mut words = Vec::new();
+        if let Some(arr) = bmap.get("words").and_then(|v| v.as_array()) {
+            for w_item in arr {
+                let Some(wmap) = w_item.as_object() else {
+                    continue;
+                };
+                let surface = pick_str(wmap, &["s", "surface", "word", "t", "text"]);
+                let meaning = pick_str(wmap, &["m", "meaning_zh", "meaning", "zh"]);
+                if surface.is_empty() || meaning.is_empty() || looks_like_json_fragment(&meaning) {
+                    continue;
+                }
+                let cleaned_key = {
+                    let c = clean_token(&surface);
+                    if c.is_empty() {
+                        surface.to_lowercase()
+                    } else {
+                        c.to_lowercase()
+                    }
+                };
+                if cleaned_key.is_empty() || !seen_words.insert(cleaned_key) {
+                    continue;
+                }
+                let lemma = pick_str(wmap, &["w", "lemma", "base_form"]);
+                let pos = pick_str(wmap, &["pos"]);
+                let plain = pick_str(wmap, &["p", "plain_zh", "plain"]);
+                words.push(PageWordAnnotation {
+                    surface,
+                    lemma: if lemma.is_empty() { None } else { Some(lemma) },
+                    meaning_zh: meaning,
+                    pos: if pos.is_empty() { None } else { Some(pos) },
+                    plain_zh: if plain.is_empty() || looks_like_json_fragment(&plain) {
+                        None
+                    } else {
+                        Some(plain)
+                    },
+                });
+            }
+        }
+
+        parsed_blocks.push(PageBlockAnalysis {
+            id,
+            translation_zh,
+            phrases,
+            words,
+        });
+    }
+
+    Ok(AnalyzePageResult {
+        blocks: parsed_blocks,
+        model,
+    })
+}
+
+pub async fn analyze_page_text_with_api(
+    config_path: &Path,
+    data_dir: Option<&Path>,
+    input: AnalyzePageInput,
+) -> Result<AnalyzePageResult, String> {
+    let (config_opt, status) = resolve_config(config_path, data_dir);
+    let config = config_opt
+        .filter(|c| !c.model.is_empty())
+        .ok_or_else(|| {
+            status.error.unwrap_or_else(|| {
+                "尚未完成翻译模型配置，请在「设置 → 翻译模型」填写 Base URL、API Key 并选择模型"
+                    .to_string()
+            })
+        })?;
+
+    if is_dedicated_translation_model(&config.model) {
+        return Err(
+            "当前为纯直译模型，不支持整页词组识别与逐词预译；请在设置改选通用对话模型（如 deepseek-v4.1-flash）"
+                .to_string(),
+        );
+    }
+
+    let blocks: Vec<PageAnalysisBlockInput> = input
+        .blocks
+        .into_iter()
+        .take(16)
+        .filter_map(|b| {
+            let id = b.id.trim().to_string();
+            let text: String = b.text.trim().chars().take(1200).collect();
+            if id.is_empty() || !has_analyzable_english(&text) {
+                None
+            } else {
+                Some(PageAnalysisBlockInput { id, text })
+            }
+        })
+        .collect();
+
+    if blocks.is_empty() {
+        return Ok(AnalyzePageResult {
+            blocks: Vec::new(),
+            model: Some(config.model),
+        });
+    }
+
+    let subject: String = input
+        .subject
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(80)
+        .collect();
+
+    let client = shared_http_client()?;
+    let chat_url = build_api_url(&config.base_url, "chat/completions");
+    let reasoning_effort =
+        resolve_reasoning_effort(&config.model, config.reasoning_effort.as_deref());
+
+    let user_payload = json!({
+        "subject": subject,
+        "blocks": blocks
+    })
+    .to_string();
+
+    let system_prompt = "英语学习语境分析器。对每个输入英文 block 返回整句自然中文翻译、应合并划线一起查义的多词名词短语/专有名词/术语，以及每个实词在当前语境中的中文释义。规则：1) phrases.t 必须逐字取自原文(2-6词)，如 \"Porter's Five Forces\"、\"coffee shop chain\"、\"digital rewards program\"、\"customer brand switching\"、\"Bargaining power of customers\"；不要把普通动词短语整句划在一起。2) words 覆盖所有非虚词的实词，w 填词原形，s 填原文词形，m 填1-2个最贴合本句的简明中文义项，p 填<=12字口语大白话。3) 只返回严格合法单行JSON：{\"blocks\":[{\"id\":\"...\",\"zh\":\"整句自然中文\",\"phrases\":[{\"t\":\"原短语\",\"m\":\"中文释义\",\"pos\":\"n./术语\",\"p\":\"大白话\"}],\"words\":[{\"s\":\"原文词\",\"w\":\"原形\",\"m\":\"本句词义\",\"pos\":\"n./v./adj.\",\"p\":\"大白话\"}]}]}";
+
+    let build_chat_body =
+        |with_temperature: bool, with_reasoning_control: bool, max_tokens_override: Option<u32>| -> Value {
+            let mut obj = serde_json::Map::new();
+            obj.insert("model".to_string(), json!(config.model));
+            if with_temperature {
+                obj.insert("temperature".to_string(), json!(0.1));
+            }
+            obj.insert(
+                "messages".to_string(),
+                json!([
+                    { "role": "system", "content": system_prompt },
+                    { "role": "user", "content": user_payload }
+                ]),
+            );
+            if with_reasoning_control {
+                if let Some(effort) = reasoning_effort {
+                    obj.insert("reasoning_effort".to_string(), json!(effort));
+                    let limit = max_tokens_override.unwrap_or_else(|| match effort {
+                        "none" => 2400,
+                        "low" => 3200,
+                        _ => 4096,
+                    });
+                    obj.insert("max_tokens".to_string(), json!(limit));
+                } else {
+                    obj.insert("max_tokens".to_string(), json!(max_tokens_override.unwrap_or(3200)));
+                }
+            } else {
+                obj.insert("max_tokens".to_string(), json!(max_tokens_override.unwrap_or(3200)));
+            }
+            Value::Object(obj)
+        };
+
+    let send_chat = |body: Value| {
+        let mut req = client
+            .post(&chat_url)
+            .timeout(Duration::from_secs(35))
+            .header("Content-Type", "application/json")
+            .json(&body);
+        if !config.api_key.is_empty() {
+            req = req.header("Authorization", format!("Bearer {}", config.api_key));
+        }
+        req.send()
+    };
+
+    let mut use_temperature = supports_custom_temperature(&config.model);
+    let mut use_reasoning_control = reasoning_effort.is_some();
+    let resp = send_chat(build_chat_body(use_temperature, use_reasoning_control, None))
+        .await
+        .map_err(|e| format!("调用页面预译接口失败: {e}"))?;
+
+    let mut status_code = resp.status();
+    let mut raw_text = resp
+        .text()
+        .await
+        .map_err(|e| format!("读取页面预译响应失败: {e}"))?;
+
+    if !status_code.is_success()
+        && matches!(status_code.as_u16(), 400 | 422)
+        && (use_temperature || use_reasoning_control)
+    {
+        let err_lower = raw_text.to_lowercase();
+        let mentions_temp = err_lower.contains("temperature");
+        let mentions_effort = err_lower.contains("reasoning") || err_lower.contains("effort");
+        if mentions_temp {
+            use_temperature = false;
+        }
+        if mentions_effort {
+            use_reasoning_control = false;
+        }
+        if !mentions_temp && !mentions_effort {
+            use_temperature = false;
+            use_reasoning_control = false;
+        }
+        let retry_resp = send_chat(build_chat_body(use_temperature, use_reasoning_control, None))
+            .await
+            .map_err(|e| format!("调用页面预译接口失败: {e}"))?;
+        status_code = retry_resp.status();
+        raw_text = retry_resp
+            .text()
+            .await
+            .map_err(|e| format!("读取页面预译响应失败: {e}"))?;
+    }
+
+    if !status_code.is_success() {
+        let snippet: String = raw_text.chars().take(240).collect();
+        return Err(format!("页面预译接口返回 HTTP {}: {}", status_code.as_u16(), snippet));
+    }
+
+    let payload = serde_json::from_str::<Value>(&raw_text).unwrap_or(Value::String(raw_text));
+    if is_chat_response_incomplete(&payload) {
+        if let Ok(mut retry_resp) =
+            send_chat(build_chat_body(use_temperature, use_reasoning_control, Some(4096))).await
+        {
+            if !retry_resp.status().is_success()
+                && (use_temperature || use_reasoning_control)
+                && matches!(retry_resp.status().as_u16(), 400 | 422)
+            {
+                if let Ok(fallback_retry) = send_chat(build_chat_body(false, false, Some(4096))).await {
+                    retry_resp = fallback_retry;
+                }
+            }
+            if retry_resp.status().is_success() {
+                let retry_raw = retry_resp.text().await.unwrap_or_default();
+                let retry_payload =
+                    serde_json::from_str::<Value>(&retry_raw).unwrap_or(Value::String(retry_raw));
+                if let Ok(parsed) =
+                    parse_page_analysis_payload(&retry_payload, &blocks, Some(config.model.clone()))
+                {
+                    return Ok(parsed);
+                }
+            }
+        }
+    }
+
+    parse_page_analysis_payload(&payload, &blocks, Some(config.model))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1769,5 +2208,31 @@ mod tests {
         assert_eq!(resolve_reasoning_effort("auto/deepseek-v4.1-flash", Some("auto")), Some("none"));
         assert_eq!(resolve_reasoning_effort("auto/deepseek-v4.1-flash", Some("omit")), None);
         assert_eq!(resolve_reasoning_effort("subq/subq-savant-1.4", Some("low")), Some("low"));
+    }
+
+    #[test]
+    fn parses_page_analysis_and_rejects_hallucinated_or_overlong_phrases() {
+        let input_blocks = vec![PageAnalysisBlockInput {
+            id: "b0".to_string(),
+            text: "Which of Porter's Five Forces is this initiative primarily designed to address?".to_string(),
+        }];
+        let payload = json!({
+            "choices": [{
+                "message": {
+                    "content": "```json\n{\"blocks\":[{\"id\":\"b0\",\"zh\":\"这项举措主要针对波特五力中的哪一项？\",\"phrases\":[{\"t\":\"Porter's Five Forces\",\"m\":\"波特五力模型\",\"pos\":\"术语\",\"p\":\"行业竞争五要素\"},{\"t\":\"Not In Source Text\",\"m\":\"幻觉短语\"},{\"t\":\"Which of Porter's Five Forces is this initiative\",\"m\":\"过长短语\"}],\"words\":[{\"s\":\"initiative\",\"w\":\"initiative\",\"m\":\"举措；方案\",\"pos\":\"n.\",\"p\":\"新点子\"}]}]}\n```"
+                }
+            }]
+        });
+        let parsed = parse_page_analysis_payload(
+            &payload,
+            &input_blocks,
+            Some("auto/deepseek-v4.1-flash".to_string()),
+        )
+        .unwrap();
+        assert_eq!(parsed.blocks.len(), 1);
+        assert_eq!(parsed.blocks[0].phrases.len(), 1);
+        assert_eq!(parsed.blocks[0].phrases[0].text, "Porter's Five Forces");
+        assert_eq!(parsed.blocks[0].words.len(), 1);
+        assert_eq!(parsed.blocks[0].words[0].surface, "initiative");
     }
 }

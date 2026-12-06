@@ -532,7 +532,12 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
                 {result.source === 'api' ? (
                   <>
                     <RefreshCw className="h-3.5 w-3.5" />
-                    <span>重译</span>
+                    <span>
+                      {(!result.synonyms || result.synonyms.length === 0) &&
+                      (!result.alternatives || result.alternatives.length === 0)
+                        ? 'AI 详译 / 重译'
+                        : '重译'}
+                    </span>
                   </>
                 ) : (
                   <>

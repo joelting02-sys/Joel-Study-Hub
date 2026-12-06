@@ -7,12 +7,13 @@ pub mod updater;
 pub mod vocab;
 
 use models::{
-    ActionResult, AddVocabInput, AddVocabResponse, AppUpdateState, ExportMarkdownResponse,
-    FetchModelsInput, FetchModelsResult, FlashcardsResponse, FolderStatus, ImportInboxResponse,
-    ImportQuizResponse, LookupOptionsInput, LookupResult, PickDataDirResponse, QuizFile,
-    QuizResultFile, QuizzesResponse, ResultsResponse, SaveResultResponse,
-    SaveTranslationConfigInput, StorageChangeEvent, TranslateWordInput, TranslationApiStatus,
-    TtsAudioInput, TtsAudioResult, UpdateVocabPatch, VocabFile, VocabInboxFile,
+    ActionResult, AddVocabInput, AddVocabResponse, AnalyzePageInput, AnalyzePageResult,
+    AppUpdateState, ExportMarkdownResponse, FetchModelsInput, FetchModelsResult,
+    FlashcardsResponse, FolderStatus, ImportInboxResponse, ImportQuizResponse,
+    LookupOptionsInput, LookupResult, PickDataDirResponse, QuizFile, QuizResultFile,
+    QuizzesResponse, ResultsResponse, SaveResultResponse, SaveTranslationConfigInput,
+    StorageChangeEvent, TranslateWordInput, TranslationApiStatus, TtsAudioInput, TtsAudioResult,
+    UpdateVocabPatch, VocabFile, VocabInboxFile,
 };
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::Path;
@@ -524,6 +525,19 @@ async fn translate_word_cmd(
 }
 
 #[tauri::command]
+async fn analyze_page_text_cmd(
+    app: AppHandle,
+    input: AnalyzePageInput,
+) -> Result<AnalyzePageResult, String> {
+    let (config_path, data_dir) = {
+        let state = app.state::<AppState>();
+        let guard = state.storage.lock().unwrap();
+        (guard.config_path().to_path_buf(), guard.data_dir().to_path_buf())
+    };
+    translator::analyze_page_text_with_api(&config_path, Some(&data_dir), input).await
+}
+
+#[tauri::command]
 async fn fetch_tts_audio(input: TtsAudioInput) -> Result<TtsAudioResult, String> {
     tts::fetch_tts_audio(input).await
 }
@@ -627,6 +641,27 @@ fn save_quiz_progress(
     })
 }
 
+#[tauri::command]
+fn get_page_analysis_cache(state: State<'_, AppState>) -> serde_json::Value {
+    state.storage.lock().unwrap().read_page_analysis_cache()
+}
+
+#[tauri::command]
+fn save_page_analysis_cache(
+    state: State<'_, AppState>,
+    payload: serde_json::Value,
+) -> Result<ActionResult, String> {
+    state
+        .storage
+        .lock()
+        .unwrap()
+        .write_page_analysis_cache(&payload)?;
+    Ok(ActionResult {
+        ok: true,
+        error: None,
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -672,6 +707,7 @@ pub fn run() {
             delete_translation_profile,
             fetch_translation_models,
             translate_word_cmd,
+            analyze_page_text_cmd,
             fetch_tts_audio,
             get_update_state,
             check_for_updates,
@@ -681,7 +717,9 @@ pub fn run() {
             get_translation_cache,
             save_translation_cache,
             get_quiz_progress,
-            save_quiz_progress
+            save_quiz_progress,
+            get_page_analysis_cache,
+            save_page_analysis_cache
         ])
         .run(tauri::generate_context!())
         .expect("error while running StudyHub Tauri application");

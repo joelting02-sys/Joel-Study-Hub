@@ -1445,6 +1445,77 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             </button>
           </div>
+
+          <div className="flex flex-col gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
+            <div className="space-y-1">
+              <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                翻页自动 AI 预译与词组识别
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                打开题目或闪卡时自动预译全句并把专有名词/术语短语合并划线，指向任何单词或词组 0ms 秒出中文意思（结果永久本地缓存，不自动入词库）
+              </p>
+              {isDedicatedTranslationModel(modelInput) && (
+                <p className="text-xs font-medium text-amber-700 dark:text-amber-400">
+                  当前为纯直译模型，暂不支持自动词组识别；改选通用对话模型（如 deepseek-v4.1-flash）即可自动启用。
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-label="翻页自动 AI 预译与词组识别"
+              aria-checked={preferences.autoPreAnalyzePage}
+              onClick={() =>
+                onUpdatePreferences({
+                  autoPreAnalyzePage: !preferences.autoPreAnalyzePage,
+                })
+              }
+              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors ${
+                preferences.autoPreAnalyzePage
+                  ? 'bg-blue-600 dark:bg-blue-500'
+                  : 'bg-slate-300 dark:bg-slate-700'
+              }`}
+            >
+              <span
+                className={`pointer-events-none mt-0.5 inline-block h-5 w-5 rounded-full bg-white shadow-xs transition-transform ${
+                  preferences.autoPreAnalyzePage ? 'translate-x-5.5' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="flex flex-col gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
+            <div>
+              <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                默认显示行内逐词中文注
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                开启后在英文单词和识别出的短语上方直接标注精简中文释义，也可随时在答题/背卡界面一键开关
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-label="默认显示行内逐词中文注"
+              aria-checked={preferences.showInlineGloss}
+              onClick={() =>
+                onUpdatePreferences({
+                  showInlineGloss: !preferences.showInlineGloss,
+                })
+              }
+              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors ${
+                preferences.showInlineGloss
+                  ? 'bg-blue-600 dark:bg-blue-500'
+                  : 'bg-slate-300 dark:bg-slate-700'
+              }`}
+            >
+              <span
+                className={`pointer-events-none mt-0.5 inline-block h-5 w-5 rounded-full bg-white shadow-xs transition-transform ${
+                  preferences.showInlineGloss ? 'translate-x-5.5' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </div>
         </div>
       </section>
 

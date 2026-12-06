@@ -6,7 +6,7 @@
  * - 顶部提供「已学会」按钮，方便随时查看所有已学会的内容并支持退回重新复习
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { Award, Check, CheckCircle2, Eye, RotateCcw } from 'lucide-react';
 import type {
   FontScale,
@@ -24,7 +24,12 @@ import {
 } from '../lib/vocabLogic';
 import { formatPhoneticDisplay } from '../lib/lookupHelpers';
 import { speakWord } from '../lib/speech';
-import { InteractiveText, StudyWordButton, type WordClickPayload } from './InteractiveText';
+import {
+  InteractiveText,
+  PageAnalysisContext,
+  StudyWordButton,
+  type WordClickPayload,
+} from './InteractiveText';
 import { WordSpeakButton } from './WordSpeakButton';
 
 interface ReviewViewProps {
@@ -82,10 +87,38 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
     [words],
   );
   const currentCard = dueWords[0] ?? null;
+  const { requestPageAnalysis, canAutoPreAnalyze, autoPreAnalyzeEnabled } =
+    useContext(PageAnalysisContext);
 
   useEffect(() => {
     setRevealed(false);
   }, [currentCard?.id]);
+
+  useEffect(() => {
+    if (
+      subTab !== 'due' ||
+      !currentCard?.context ||
+      !canAutoPreAnalyze ||
+      !autoPreAnalyzeEnabled
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void requestPageAnalysis([currentCard.context], {
+        subject: currentCard.subject,
+        silent: true,
+      });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [
+    subTab,
+    currentCard?.id,
+    currentCard?.context,
+    currentCard?.subject,
+    canAutoPreAnalyze,
+    autoPreAnalyzeEnabled,
+    requestPageAnalysis,
+  ]);
 
   // 空格键翻开卡片背面；R 键手动朗读当前单词（仅在显式按键时触发，绝不自动朗读）
   useEffect(() => {
