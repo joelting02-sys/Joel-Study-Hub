@@ -165,18 +165,29 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android NDK and Build Tools
+      - name: Setup Android SDK, NDK & Build Tools
+        shell: bash
         run: |
-          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f | head -n 1)
+          fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "sdkmanager not found under $SDK_DIR" >&2
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$SDK_DIR/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Resolve release tag and version
         id: tag
         shell: bash
         run: |
-          PKG_VER=$(node -p "require('./package.json').version")
+          PKG_VER=$(python3 -c "import json; print(json.load(open('package.json'))['version'])")
           DEFAULT_TAG="v${PKG_VER}"
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.release_tag }}" ]; then
             TAG_NAME="${{ inputs.release_tag }}"
@@ -204,21 +215,32 @@ jobs:
       - name: Patch AndroidManifest.xml and gradle.properties for LAN HTTP sync and Camera
         shell: bash
         run: |
-          MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
-          if ! grep -q "android.permission.CAMERA" "$MANIFEST"; then
-            sed -i 's|<application |<uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <application |' "$MANIFEST"
-          fi
-          if ! grep -q "usesCleartextTraffic" "$MANIFEST"; then
-            sed -i 's|<application |<application android:usesCleartextTraffic="true" |' "$MANIFEST"
-          fi
-          PROPS="src-tauri/gen/android/gradle.properties"
-          if ! grep -q "android.proguard.failOnMissingFiles" "$PROPS"; then
-            printf '\nandroid.proguard.failOnMissingFiles=false\n' >> "$PROPS"
-          fi
+          python3 - <<'PY'
+          from pathlib import Path
+          manifest = Path("src-tauri/gen/android/app/src/main/AndroidManifest.xml")
+          text = manifest.read_text(encoding="utf-8")
+          if "android.permission.CAMERA" not in text:
+              text = text.replace(
+                  "<application",
+                  '<uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <application',
+                  1,
+              )
+          if "android:usesCleartextTraffic" not in text:
+              text = text.replace(
+                  "<application",
+                  '<application android:usesCleartextTraffic="true"',
+                  1,
+              )
+          manifest.write_text(text, encoding="utf-8")
+
+          props = Path("src-tauri/gen/android/gradle.properties")
+          pt = props.read_text(encoding="utf-8") if props.exists() else ""
+          if "android.proguard.failOnMissingFiles" not in pt:
+              props.write_text(pt.rstrip() + "\nandroid.proguard.failOnMissingFiles=false\n", encoding="utf-8")
+          PY
 
       - name: Build Tauri v2 Android APK (aarch64)
         env:
-          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
           STUDYHUB_GITHUB_REPO: ${{ github.repository }}
         run: npx --yes @tauri-apps/cli@2 android build --apk --target aarch64
 
