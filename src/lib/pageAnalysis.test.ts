@@ -511,6 +511,7 @@ test('isConjunctionMergedPhrase rejects and/or merged concepts while preserving 
 
   const sanitized = sanitizePageBlockAnalysis(
     {
+      id: 'b0',
       translation_zh: '融资租赁与租购之间有什么区别？',
       phrases: [
         { text: 'Leasing and Hire Purchase', meaning_zh: '租赁与租购' },
