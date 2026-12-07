@@ -588,4 +588,100 @@ pub struct AppUpdateState {
     pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repo_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_url: Option<String>,
+}
+
+// ==================== Desktop ↔ Mobile LAN QR Sync Models ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkInterfaceIp {
+    pub name: String,
+    pub ip: String,
+    pub recommended: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StartSyncServerInput {
+    #[serde(default)]
+    pub include_translation_config: Option<bool>,
+    #[serde(default)]
+    pub preferences_json: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncServerInfo {
+    pub running: bool,
+    pub port: u16,
+    pub token: String,
+    pub pair_code: String,
+    pub primary_ip: String,
+    pub candidate_ips: Vec<NetworkInterfaceIp>,
+    pub sync_url: String,
+    pub include_translation_config: bool,
+    pub synced_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_client_sync_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_summary: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeSyncPeerInput {
+    pub url: String,
+    #[serde(default)]
+    pub token: Option<String>,
+    #[serde(default)]
+    pub pair_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPeerInfo {
+    pub device_name: String,
+    pub app_version: String,
+    pub platform: String,
+    pub quiz_count: usize,
+    pub flashcard_count: usize,
+    pub vocab_count: usize,
+    pub result_count: usize,
+    pub dict_file_count: usize,
+    pub has_translation_cache: bool,
+    pub has_page_analysis_cache: bool,
+    pub include_translation_config: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncWithPeerInput {
+    pub url: String,
+    #[serde(default)]
+    pub token: Option<String>,
+    #[serde(default)]
+    pub pair_code: Option<String>,
+    pub mode: String,
+    #[serde(default)]
+    pub preferences_json: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncExchangeReport {
+    pub mode: String,
+    pub peer_device: String,
+    pub quizzes_count: usize,
+    pub flashcards_count: usize,
+    pub vocab_count: usize,
+    pub results_count: usize,
+    pub dict_files_synced: usize,
+    pub translation_cache_entries: usize,
+    pub page_analysis_entries: usize,
+    pub translation_config_synced: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferences_json: Option<serde_json::Value>,
+    pub summary: String,
 }

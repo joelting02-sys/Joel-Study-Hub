@@ -16,10 +16,16 @@ import type {
   FolderStatus,
   LookupResult,
   PageBlockAnalysis,
+  ProbeSyncPeerInput,
   QuizFile,
   QuizProgressFile,
   QuizResultFile,
   SaveTranslationConfigInput,
+  StartSyncServerInput,
+  SyncExchangeReport,
+  SyncPeerInfo,
+  SyncServerInfo,
+  SyncWithPeerInput,
   TranslateWordInput,
   TranslationApiStatus,
   TtsAudioInput,
@@ -38,7 +44,8 @@ export interface StudyHubEventPayload {
     | 'flashcards_updated'
     | 'inbox_merged'
     | 'dict_updated'
-    | 'results_updated';
+    | 'results_updated'
+    | 'sync_completed';
   message?: string;
   addedCount?: number;
 }
@@ -471,6 +478,98 @@ export const studyhubApi = {
       return invoke<{ ok: boolean; error?: string }>('open_releases_page');
     }
     return { ok: false, error: '仅桌面客户端支持直接打开外部浏览器' };
+  },
+
+  async openUpdateDownloadUrl(): Promise<{ ok: boolean; error?: string }> {
+    if (isTauriDesktop()) {
+      return invoke<{ ok: boolean; error?: string }>('open_update_download_url');
+    }
+    return { ok: false, error: '仅客户端支持打开安装包下载链接' };
+  },
+
+  async startSyncServer(input: StartSyncServerInput = {}): Promise<SyncServerInfo> {
+    if (isTauriDesktop()) {
+      return invoke<SyncServerInfo>('start_sync_server', { input });
+    }
+    throw new Error('仅桌面客户端支持开启局域网扫码同步服务');
+  },
+
+  async stopSyncServer(): Promise<SyncServerInfo> {
+    if (isTauriDesktop()) {
+      return invoke<SyncServerInfo>('stop_sync_server');
+    }
+    return {
+      running: false,
+      port: 0,
+      token: '',
+      pairCode: '',
+      primaryIp: '',
+      candidateIps: [],
+      syncUrl: '',
+      includeTranslationConfig: false,
+      syncedCount: 0,
+    };
+  },
+
+  async getSyncServerStatus(): Promise<SyncServerInfo> {
+    if (isTauriDesktop()) {
+      return invoke<SyncServerInfo>('get_sync_server_status');
+    }
+    return {
+      running: false,
+      port: 0,
+      token: '',
+      pairCode: '',
+      primaryIp: '',
+      candidateIps: [],
+      syncUrl: '',
+      includeTranslationConfig: false,
+      syncedCount: 0,
+    };
+  },
+
+  async updateSyncServerOptions(input: StartSyncServerInput): Promise<SyncServerInfo> {
+    if (isTauriDesktop()) {
+      return invoke<SyncServerInfo>('update_sync_server_options', { input });
+    }
+    return this.getSyncServerStatus();
+  },
+
+  async probeSyncPeer(input: ProbeSyncPeerInput): Promise<SyncPeerInfo> {
+    if (isTauriDesktop()) {
+      return invoke<SyncPeerInfo>('probe_sync_peer', { input });
+    }
+    throw new Error('仅客户端支持连接局域网同步');
+  },
+
+  async syncWithPeer(input: SyncWithPeerInput): Promise<SyncExchangeReport> {
+    if (isTauriDesktop()) {
+      return invoke<SyncExchangeReport>('sync_with_peer', { input });
+    }
+    throw new Error('仅客户端支持局域网双向同步');
+  },
+
+  subscribeSyncStatus(onStatus: (info: SyncServerInfo) => void): () => void {
+    if (isTauriDesktop()) {
+      let disposed = false;
+      let unlistenFn: (() => void) | null = null;
+      void listen<SyncServerInfo>('studyhub:sync-status', (evt) => {
+        if (!disposed && evt.payload) {
+          onStatus(evt.payload);
+        }
+      }).then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlistenFn = fn;
+        }
+      });
+      return () => {
+        disposed = true;
+        unlistenFn?.();
+      };
+    }
+    return () => {};
   },
 
   subscribeUpdateStatus(onUpdate: (state: AppUpdateState) => void): () => void {

@@ -52,11 +52,15 @@ test('Async Tauri commands in src-tauri/src/lib.rs avoid borrowed State<\'_, _> 
 test('Tauri events listened by frontend are emitted by Rust backend', () => {
   const apiSrc = fs.readFileSync(path.join(rootDir, 'src', 'api', 'studyhubApi.ts'), 'utf-8');
   const libRs = fs.readFileSync(path.join(rootDir, 'src-tauri', 'src', 'lib.rs'), 'utf-8');
+  const syncRs = fs.readFileSync(path.join(rootDir, 'src-tauri', 'src', 'sync.rs'), 'utf-8');
   const updaterRs = fs.readFileSync(path.join(rootDir, 'src-tauri', 'src', 'updater.rs'), 'utf-8');
-  const rustCombined = `${libRs}\n${updaterRs}`;
+  const rustCombined = `${libRs}\n${syncRs}\n${updaterRs}`;
 
   const listenedEvents = [...apiSrc.matchAll(/listen(?:<[^>]+>)?\(\s*'([^']+)'/g)].map((m) => m[1]);
-  assert.deepEqual(listenedEvents.sort(), ['studyhub:event', 'studyhub:update-status']);
+  assert.deepEqual(
+    listenedEvents.sort(),
+    ['studyhub:event', 'studyhub:sync-status', 'studyhub:update-status'],
+  );
 
   for (const evt of listenedEvents) {
     assert.ok(rustCombined.includes(`"${evt}"`), `Rust backend must emit event: ${evt}`);
@@ -104,6 +108,8 @@ test('GitHub Actions CI and Windows Release workflows verify Rust tests and SHA-
   assert.doesNotMatch(release, /node -e "/, 'Avoid inline node -e inside PowerShell due to quote escaping issues');
   assert.match(release, /STUDYHUB_GITHUB_REPO/);
   assert.match(release, /@tauri-apps\/cli@2 build --bundles nsis/);
+  assert.match(release, /@tauri-apps\/cli@2 android build --apk --target aarch64/);
+  assert.match(release, /StudyHub-Android-/);
   assert.match(release, /checksums\.txt/);
   assert.match(release, /make_latest:\s*true/);
   assert.match(release, /cargo test/);

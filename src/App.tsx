@@ -8,6 +8,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  Camera,
   ClipboardCheck,
   Download,
   Layers,
@@ -18,6 +19,7 @@ import {
   MousePointerClick,
   RotateCw,
   Settings,
+  Smartphone,
   Sun,
   X,
 } from 'lucide-react';
@@ -34,12 +36,14 @@ import type {
   QuizProgressFile,
   QuizResultFile,
   SaveTranslationConfigInput,
+  SyncExchangeReport,
   TranslationApiStatus,
   VocabEntry,
   VocabStatus,
 } from './types/studyhub';
 import { studyhubApi } from './api/studyhubApi';
 import { extractErrorMessage } from './lib/errors';
+import { isMobileClient, mergeSyncedPreferences } from './lib/syncLogic';
 import { buildVocabLookupMap, collectSortedSubjects, findVocabEntryForWord, formatDateYmd, getDueReviewWords, normalizeWordKey } from './lib/vocabLogic';
 import { normalizeQuizLayoutMode } from './lib/quizLogic';
 import { isDedicatedTranslationModel, mergeLookupEnrichment } from './lib/lookupHelpers';
@@ -89,6 +93,7 @@ import { FlashcardsView } from './components/FlashcardsView';
 import { VocabView } from './components/VocabView';
 import { ReviewView } from './components/ReviewView';
 import { SettingsView } from './components/SettingsView';
+import { SyncModal } from './components/SyncModal';
 
 type NavTab = 'quiz' | 'flashcards' | 'vocab' | 'review' | 'settings';
 
@@ -165,7 +170,11 @@ function loadPreferences(): AppPreferences {
     fontScale: 'normal',
     translationMode: 'auto_fallback',
     autoAddTranslatedVocab: false,
-    wordLookupTrigger: 'hover',
+    wordLookupTrigger:
+      typeof window !== 'undefined' &&
+      (window.matchMedia?.('(pointer: coarse)').matches || /android|iphone|ipad/i.test(navigator.userAgent))
+        ? 'click'
+        : 'hover',
     speechAccent: 'en-US',
     speechRate: 1,
     speechEngine: 'edge_neural',
@@ -204,9 +213,21 @@ export default function App() {
   const [updateState, setUpdateState] = useState<AppUpdateState | null>(null);
   const [updateRestartBusy, setUpdateRestartBusy] = useState(false);
   const [updateRestartError, setUpdateRestartError] = useState('');
+  const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
+  const [isCompactViewport, setIsCompactViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false,
+  );
 
+  useEffect(() => {
+    const onResize = () => setIsCompactViewport(window.innerWidth < 768);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const isMobileDevice = isMobileClient(folderStatus?.platform);
   const isUpdateModalOpen = Boolean(
-    updateState &&
+    !isMobileDevice &&
+      updateState &&
       (updateState.phase === 'downloading' ||
         updateState.phase === 'downloaded' ||
         updateState.phase === 'installing'),
@@ -398,6 +419,8 @@ export default function App() {
         void studyhubApi.getStatus().then(setFolderStatus).catch(() => {});
       } else if (data.type === 'dict_updated') {
         void studyhubApi.getStatus().then(setFolderStatus).catch(() => {});
+      } else if (data.type === 'sync_completed') {
+        void refreshAll();
       }
 
       if (data.message) {
@@ -1253,6 +1276,7 @@ export default function App() {
     activeTab === 'quiz' &&
     isQuizSessionActive &&
     preferences.quizLayoutMode === 'fill' &&
+    !isCompactViewport &&
     !loading;
 
   const wordLookupBehavior = useMemo(
@@ -1439,7 +1463,7 @@ export default function App() {
           }`}
         >
       {/* 移动端顶部导航栏 */}
-      <header className="fixed inset-x-0 top-0 z-30 flex h-14 items-center justify-between border-b border-slate-200 bg-white px-4 lg:hidden dark:border-slate-800 dark:bg-[#0F172A]">
+      <header className="safe-top fixed inset-x-0 top-0 z-30 flex min-h-14 items-center justify-between border-b border-slate-200 bg-white px-4 lg:hidden dark:border-slate-800 dark:bg-[#0F172A]">
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -1454,20 +1478,30 @@ export default function App() {
           </span>
         </div>
 
-        <button
-          type="button"
-          aria-label={preferences.theme === 'dark' ? '切换浅色模式' : '切换深色模式'}
-          onClick={() =>
-            updatePreferences({ theme: preferences.theme === 'dark' ? 'light' : 'dark' })
-          }
-          className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-        >
-          {preferences.theme === 'dark' ? (
-            <Sun className="h-5 w-5" />
-          ) : (
-            <Moon className="h-5 w-5" />
-          )}
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setIsSyncModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
+          >
+            {isMobileDevice ? <Camera className="h-3.5 w-3.5" /> : <Smartphone className="h-3.5 w-3.5" />}
+            <span>同步</span>
+          </button>
+          <button
+            type="button"
+            aria-label={preferences.theme === 'dark' ? '切换浅色模式' : '切换深色模式'}
+            onClick={() =>
+              updatePreferences({ theme: preferences.theme === 'dark' ? 'light' : 'dark' })
+            }
+            className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+          >
+            {preferences.theme === 'dark' ? (
+              <Sun className="h-5 w-5" />
+            ) : (
+              <Moon className="h-5 w-5" />
+            )}
+          </button>
+        </div>
       </header>
 
       {/* 移动端侧栏遮罩 */}
@@ -1538,8 +1572,26 @@ export default function App() {
           })}
         </nav>
 
-        {/* 底部查词方式与主题切换 */}
+        {/* 底部查词方式、扫码同步与主题切换 */}
         <div className="space-y-1 border-t border-slate-200 p-3 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => {
+              setMobileNavOpen(false);
+              setIsSyncModalOpen(true);
+            }}
+            className="flex w-full items-center justify-between rounded-lg px-3.5 py-2.5 text-sm font-medium text-blue-700 transition-colors hover:bg-blue-50 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-blue-300 dark:hover:bg-blue-950/50"
+          >
+            <span className="flex items-center gap-3">
+              {isMobileDevice ? (
+                <Camera className="h-4 w-4 shrink-0" />
+              ) : (
+                <Smartphone className="h-4 w-4 shrink-0" />
+              )}
+              <span>{isMobileDevice ? '扫码同步电脑' : '手机扫码同步'}</span>
+            </span>
+          </button>
+
           <button
             type="button"
             title="切换鼠标指到自动翻译 / 点击单词显示"
@@ -1585,9 +1637,30 @@ export default function App() {
         className={`min-w-0 flex-1 ${
           lockQuizViewport
             ? 'flex h-screen flex-col overflow-hidden px-4 pt-16 pb-3 sm:px-6 lg:px-6 lg:pt-4 lg:pb-4'
-            : 'px-4 pt-20 pb-16 sm:px-8 lg:px-10 lg:pt-8'
+            : 'px-4 pt-20 pb-24 sm:px-8 lg:px-10 lg:pt-8 lg:pb-16'
         }`}
       >
+        {isMobileDevice &&
+          !loading &&
+          quizzes.length === 0 &&
+          flashcards.length === 0 &&
+          words.length === 0 && (
+            <div className="mx-auto mb-5 flex max-w-5xl items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900 dark:border-blue-800/60 dark:bg-blue-950/40 dark:text-blue-100">
+              <div className="min-w-0">
+                <div className="font-semibold">手机端暂无学习资料</div>
+                <div className="text-xs text-blue-700 dark:text-blue-300">
+                  在电脑版点击左下角「手机扫码同步」，用手机一扫即可导入全部测验、闪卡与单词库。
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsSyncModalOpen(true)}
+                className="shrink-0 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 dark:bg-blue-500"
+              >
+                扫码同步
+              </button>
+            </div>
+          )}
         {liveBanner && (
           <div
             role="status"
@@ -1708,7 +1781,9 @@ export default function App() {
                 results={results}
                 preferences={preferences}
                 isDesktopClient={studyhubApi.isDesktopClient()}
+                isMobile={isMobileDevice}
                 updateState={updateState}
+                onOpenSyncModal={() => setIsSyncModalOpen(true)}
                 onCheckForUpdates={async () => {
                   const next = await studyhubApi.checkForUpdates();
                   setUpdateState(next);
@@ -1719,6 +1794,7 @@ export default function App() {
                 }}
                 onQuitAndInstall={() => studyhubApi.quitAndInstall()}
                 onOpenReleasesPage={() => studyhubApi.openReleasesPage()}
+                onOpenUpdateDownloadUrl={() => studyhubApi.openUpdateDownloadUrl()}
                 onUpdatePreferences={updatePreferences}
                 onChangeDataDir={handleChangeDataDir}
                 onPickDataDir={async () => {
@@ -1968,6 +2044,52 @@ export default function App() {
           </div>
         </div>
       )}
+      {/* 移动端底部导航栏（做题时隐藏以留出全屏作答空间） */}
+      {!(activeTab === 'quiz' && isQuizSessionActive) && (
+        <nav
+          aria-label="移动端底部导航"
+          className="safe-bottom fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-slate-200 bg-white/95 px-1 pt-1.5 backdrop-blur-xs lg:hidden dark:border-slate-800 dark:bg-[#0F172A]/95"
+        >
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-current={isActive ? 'page' : undefined}
+                onClick={() => selectNav(item.id)}
+                className={`flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium transition-colors ${
+                  isActive
+                    ? 'text-blue-600 dark:text-blue-400'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
+
+      {/* 电脑 ↔ 手机局域网扫码同步弹窗 */}
+      <SyncModal
+        open={isSyncModalOpen}
+        isMobile={isMobileDevice}
+        preferences={preferences}
+        onClose={() => setIsSyncModalOpen(false)}
+        onSyncSuccess={(report: SyncExchangeReport) => {
+          if (report.preferencesJson) {
+            setPreferences((prev) =>
+              mergeSyncedPreferences(prev, report.preferencesJson, isMobileDevice),
+            );
+          }
+          setLiveBanner(report.summary);
+          void refreshAll();
+        }}
+      />
+
       </div>
       </PageAnalysisContext.Provider>
     </WordLookupBehaviorContext.Provider>

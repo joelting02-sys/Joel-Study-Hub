@@ -9,6 +9,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Bot,
+  Camera,
   Check,
   CheckCircle2,
   Copy,
@@ -27,6 +28,7 @@ import {
   RefreshCw,
   RotateCw,
   Search,
+  Smartphone,
   Sparkles,
   Sun,
   Trash2,
@@ -72,11 +74,14 @@ interface SettingsViewProps {
   results: QuizResultFile[];
   preferences: AppPreferences;
   isDesktopClient: boolean;
+  isMobile: boolean;
   updateState: AppUpdateState | null;
+  onOpenSyncModal: () => void;
   onCheckForUpdates: () => Promise<void>;
   onDownloadUpdate: () => Promise<void>;
   onQuitAndInstall: () => Promise<{ ok: boolean }>;
   onOpenReleasesPage: () => Promise<{ ok: boolean; error?: string }>;
+  onOpenUpdateDownloadUrl: () => Promise<{ ok: boolean; error?: string }>;
   onUpdatePreferences: (patch: Partial<AppPreferences>) => void;
   onChangeDataDir: (dir: string) => Promise<void>;
   onPickDataDir: () => Promise<void>;
@@ -96,11 +101,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   results,
   preferences,
   isDesktopClient,
+  isMobile,
   updateState,
+  onOpenSyncModal,
   onCheckForUpdates,
   onDownloadUpdate,
   onQuitAndInstall,
   onOpenReleasesPage,
+  onOpenUpdateDownloadUrl,
   onUpdatePreferences,
   onChangeDataDir,
   onPickDataDir,
@@ -534,6 +542,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </p>
       </div>
 
+      {/* 电脑 ↔ 手机扫码同步 */}
+      <section
+        data-testid="settings-sync-section"
+        className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-blue-200 bg-blue-50/70 p-5 dark:border-blue-800/60 dark:bg-blue-950/30"
+      >
+        <div className="flex items-start gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white dark:bg-blue-500">
+            {isMobile ? <Camera className="h-5 w-5" /> : <Smartphone className="h-5 w-5" />}
+          </div>
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              {isMobile ? '从电脑扫码同步全部资料' : '手机扫码同步（局域网双向同步）'}
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+              {isMobile
+                ? '连接同一 Wi-Fi 下打开同步二维码的电脑版 StudyHub，一键同步测验、闪卡、词库、离线词典与翻译配置。'
+                : '生成一次性局域网二维码，手机 StudyHub 扫码即可全量双向合并测验、闪卡、词库、词典与 AI 缓存。'}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onOpenSyncModal}
+          className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+        >
+          {isMobile ? <Camera className="h-4 w-4" /> : <Smartphone className="h-4 w-4" />}
+          <span>{isMobile ? '立即扫码同步' : '打开同步二维码'}</span>
+        </button>
+      </section>
+
       {/* 软件更新（Rust 原生直连 GitHub Releases + SHA-256 校验） */}
       <section
         data-testid="settings-updater-section"
@@ -563,14 +601,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
 
             {updateState?.phase === 'available' ? (
-              <button
-                type="button"
-                onClick={() => void onDownloadUpdate()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
-              >
-                <Download className="h-4 w-4" />
-                <span>立即更新并重启 (v{updateState.latestVersion})</span>
-              </button>
+              isMobile ? (
+                <button
+                  type="button"
+                  onClick={() => void onOpenUpdateDownloadUrl()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+                >
+                  <Download className="h-4 w-4" />
+                  <span>下载最新 APK (v{updateState.latestVersion})</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void onDownloadUpdate()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+                >
+                  <Download className="h-4 w-4" />
+                  <span>立即更新并重启 (v{updateState.latestVersion})</span>
+                </button>
+              )
             ) : updateState?.phase === 'installing' ? (
               <button
                 type="button"
@@ -1711,12 +1760,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </h2>
           </div>
           <span className="text-xs text-slate-500 dark:text-slate-400">
-            {isDesktopClient
-              ? '运行模式：Windows 桌面客户端（Tauri v2 + Rust 原生 IPC，无 localhost）'
-              : '运行模式：在线预览（安装 Windows 客户端后为纯本地 Rust IPC）'}
+            {isMobile
+              ? '运行模式：Android 本地客户端（Tauri v2 + Rust 原生内核）'
+              : isDesktopClient
+                ? '运行模式：Windows 桌面客户端（Tauri v2 + Rust 原生 IPC，无 localhost）'
+                : '运行模式：在线预览（安装 Windows 客户端后为纯本地 Rust IPC）'}
           </span>
         </div>
 
+        {isMobile ? (
+          <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-900/50 dark:text-slate-300">
+            <div>手机端数据安全保存在应用私有存储目录，完全离线可用，可通过上方「立即扫码同步」与电脑版双向同步：</div>
+            <div className="mt-1 break-all font-mono text-[11px] text-slate-500 dark:text-slate-400">
+              {status?.dataDir || '应用内部 StudyHub 目录'}
+            </div>
+          </div>
+        ) : (
         <form onSubmit={(e) => void handleSaveDir(e)} className="space-y-3">
           <div className="space-y-1.5">
             <label
@@ -1773,6 +1832,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <p className="text-xs font-medium text-red-600 dark:text-red-400">{dirError}</p>
           )}
         </form>
+        )}
 
         {/* 文件夹实时状态概览 */}
         {status && (

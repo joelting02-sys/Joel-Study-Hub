@@ -81,8 +81,15 @@ pub struct StudyHubStorage {
 
 impl StudyHubStorage {
     pub fn new() -> Self {
-        let config_path = Self::resolve_config_path();
-        let data_dir = Self::resolve_initial_data_dir(&config_path);
+        Self::new_with_app_paths(None, None)
+    }
+
+    pub fn new_with_app_paths(
+        app_data_dir: Option<PathBuf>,
+        app_config_dir: Option<PathBuf>,
+    ) -> Self {
+        let config_path = Self::resolve_config_path_with(app_config_dir);
+        let data_dir = Self::resolve_initial_data_dir(&config_path, app_data_dir);
         let mut storage = Self {
             data_dir,
             config_path,
@@ -109,7 +116,14 @@ impl StudyHubStorage {
         storage
     }
 
-    fn resolve_config_path() -> PathBuf {
+    fn resolve_config_path_with(app_config_dir: Option<PathBuf>) -> PathBuf {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            if let Some(cfg) = app_config_dir {
+                return cfg.join("studyhub-config.json");
+            }
+        }
+        let _ = app_config_dir;
         if let Some(cfg) = dirs::config_dir() {
             return cfg.join("StudyHub").join("studyhub-config.json");
         }
@@ -132,7 +146,7 @@ impl StudyHubStorage {
         r"C:\Users\joelt\Documents\StudyHub".to_string()
     }
 
-    fn resolve_initial_data_dir(config_path: &Path) -> PathBuf {
+    fn resolve_initial_data_dir(config_path: &Path, app_data_dir: Option<PathBuf>) -> PathBuf {
         if let Ok(raw) = fs::read_to_string(config_path) {
             if let Ok(cfg) = serde_json::from_str::<SavedConfig>(&raw) {
                 let trimmed = cfg.data_dir.trim();
@@ -146,6 +160,13 @@ impl StudyHubStorage {
                 return PathBuf::from(env_dir.trim());
             }
         }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            if let Some(dir) = app_data_dir {
+                return dir.join("StudyHub");
+            }
+        }
+        let _ = app_data_dir;
         PathBuf::from(Self::default_windows_dir())
     }
 
@@ -880,6 +901,85 @@ impl StudyHubStorage {
         let text = serde_json::to_string_pretty(payload)
             .map_err(|e| format!("序列化页面预译缓存失败: {e}"))?;
         atomic_write_file(&path, &text)
+    }
+
+    pub fn write_vocab_file_public(&mut self, vocab: &VocabFile) -> Result<(), String> {
+        self.write_vocab_file(vocab)?;
+        self.touch_synced();
+        Ok(())
+    }
+
+    pub fn list_raw_subdir_files(&self, subdir: &str, exts: &[&str]) -> Vec<(String, String, u64)> {
+        let dir = self.data_dir.join(subdir);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()) else {
+                continue;
+            };
+            let lower = name.to_lowercase();
+            if lower.contains(".tmp.") || !exts.iter().any(|ext| lower.ends_with(ext)) {
+                continue;
+            }
+            if let Ok(content) = fs::read_to_string(&path) {
+                let modified_ms = fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                out.push((name, content, modified_ms));
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    pub fn write_raw_subdir_file(
+        &self,
+        subdir: &str,
+        filename: &str,
+        content: &str,
+        required_ext: &str,
+    ) -> Result<String, String> {
+        let final_name = sanitize_filename(filename, "item", required_ext);
+        let path = self.data_dir.join(subdir).join(&final_name);
+        atomic_write_file(&path, content)?;
+        Ok(final_name)
+    }
+
+    pub fn remove_missing_subdir_files(
+        &self,
+        subdir: &str,
+        keep_filenames: &std::collections::HashSet<String>,
+        exts: &[&str],
+    ) {
+        let dir = self.data_dir.join(subdir);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let lower = name.to_lowercase();
+            if lower.contains(".tmp.") || !exts.iter().any(|ext| lower.ends_with(ext)) {
+                continue;
+            }
+            if !keep_filenames.contains(name) {
+                let _ = fs::remove_file(&path);
+            }
+        }
     }
 }
 

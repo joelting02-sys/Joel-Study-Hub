@@ -113,6 +113,17 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
   const [updatedNotice, setUpdatedNotice] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [position, setPosition] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+  const [isBottomSheet, setIsBottomSheet] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false,
+  );
+
+  useEffect(() => {
+    const syncViewport = () => {
+      setIsBottomSheet(window.innerWidth < 640);
+    };
+    window.addEventListener('resize', syncViewport);
+    return () => window.removeEventListener('resize', syncViewport);
+  }, []);
 
   useEffect(() => {
     setManualMeaning('');
@@ -158,7 +169,7 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
       }
     };
 
-    const handlePointerDown = (e: MouseEvent) => {
+    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
       const target = e.target as HTMLElement | null;
       if (!target) return;
       if (cardRef.current && cardRef.current.contains(target)) return;
@@ -191,9 +202,11 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown, { passive: true });
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
     };
   }, [lookup, onClose]);
 
@@ -300,8 +313,20 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
       data-testid="word-lookup-popover"
       onMouseEnter={onMouseEnter}
       onMouseLeave={handleCardMouseLeave}
-      style={{ top: `${position.top}px`, left: `${position.left}px`, width: '360px' }}
-      className="fixed z-50 max-w-[calc(100vw-24px)] rounded-xl border border-slate-200 bg-white p-4 shadow-xl shadow-slate-900/10 dark:border-slate-700 dark:bg-[#131C31] dark:shadow-black/40"
+      style={
+        isBottomSheet
+          ? {
+              left: '8px',
+              right: '8px',
+              bottom: 'max(12px, env(safe-area-inset-bottom))',
+            }
+          : { top: `${position.top}px`, left: `${position.left}px`, width: '360px' }
+      }
+      className={
+        isBottomSheet
+          ? 'fixed z-50 max-h-[64vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl shadow-slate-900/20 dark:border-slate-700 dark:bg-[#131C31] dark:shadow-black/50'
+          : 'fixed z-50 max-w-[calc(100vw-24px)] rounded-xl border border-slate-200 bg-white p-4 shadow-xl shadow-slate-900/10 dark:border-slate-700 dark:bg-[#131C31] dark:shadow-black/40'
+      }
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">

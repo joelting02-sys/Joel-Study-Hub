@@ -227,6 +227,24 @@ fn write_stored_config(config_path: &Path, stored: &StoredTranslationConfig) -> 
     atomic_write_file(config_path, &json)
 }
 
+pub(crate) fn export_translation_config_value(config_path: &Path) -> Option<Value> {
+    let stored = read_stored_config(config_path);
+    if stored.profiles.is_empty() && stored.base_url.trim().is_empty() && stored.api_key.trim().is_empty() {
+        return None;
+    }
+    serde_json::to_value(&stored).ok()
+}
+
+pub(crate) fn import_translation_config_value(
+    config_path: &Path,
+    val: &Value,
+) -> Result<(), String> {
+    let parsed: StoredTranslationConfig =
+        serde_json::from_value(val.clone()).map_err(|e| format!("解析同步翻译配置失败: {e}"))?;
+    let normalized = normalize_stored_config(parsed);
+    write_stored_config(config_path, &normalized)
+}
+
 fn summarize_profile(profile: &StoredTranslationProfile) -> TranslationProfileSummary {
     let raw_base = profile.base_url.trim();
     let model = profile.model.trim().to_string();

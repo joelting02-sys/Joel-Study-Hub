@@ -1,6 +1,7 @@
 pub mod dictionary;
 pub mod models;
 pub mod storage;
+pub mod sync;
 pub mod translator;
 pub mod tts;
 pub mod updater;
@@ -10,16 +11,20 @@ use models::{
     ActionResult, AddVocabInput, AddVocabResponse, AnalyzePageInput, AnalyzePageResult,
     AppUpdateState, ExportMarkdownResponse, FetchModelsInput, FetchModelsResult,
     FlashcardsResponse, FolderStatus, ImportInboxResponse, ImportQuizResponse,
-    LookupOptionsInput, LookupResult, PickDataDirResponse, QuizFile, QuizResultFile,
-    QuizzesResponse, ResultsResponse, SaveResultResponse, SaveTranslationConfigInput,
-    StorageChangeEvent, TranslateWordInput, TranslationApiStatus, TtsAudioInput, TtsAudioResult,
-    UpdateVocabPatch, VocabFile, VocabInboxFile,
+    LookupOptionsInput, LookupResult, PickDataDirResponse, ProbeSyncPeerInput, QuizFile,
+    QuizResultFile, QuizzesResponse, ResultsResponse, SaveResultResponse,
+    SaveTranslationConfigInput, StartSyncServerInput, StorageChangeEvent, SyncExchangeReport,
+    SyncPeerInfo, SyncServerInfo, SyncWithPeerInput, TranslateWordInput, TranslationApiStatus,
+    TtsAudioInput, TtsAudioResult, UpdateVocabPatch, VocabFile, VocabInboxFile,
 };
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::time::{Duration, Instant};
 use storage::StudyHubStorage;
+use sync::SyncServerManager;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
@@ -27,14 +32,17 @@ use updater::UpdaterManager;
 
 struct AppState {
     storage: Arc<Mutex<StudyHubStorage>>,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     watcher: Mutex<Option<RecommendedWatcher>>,
     updater: Arc<UpdaterManager>,
+    sync_server: Arc<SyncServerManager>,
 }
 
 fn emit_storage_event(app: &AppHandle, event: StorageChangeEvent) {
     let _ = app.emit("studyhub:event", event);
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn restart_watcher(
     app: &AppHandle,
     storage: &Arc<Mutex<StudyHubStorage>>,
@@ -89,6 +97,7 @@ fn restart_watcher(
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[allow(clippy::too_many_arguments)]
 fn handle_fs_event(
     path: &Path,
@@ -182,7 +191,9 @@ fn set_data_dir(
     data_dir: String,
 ) -> Result<FolderStatus, String> {
     let status = state.storage.lock().unwrap().set_data_dir(&data_dir)?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     restart_watcher(&app, &state.storage, &state.watcher);
+    let _ = &state;
     emit_storage_event(
         &app,
         StorageChangeEvent {
@@ -246,6 +257,7 @@ async fn pick_data_dir(app: AppHandle) -> Result<PickDataDirResponse, String> {
         .lock()
         .unwrap()
         .set_data_dir(&selected_path.to_string_lossy())?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     restart_watcher(&app, &state.storage, &state.watcher);
 
     Ok(PickDataDirResponse {
@@ -600,6 +612,87 @@ fn open_releases_page(app: AppHandle, state: State<'_, AppState>) -> ActionResul
 }
 
 #[tauri::command]
+fn open_update_download_url(app: AppHandle, state: State<'_, AppState>) -> ActionResult {
+    let st = state.updater.get_state();
+    let url = st.download_url.or(st.repo_url);
+    let Some(url) = url else {
+        return ActionResult {
+            ok: false,
+            error: Some("未找到安装包下载地址".to_string()),
+        };
+    };
+    if !url.starts_with("https://github.com/") {
+        return ActionResult {
+            ok: false,
+            error: Some("无效的 GitHub 下载地址".to_string()),
+        };
+    }
+    match app.opener().open_url(url, None::<&str>) {
+        Ok(_) => ActionResult {
+            ok: true,
+            error: None,
+        },
+        Err(err) => ActionResult {
+            ok: false,
+            error: Some(err.to_string()),
+        },
+    }
+}
+
+// ==================== Desktop ↔ Mobile LAN QR Sync Commands ====================
+
+#[tauri::command]
+fn start_sync_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: Option<StartSyncServerInput>,
+) -> Result<SyncServerInfo, String> {
+    let version = app.package_info().version.to_string();
+    state.sync_server.start(
+        Some(app),
+        Arc::clone(&state.storage),
+        version,
+        input.unwrap_or_default(),
+    )
+}
+
+#[tauri::command]
+fn stop_sync_server(app: AppHandle, state: State<'_, AppState>) -> SyncServerInfo {
+    state.sync_server.stop(Some(&app))
+}
+
+#[tauri::command]
+fn get_sync_server_status(state: State<'_, AppState>) -> SyncServerInfo {
+    state.sync_server.get_status()
+}
+
+#[tauri::command]
+fn update_sync_server_options(
+    state: State<'_, AppState>,
+    input: StartSyncServerInput,
+) -> SyncServerInfo {
+    state.sync_server.update_options(input)
+}
+
+#[tauri::command]
+async fn probe_sync_peer(input: ProbeSyncPeerInput) -> Result<SyncPeerInfo, String> {
+    sync::probe_sync_peer_impl(input).await
+}
+
+#[tauri::command]
+async fn sync_with_peer(
+    app: AppHandle,
+    input: SyncWithPeerInput,
+) -> Result<SyncExchangeReport, String> {
+    let storage = {
+        let state = app.state::<AppState>();
+        Arc::clone(&state.storage)
+    };
+    let version = app.package_info().version.to_string();
+    sync::sync_with_peer_impl(Some(&app), &storage, &version, input).await
+}
+
+#[tauri::command]
 fn get_translation_cache(state: State<'_, AppState>) -> serde_json::Value {
     state.storage.lock().unwrap().read_translation_cache()
 }
@@ -664,21 +757,41 @@ fn save_page_analysis_cache(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_opener::init());
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    }
+
+    builder
         .setup(|app| {
             let version = app.package_info().version.to_string();
-            let storage = Arc::new(Mutex::new(StudyHubStorage::new()));
+            let app_data_dir = app.path().app_data_dir().ok();
+            let app_config_dir = app.path().app_config_dir().ok();
+            if let Ok(cache_dir) = app.path().app_cache_dir() {
+                tts::set_audio_cache_dir(cache_dir.join("audio_cache"));
+            }
+            let storage = Arc::new(Mutex::new(StudyHubStorage::new_with_app_paths(
+                app_data_dir,
+                app_config_dir,
+            )));
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             let watcher = Mutex::new(None);
             let updater = Arc::new(UpdaterManager::new(version));
+            let sync_server = Arc::new(SyncServerManager::new());
 
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             restart_watcher(app.handle(), &storage, &watcher);
 
             app.manage(AppState {
                 storage,
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 watcher,
                 updater,
+                sync_server,
             });
             Ok(())
         })
@@ -714,6 +827,13 @@ pub fn run() {
             download_update,
             quit_and_install,
             open_releases_page,
+            open_update_download_url,
+            start_sync_server,
+            stop_sync_server,
+            get_sync_server_status,
+            update_sync_server_options,
+            probe_sync_peer,
+            sync_with_peer,
             get_translation_cache,
             save_translation_cache,
             get_quiz_progress,

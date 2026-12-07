@@ -16,6 +16,11 @@ const BASE64_TABLE: &[u8; 64] =
 
 static TTS_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 static EDGE_TTS_CLIENT: OnceLock<EdgeTtsClient> = OnceLock::new();
+static CUSTOM_AUDIO_CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_audio_cache_dir(dir: PathBuf) {
+    let _ = CUSTOM_AUDIO_CACHE_DIR.set(dir);
+}
 
 fn edge_tts_client() -> Result<&'static EdgeTtsClient, String> {
     if let Some(client) = EDGE_TTS_CLIENT.get() {
@@ -158,6 +163,9 @@ pub fn sanitize_tts_text(raw: &str) -> Result<String, String> {
 }
 
 fn audio_cache_dir() -> PathBuf {
+    if let Some(dir) = CUSTOM_AUDIO_CACHE_DIR.get() {
+        return dir.clone();
+    }
     dirs::cache_dir()
         .or_else(dirs::data_local_dir)
         .unwrap_or_else(std::env::temp_dir)

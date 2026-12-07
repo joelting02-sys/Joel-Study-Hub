@@ -571,9 +571,60 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
 
     window.addEventListener('mousemove', handleWindowMouseMove);
     window.addEventListener('mouseup', handleWindowMouseUp);
+
+    const handleWindowTouchMove = (e: TouchEvent) => {
+      const session = dragSessionRef.current;
+      const container = containerRef.current;
+      const touch = e.touches[0];
+      if (!session || !container || !touch) return;
+
+      if (!session.active) {
+        const dist = Math.hypot(touch.clientX - session.startX, touch.clientY - session.startY);
+        if (dist > 10) {
+          if (session.longPressTimer !== null) {
+            window.clearTimeout(session.longPressTimer);
+            session.longPressTimer = null;
+          }
+          dragSessionRef.current = null;
+        }
+        return;
+      }
+
+      e.preventDefault();
+      const hit = findSelectableSpanAtPoint(container, touch.clientX, touch.clientY);
+      if (hit) {
+        session.currentStart = hit.start;
+        session.currentEnd = hit.end;
+        setDragRange({
+          start: Math.min(session.anchorStart, hit.start),
+          end: Math.max(session.anchorEnd, hit.end),
+        });
+      }
+    };
+
+    const handleWindowTouchEnd = () => {
+      const session = dragSessionRef.current;
+      if (!session) return;
+      if (!session.active) {
+        if (session.longPressTimer !== null) {
+          window.clearTimeout(session.longPressTimer);
+          session.longPressTimer = null;
+        }
+        dragSessionRef.current = null;
+        return;
+      }
+      handleWindowMouseUp();
+    };
+
+    window.addEventListener('touchmove', handleWindowTouchMove, { passive: false });
+    window.addEventListener('touchend', handleWindowTouchEnd);
+    window.addEventListener('touchcancel', handleWindowTouchEnd);
     return () => {
       window.removeEventListener('mousemove', handleWindowMouseMove);
       window.removeEventListener('mouseup', handleWindowMouseUp);
+      window.removeEventListener('touchmove', handleWindowTouchMove);
+      window.removeEventListener('touchend', handleWindowTouchEnd);
+      window.removeEventListener('touchcancel', handleWindowTouchEnd);
       const session = dragSessionRef.current;
       if (session?.longPressTimer !== null && session?.longPressTimer !== undefined) {
         window.clearTimeout(session.longPressTimer);
@@ -638,6 +689,44 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
     dragSessionRef.current = session;
   };
 
+  const handleContainerTouchStart = (e: React.TouchEvent<HTMLSpanElement>) => {
+    if (e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    const container = containerRef.current;
+    const targetSpan = (e.target as HTMLElement | null)?.closest('[data-select-start]') as HTMLElement | null;
+    if (!container || !targetSpan || !container.contains(targetSpan)) return;
+
+    const anchorStart = Number(targetSpan.getAttribute('data-select-start'));
+    const anchorEnd = Number(targetSpan.getAttribute('data-select-end'));
+    if (!Number.isFinite(anchorStart) || !Number.isFinite(anchorEnd)) return;
+
+    if (dragSessionRef.current?.longPressTimer !== null && dragSessionRef.current?.longPressTimer !== undefined) {
+      window.clearTimeout(dragSessionRef.current.longPressTimer);
+    }
+
+    const session: DragSession = {
+      button: 0,
+      anchorStart,
+      anchorEnd,
+      currentStart: anchorStart,
+      currentEnd: anchorEnd,
+      startX: touch.clientX,
+      startY: touch.clientY,
+      active: false,
+      longPressTimer: window.setTimeout(() => {
+        if (dragSessionRef.current !== session) return;
+        session.longPressTimer = null;
+        session.active = true;
+        window.getSelection()?.removeAllRanges();
+        setDragRange({
+          start: Math.min(session.anchorStart, session.currentStart),
+          end: Math.max(session.anchorEnd, session.currentEnd),
+        });
+      }, 280),
+    };
+    dragSessionRef.current = session;
+  };
+
   const handleContainerContextMenu = (e: React.MouseEvent<HTMLSpanElement>) => {
     const targetSpan = (e.target as HTMLElement | null)?.closest('[data-select-start]');
     if (targetSpan) {
@@ -650,8 +739,9 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
     <span
       ref={containerRef}
       onMouseDown={handleContainerMouseDown}
+      onTouchStart={handleContainerTouchStart}
       onContextMenu={handleContainerContextMenu}
-      className={`${className}${dragRange ? ' select-none' : ''}`}
+      className={`${className}${dragRange ? ' study-touch-select-active' : ''}`}
     >
       {segments.map((seg, idx) => {
         if (seg.type === 'separator') {

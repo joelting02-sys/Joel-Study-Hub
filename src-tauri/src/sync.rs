@@ -1,0 +1,1717 @@
+use crate::models::{
+    NetworkInterfaceIp, ProbeSyncPeerInput, StartSyncServerInput, StorageChangeEvent,
+    SyncExchangeReport, SyncPeerInfo, SyncServerInfo, SyncWithPeerInput, VocabEntry, VocabFile,
+};
+use crate::storage::StudyHubStorage;
+use crate::translator::{export_translation_config_value, import_translation_config_value};
+use crate::vocab::normalize_word_key;
+use chrono::Utc;
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Write};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncFileItem {
+    pub filename: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub modified_ms: u64,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub unchanged: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncBundle {
+    pub protocol_version: u32,
+    pub device_name: String,
+    pub app_version: String,
+    pub platform: String,
+    pub generated_at: String,
+    #[serde(default)]
+    pub quizzes: Vec<SyncFileItem>,
+    #[serde(default)]
+    pub flashcards: Vec<SyncFileItem>,
+    #[serde(default)]
+    pub results: Vec<SyncFileItem>,
+    #[serde(default)]
+    pub dict_files: Vec<SyncFileItem>,
+    pub vocab: VocabFile,
+    pub quiz_progress: Value,
+    pub translation_cache: Value,
+    pub page_analysis_cache: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_config: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferences: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncExchangeRequest {
+    mode: String,
+    #[serde(default)]
+    known_dict_hashes: HashMap<String, String>,
+    bundle: SyncBundle,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SyncApplyStats {
+    pub quizzes_count: usize,
+    pub flashcards_count: usize,
+    pub vocab_count: usize,
+    pub results_count: usize,
+    pub dict_files_synced: usize,
+    pub translation_cache_entries: usize,
+    pub page_analysis_entries: usize,
+    pub translation_config_synced: bool,
+}
+
+fn sha256_hex(text: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(text.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+pub fn gzip_compress(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder
+        .write_all(bytes)
+        .map_err(|e| format!("压缩同步数据失败: {e}"))?;
+    encoder
+        .finish()
+        .map_err(|e| format!("完成压缩同步数据失败: {e}"))
+}
+
+pub fn gzip_decompress(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut decoder = GzDecoder::new(bytes);
+    let mut out = Vec::new();
+    decoder
+        .read_to_end(&mut out)
+        .map_err(|e| format!("解压同步数据失败: {e}"))?;
+    Ok(out)
+}
+
+fn device_display_name() -> String {
+    if let Ok(name) = std::env::var("COMPUTERNAME") {
+        let trimmed = name.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Ok(name) = std::env::var("HOSTNAME") {
+        let trimmed = name.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    match std::env::consts::OS {
+        "android" => "Android 手机".to_string(),
+        "windows" => "Windows 电脑".to_string(),
+        other => format!("StudyHub ({other})"),
+    }
+}
+
+fn collect_sync_files(
+    storage: &StudyHubStorage,
+    subdir: &str,
+    exts: &[&str],
+    known_hashes: Option<&HashMap<String, String>>,
+) -> Vec<SyncFileItem> {
+    storage
+        .list_raw_subdir_files(subdir, exts)
+        .into_iter()
+        .map(|(filename, content, modified_ms)| {
+            let hash = sha256_hex(&content);
+            let unchanged = known_hashes
+                .and_then(|map| map.get(&filename))
+                .map(|known| known.eq_ignore_ascii_case(&hash))
+                .unwrap_or(false);
+            SyncFileItem {
+                filename,
+                content: if unchanged { None } else { Some(content) },
+                modified_ms,
+                sha256: hash,
+                unchanged,
+            }
+        })
+        .collect()
+}
+
+pub fn local_dict_hashes(storage: &StudyHubStorage) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for (name, content, _) in storage.list_raw_subdir_files("dict", &[".csv", ".json"]) {
+        map.insert(name, sha256_hex(&content));
+    }
+    map
+}
+
+pub fn build_local_bundle(
+    storage: &StudyHubStorage,
+    app_version: &str,
+    known_dict_hashes: Option<&HashMap<String, String>>,
+    include_translation_config: bool,
+    preferences: Option<Value>,
+) -> SyncBundle {
+    let quizzes = collect_sync_files(storage, "quizzes", &[".json"], None);
+    let flashcards = collect_sync_files(storage, "flashcards", &[".json"], None);
+    let results = collect_sync_files(storage, "results", &[".json"], None);
+    let dict_files = collect_sync_files(storage, "dict", &[".csv", ".json"], known_dict_hashes);
+    let vocab = storage.read_vocab_file();
+    let quiz_progress = storage.read_quiz_progress();
+    let translation_cache = storage.read_translation_cache();
+    let page_analysis_cache = storage.read_page_analysis_cache();
+    let translation_config = if include_translation_config {
+        export_translation_config_value(storage.config_path())
+    } else {
+        None
+    };
+
+    SyncBundle {
+        protocol_version: 1,
+        device_name: device_display_name(),
+        app_version: app_version.to_string(),
+        platform: std::env::consts::OS.to_string(),
+        generated_at: Utc::now().to_rfc3339(),
+        quizzes,
+        flashcards,
+        results,
+        dict_files,
+        vocab,
+        quiz_progress,
+        translation_cache,
+        page_analysis_cache,
+        translation_config,
+        preferences,
+    }
+}
+
+fn entry_richness_score(val: &Value) -> usize {
+    serde_json::to_string(val).map(|s| s.len()).unwrap_or(0)
+}
+
+fn merge_single_vocab_entry(local: &VocabEntry, remote: &VocabEntry) -> VocabEntry {
+    let mut merged = local.clone();
+    merged.lookup_count = local.lookup_count.max(remote.lookup_count);
+
+    let local_cached_at = local
+        .ai_cache
+        .as_ref()
+        .map(|c| c.cached_at.as_str())
+        .unwrap_or("");
+    let remote_cached_at = remote
+        .ai_cache
+        .as_ref()
+        .map(|c| c.cached_at.as_str())
+        .unwrap_or("");
+
+    if remote_cached_at > local_cached_at {
+        if let Some(rc) = &remote.ai_cache {
+            merged.ai_cache = Some(rc.clone());
+        }
+        if !remote.meaning_zh.trim().is_empty() {
+            merged.meaning_zh = remote.meaning_zh.clone();
+        }
+    } else if merged.ai_cache.is_none() && remote.ai_cache.is_some() {
+        merged.ai_cache = remote.ai_cache.clone();
+    }
+
+    if merged.meaning_zh.trim().is_empty()
+        || (remote.meaning_zh.trim().len() > merged.meaning_zh.trim().len()
+            && local_cached_at == remote_cached_at)
+    {
+        if !remote.meaning_zh.trim().is_empty() {
+            merged.meaning_zh = remote.meaning_zh.clone();
+        }
+    }
+    if merged.phonetic.trim().is_empty() && !remote.phonetic.trim().is_empty() {
+        merged.phonetic = remote.phonetic.clone();
+    }
+    if merged.pos.trim().is_empty() && !remote.pos.trim().is_empty() {
+        merged.pos = remote.pos.clone();
+    }
+    if merged.context.trim().is_empty() && !remote.context.trim().is_empty() {
+        merged.context = remote.context.clone();
+    }
+    if merged.source.trim().is_empty() && !remote.source.trim().is_empty() {
+        merged.source = remote.source.clone();
+    }
+    if (merged.subject.trim().is_empty() || merged.subject == "未分类")
+        && !remote.subject.trim().is_empty()
+        && remote.subject != "未分类"
+    {
+        merged.subject = remote.subject.clone();
+    }
+
+    if !remote.added_at.is_empty()
+        && (merged.added_at.is_empty() || remote.added_at < merged.added_at)
+    {
+        merged.added_at = remote.added_at.clone();
+    }
+
+    match (local.status.as_str(), remote.status.as_str()) {
+        ("learned", "learned") => {
+            merged.status = "learned".to_string();
+            let l_at = local.learned_at.as_deref().unwrap_or("");
+            let r_at = remote.learned_at.as_deref().unwrap_or("");
+            if r_at > l_at {
+                merged.learned_at = remote.learned_at.clone();
+            }
+        }
+        ("learned", _) => {
+            let l_at = local.learned_at.as_deref().unwrap_or("");
+            if !remote.added_at.is_empty() && l_at < remote.added_at.as_str() {
+                merged.status = remote.status.clone();
+                merged.learned_at = remote.learned_at.clone();
+            }
+        }
+        (_, "learned") => {
+            let r_at = remote.learned_at.as_deref().unwrap_or("");
+            if local.added_at.is_empty() || r_at >= local.added_at.as_str() {
+                merged.status = "learned".to_string();
+                merged.learned_at = remote.learned_at.clone();
+            }
+        }
+        _ => {}
+    }
+
+    if remote.review.interval_days > local.review.interval_days
+        || (remote.review.interval_days == local.review.interval_days
+            && remote.review.next_review > local.review.next_review)
+    {
+        merged.review = remote.review.clone();
+    }
+
+    merged
+}
+
+pub fn merge_vocab_files(local: &VocabFile, remote: &VocabFile) -> VocabFile {
+    let mut by_key: HashMap<String, usize> = HashMap::new();
+    let mut words: Vec<VocabEntry> = Vec::with_capacity(local.words.len() + remote.words.len());
+
+    for entry in &local.words {
+        let key = normalize_word_key(&entry.word);
+        if key.is_empty() {
+            continue;
+        }
+        if let Some(&idx) = by_key.get(&key) {
+            words[idx] = merge_single_vocab_entry(&words[idx], entry);
+        } else {
+            by_key.insert(key, words.len());
+            words.push(entry.clone());
+        }
+    }
+
+    for entry in &remote.words {
+        let key = normalize_word_key(&entry.word);
+        if key.is_empty() {
+            continue;
+        }
+        if let Some(&idx) = by_key.get(&key) {
+            words[idx] = merge_single_vocab_entry(&words[idx], entry);
+        } else {
+            by_key.insert(key, words.len());
+            words.push(entry.clone());
+        }
+    }
+
+    VocabFile { version: 1, words }
+}
+
+pub fn merge_quiz_progress_values(local: &Value, remote: &Value) -> Value {
+    let mut merged = Map::new();
+    if let Some(entries) = local.get("entries").and_then(|v| v.as_object()) {
+        for (k, v) in entries {
+            merged.insert(k.clone(), v.clone());
+        }
+    }
+    if let Some(entries) = remote.get("entries").and_then(|v| v.as_object()) {
+        for (k, r_val) in entries {
+            match merged.get(k) {
+                Some(l_val) => {
+                    let l_ts = l_val
+                        .get("updated_at")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let r_ts = r_val
+                        .get("updated_at")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if r_ts > l_ts {
+                        merged.insert(k.clone(), r_val.clone());
+                    }
+                }
+                None => {
+                    merged.insert(k.clone(), r_val.clone());
+                }
+            }
+        }
+    }
+    json!({
+        "version": 1,
+        "entries": Value::Object(merged),
+    })
+}
+
+pub fn merge_cache_map(local: &Value, remote: &Value, version: u64) -> Value {
+    let mut merged = Map::new();
+    if let Some(entries) = local.get("entries").and_then(|v| v.as_object()) {
+        for (k, v) in entries {
+            merged.insert(k.clone(), v.clone());
+        }
+    }
+    if let Some(entries) = remote.get("entries").and_then(|v| v.as_object()) {
+        for (k, r_val) in entries {
+            match merged.get(k) {
+                Some(l_val) => {
+                    let l_ts = l_val
+                        .get("cachedAt")
+                        .or_else(|| l_val.get("cached_at"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let r_ts = r_val
+                        .get("cachedAt")
+                        .or_else(|| r_val.get("cached_at"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if r_ts > l_ts
+                        || (r_ts == l_ts && entry_richness_score(r_val) > entry_richness_score(l_val))
+                    {
+                        merged.insert(k.clone(), r_val.clone());
+                    }
+                }
+                None => {
+                    merged.insert(k.clone(), r_val.clone());
+                }
+            }
+        }
+    }
+    json!({
+        "version": version,
+        "entries": Value::Object(merged),
+    })
+}
+
+fn count_entries(val: &Value) -> usize {
+    val.get("entries")
+        .and_then(|v| v.as_object())
+        .map(|m| m.len())
+        .unwrap_or(0)
+}
+
+pub fn apply_sync_bundle(
+    storage: &mut StudyHubStorage,
+    bundle: &SyncBundle,
+    mode: &str,
+    apply_translation_config: bool,
+) -> Result<SyncApplyStats, String> {
+    let overwrite = mode == "pull_only";
+    let mut stats = SyncApplyStats::default();
+
+    // 1. Quizzes
+    let local_quizzes: HashMap<String, (String, u64)> = storage
+        .list_raw_subdir_files("quizzes", &[".json"])
+        .into_iter()
+        .map(|(n, c, m)| (n, (sha256_hex(&c), m)))
+        .collect();
+    let mut keep_quizzes = HashSet::new();
+    for item in &bundle.quizzes {
+        keep_quizzes.insert(item.filename.clone());
+        let Some(content) = item.content.as_deref() else {
+            continue;
+        };
+        let should_write = if overwrite {
+            local_quizzes
+                .get(&item.filename)
+                .map(|(h, _)| h != &item.sha256)
+                .unwrap_or(true)
+        } else {
+            match local_quizzes.get(&item.filename) {
+                None => true,
+                Some((local_hash, local_ms)) => {
+                    local_hash != &item.sha256 && item.modified_ms >= *local_ms
+                }
+            }
+        };
+        if should_write {
+            storage.write_raw_subdir_file("quizzes", &item.filename, content, ".json")?;
+        }
+    }
+    if overwrite {
+        storage.remove_missing_subdir_files("quizzes", &keep_quizzes, &[".json"]);
+    }
+    stats.quizzes_count = storage.list_quizzes().len();
+
+    // 2. Flashcards
+    let local_flashcards: HashMap<String, (String, u64)> = storage
+        .list_raw_subdir_files("flashcards", &[".json"])
+        .into_iter()
+        .map(|(n, c, m)| (n, (sha256_hex(&c), m)))
+        .collect();
+    let mut keep_flashcards = HashSet::new();
+    for item in &bundle.flashcards {
+        keep_flashcards.insert(item.filename.clone());
+        let Some(content) = item.content.as_deref() else {
+            continue;
+        };
+        let should_write = if overwrite {
+            local_flashcards
+                .get(&item.filename)
+                .map(|(h, _)| h != &item.sha256)
+                .unwrap_or(true)
+        } else {
+            match local_flashcards.get(&item.filename) {
+                None => true,
+                Some((local_hash, local_ms)) => {
+                    local_hash != &item.sha256 && item.modified_ms >= *local_ms
+                }
+            }
+        };
+        if should_write {
+            storage.write_raw_subdir_file("flashcards", &item.filename, content, ".json")?;
+        }
+    }
+    if overwrite {
+        storage.remove_missing_subdir_files("flashcards", &keep_flashcards, &[".json"]);
+    }
+    stats.flashcards_count = storage.list_flashcards().len();
+
+    // 3. Results (union on merge, replace on pull_only)
+    let local_results: HashMap<String, String> = storage
+        .list_raw_subdir_files("results", &[".json"])
+        .into_iter()
+        .map(|(n, c, _)| (n, sha256_hex(&c)))
+        .collect();
+    let mut keep_results = HashSet::new();
+    for item in &bundle.results {
+        keep_results.insert(item.filename.clone());
+        let Some(content) = item.content.as_deref() else {
+            continue;
+        };
+        let should_write = match local_results.get(&item.filename) {
+            None => true,
+            Some(local_hash) => overwrite && local_hash != &item.sha256,
+        };
+        if should_write {
+            storage.write_raw_subdir_file("results", &item.filename, content, ".json")?;
+        }
+    }
+    if overwrite {
+        storage.remove_missing_subdir_files("results", &keep_results, &[".json"]);
+    }
+    stats.results_count = storage.list_results().len();
+
+    // 4. Dictionary files (skip unchanged files where content == None)
+    let local_dicts = local_dict_hashes(storage);
+    let mut keep_dicts = HashSet::new();
+    let mut dict_changed = false;
+    for item in &bundle.dict_files {
+        keep_dicts.insert(item.filename.clone());
+        if item.unchanged {
+            continue;
+        }
+        let Some(content) = item.content.as_deref() else {
+            continue;
+        };
+        let same_hash = local_dicts
+            .get(&item.filename)
+            .map(|h| h.eq_ignore_ascii_case(&item.sha256))
+            .unwrap_or(false);
+        if !same_hash {
+            let ext = if item.filename.to_lowercase().ends_with(".json") {
+                ".json"
+            } else {
+                ".csv"
+            };
+            storage.write_raw_subdir_file("dict", &item.filename, content, ext)?;
+            dict_changed = true;
+            stats.dict_files_synced += 1;
+        }
+    }
+    if overwrite {
+        let before = local_dicts.len();
+        storage.remove_missing_subdir_files("dict", &keep_dicts, &[".csv", ".json"]);
+        if local_dict_hashes(storage).len() != before {
+            dict_changed = true;
+        }
+    }
+    if dict_changed {
+        storage.load_external_dictionary();
+    }
+
+    // 5. Vocab
+    let next_vocab = if overwrite {
+        VocabFile {
+            version: 1,
+            words: bundle.vocab.words.clone(),
+        }
+    } else {
+        let local_vocab = storage.read_vocab_file();
+        merge_vocab_files(&local_vocab, &bundle.vocab)
+    };
+    stats.vocab_count = next_vocab.words.len();
+    storage.write_vocab_file_public(&next_vocab)?;
+
+    // 6. Quiz progress
+    let next_progress = if overwrite {
+        bundle.quiz_progress.clone()
+    } else {
+        let local_progress = storage.read_quiz_progress();
+        merge_quiz_progress_values(&local_progress, &bundle.quiz_progress)
+    };
+    storage.write_quiz_progress(&next_progress)?;
+
+    // 7. Translation cache
+    let next_trans_cache = if overwrite {
+        bundle.translation_cache.clone()
+    } else {
+        let local_cache = storage.read_translation_cache();
+        merge_cache_map(&local_cache, &bundle.translation_cache, 4)
+    };
+    stats.translation_cache_entries = count_entries(&next_trans_cache);
+    storage.write_translation_cache(&next_trans_cache)?;
+
+    // 8. Page analysis cache
+    let next_page_cache = if overwrite {
+        bundle.page_analysis_cache.clone()
+    } else {
+        let local_page = storage.read_page_analysis_cache();
+        merge_cache_map(&local_page, &bundle.page_analysis_cache, 1)
+    };
+    stats.page_analysis_entries = count_entries(&next_page_cache);
+    storage.write_page_analysis_cache(&next_page_cache)?;
+
+    // 9. Optional AI translation API config
+    if apply_translation_config {
+        if let Some(cfg_val) = &bundle.translation_config {
+            import_translation_config_value(storage.config_path(), cfg_val)?;
+            stats.translation_config_synced = true;
+        }
+    }
+
+    storage.touch_synced();
+    Ok(stats)
+}
+
+pub fn parse_sync_target(
+    raw_url: &str,
+    opt_token: Option<&str>,
+    opt_code: Option<&str>,
+) -> Result<(String, String), String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err("请输入或扫描电脑端的同步地址".to_string());
+    }
+    let has_scheme = trimmed.contains("://");
+    if has_scheme && !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("仅支持 http:// 或 https:// 局域网同步地址".to_string());
+    }
+    let with_scheme = if has_scheme {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    };
+    let parsed = Url::parse(&with_scheme).map_err(|_| "同步地址格式无效".to_string())?;
+    let scheme = parsed.scheme();
+    if scheme != "http" && scheme != "https" {
+        return Err("仅支持 http:// 或 https:// 局域网同步地址".to_string());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "同步地址缺少 IP 或主机名".to_string())?;
+    let base_url = match parsed.port() {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
+    };
+
+    let mut auth_secret = String::new();
+    for (k, v) in parsed.query_pairs() {
+        if (k == "token" || k == "code") && !v.trim().is_empty() {
+            auth_secret = v.trim().to_string();
+            break;
+        }
+    }
+    if auth_secret.is_empty() {
+        if let Some(tok) = opt_token.map(str::trim).filter(|s| !s.is_empty()) {
+            auth_secret = tok.to_string();
+        } else if let Some(code) = opt_code.map(str::trim).filter(|s| !s.is_empty()) {
+            auth_secret = code.to_string();
+        }
+    }
+    if auth_secret.is_empty() {
+        return Err("缺少配对码或同步令牌".to_string());
+    }
+    Ok((base_url, auth_secret))
+}
+
+fn build_sync_http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .connect_timeout(Duration::from_secs(6))
+        .build()
+        .map_err(|e| format!("初始化同步网络客户端失败: {e}"))
+}
+
+pub async fn probe_sync_peer_impl(input: ProbeSyncPeerInput) -> Result<SyncPeerInfo, String> {
+    let (base_url, secret) = parse_sync_target(
+        &input.url,
+        input.token.as_deref(),
+        input.pair_code.as_deref(),
+    )?;
+    let client = build_sync_http_client(8)?;
+    let resp = client
+        .get(format!("{base_url}/api/sync/ping"))
+        .header("X-Sync-Token", &secret)
+        .send()
+        .await
+        .map_err(|e| format!("无法连接电脑端（请确认同一 Wi-Fi 且防火墙放行）: {e}"))?;
+    if resp.status().as_u16() == 401 {
+        return Err("配对码或同步令牌不正确，请重新扫码或核对电脑端配对码".to_string());
+    }
+    if !resp.status().is_success() {
+        return Err(format!("电脑端返回错误 HTTP {}", resp.status().as_u16()));
+    }
+    resp.json::<SyncPeerInfo>()
+        .await
+        .map_err(|e| format!("解析电脑端信息失败: {e}"))
+}
+
+pub async fn sync_with_peer_impl(
+    app: Option<&AppHandle>,
+    storage: &Arc<Mutex<StudyHubStorage>>,
+    app_version: &str,
+    input: SyncWithPeerInput,
+) -> Result<SyncExchangeReport, String> {
+    let (base_url, secret) = parse_sync_target(
+        &input.url,
+        input.token.as_deref(),
+        input.pair_code.as_deref(),
+    )?;
+    let mode = if input.mode.trim() == "pull_only" {
+        "pull_only".to_string()
+    } else {
+        "merge".to_string()
+    };
+
+    let (known_dict_hashes, local_bundle) = {
+        let guard = storage.lock().unwrap();
+        let hashes = local_dict_hashes(&guard);
+        let bundle = if mode == "pull_only" {
+            SyncBundle {
+                protocol_version: 1,
+                device_name: device_display_name(),
+                app_version: app_version.to_string(),
+                platform: std::env::consts::OS.to_string(),
+                generated_at: Utc::now().to_rfc3339(),
+                quizzes: Vec::new(),
+                flashcards: Vec::new(),
+                results: Vec::new(),
+                dict_files: Vec::new(),
+                vocab: VocabFile {
+                    version: 1,
+                    words: Vec::new(),
+                },
+                quiz_progress: json!({ "version": 1, "entries": {} }),
+                translation_cache: json!({ "version": 4, "entries": {} }),
+                page_analysis_cache: json!({ "version": 1, "entries": {} }),
+                translation_config: None,
+                preferences: input.preferences_json.clone(),
+            }
+        } else {
+            build_local_bundle(
+                &guard,
+                app_version,
+                None,
+                false,
+                input.preferences_json.clone(),
+            )
+        };
+        (hashes, bundle)
+    };
+
+    let req_payload = SyncExchangeRequest {
+        mode: mode.clone(),
+        known_dict_hashes,
+        bundle: local_bundle,
+    };
+    let req_json = serde_json::to_vec(&req_payload)
+        .map_err(|e| format!("序列化本地同步包失败: {e}"))?;
+    let req_gz = gzip_compress(&req_json)?;
+
+    let client = build_sync_http_client(45)?;
+    let resp = client
+        .post(format!("{base_url}/api/sync/exchange"))
+        .header("X-Sync-Token", &secret)
+        .header("Content-Type", "application/json")
+        .header("Content-Encoding", "gzip")
+        .header("Accept-Encoding", "gzip")
+        .body(req_gz)
+        .send()
+        .await
+        .map_err(|e| format!("同步传输失败（请保持电脑端同步窗口开启）: {e}"))?;
+
+    if resp.status().as_u16() == 401 {
+        return Err("配对码或同步令牌已失效，请在电脑端重新打开扫码窗口".to_string());
+    }
+    if !resp.status().is_success() {
+        let code = resp.status().as_u16();
+        let err_txt = resp.text().await.unwrap_or_default();
+        return Err(format!("电脑端同步失败 (HTTP {code}): {err_txt}"));
+    }
+
+    let is_gzip = resp
+        .headers()
+        .get(reqwest::header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_lowercase().contains("gzip"))
+        .unwrap_or(false);
+    let raw_bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("读取电脑端同步包失败: {e}"))?;
+    let json_bytes = if is_gzip {
+        gzip_decompress(&raw_bytes)?
+    } else {
+        raw_bytes.to_vec()
+    };
+    let remote_bundle: SyncBundle = serde_json::from_slice(&json_bytes)
+        .map_err(|e| format!("解析电脑端同步包失败: {e}"))?;
+
+    let stats = {
+        let mut guard = storage.lock().unwrap();
+        apply_sync_bundle(&mut guard, &remote_bundle, &mode, true)?
+    };
+
+    let summary = format!(
+        "已同步 {} 套测验、{} 套闪卡、{} 个生词、{} 条成绩{}",
+        stats.quizzes_count,
+        stats.flashcards_count,
+        stats.vocab_count,
+        stats.results_count,
+        if stats.translation_config_synced {
+            "（含 AI 翻译配置）"
+        } else {
+            ""
+        }
+    );
+
+    if let Some(handle) = app {
+        let _ = handle.emit(
+            "studyhub:event",
+            StorageChangeEvent {
+                event_type: "sync_completed".to_string(),
+                message: Some(summary.clone()),
+                added_count: None,
+            },
+        );
+    }
+
+    Ok(SyncExchangeReport {
+        mode,
+        peer_device: remote_bundle.device_name,
+        quizzes_count: stats.quizzes_count,
+        flashcards_count: stats.flashcards_count,
+        vocab_count: stats.vocab_count,
+        results_count: stats.results_count,
+        dict_files_synced: stats.dict_files_synced,
+        translation_cache_entries: stats.translation_cache_entries,
+        page_analysis_entries: stats.page_analysis_entries,
+        translation_config_synced: stats.translation_config_synced,
+        preferences_json: remote_bundle.preferences,
+        summary,
+    })
+}
+
+// ==================== Desktop On-Demand LAN Sync Server ====================
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod desktop_server {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tiny_http::{Header, Method, Response, Server, StatusCode};
+
+    const RELEASE_LATEST_URL: &str =
+        "https://github.com/joelting02-sys/Joel-Study-Hub/releases/latest";
+
+    fn detect_default_route_ipv4() -> Option<Ipv4Addr> {
+        let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+        sock.connect("8.8.8.8:80").ok()?;
+        match sock.local_addr().ok()?.ip() {
+            IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_link_local() => Some(v4),
+            _ => None,
+        }
+    }
+
+    fn is_private_lan_v4(ip: Ipv4Addr) -> bool {
+        let o = ip.octets();
+        o[0] == 192 && o[1] == 168
+            || o[0] == 10
+            || (o[0] == 172 && (16..=31).contains(&o[1]))
+    }
+
+    pub fn discover_lan_ips() -> Vec<NetworkInterfaceIp> {
+        let default_ip = detect_default_route_ipv4();
+        let mut seen = HashSet::new();
+        let mut items: Vec<(u8, NetworkInterfaceIp)> = Vec::new();
+
+        if let Ok(ifas) = local_ip_address::list_afinet_netifas() {
+            for (name, ip) in ifas {
+                let IpAddr::V4(v4) = ip else {
+                    continue;
+                };
+                if v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() {
+                    continue;
+                }
+                let ip_str = v4.to_string();
+                if !seen.insert(ip_str.clone()) {
+                    continue;
+                }
+                let is_default = default_ip == Some(v4);
+                let lower_name = name.to_lowercase();
+                let is_virtual = lower_name.contains("vethernet")
+                    || lower_name.contains("vmware")
+                    || lower_name.contains("virtualbox")
+                    || lower_name.contains("hyper-v")
+                    || lower_name.contains("wsl")
+                    || lower_name.contains("docker")
+                    || lower_name.contains("tailscale")
+                    || lower_name.contains("zerotier")
+                    || lower_name.contains("clash")
+                    || lower_name.contains("tun");
+                let rank = if is_default {
+                    0
+                } else if !is_virtual && is_private_lan_v4(v4) {
+                    1
+                } else if is_private_lan_v4(v4) {
+                    2
+                } else {
+                    3
+                };
+                items.push((
+                    rank,
+                    NetworkInterfaceIp {
+                        name,
+                        ip: ip_str,
+                        recommended: is_default,
+                    },
+                ));
+            }
+        }
+
+        if let Some(def) = default_ip {
+            let def_str = def.to_string();
+            if seen.insert(def_str.clone()) {
+                items.push((
+                    0,
+                    NetworkInterfaceIp {
+                        name: "默认局域网".to_string(),
+                        ip: def_str,
+                        recommended: true,
+                    },
+                ));
+            }
+        }
+
+        items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.ip.cmp(&b.1.ip)));
+        let mut out: Vec<NetworkInterfaceIp> = items.into_iter().map(|(_, x)| x).collect();
+        if let Some(first) = out.first_mut() {
+            if !out.iter().any(|x| x.recommended) {
+                first.recommended = true;
+            }
+        }
+        out
+    }
+
+    struct ActiveSyncServer {
+        server: Arc<Server>,
+        stop_flag: Arc<AtomicBool>,
+        info: SyncServerInfo,
+        include_translation_config: bool,
+        preferences_json: Option<Value>,
+    }
+
+    pub struct SyncServerManager {
+        active: Mutex<Option<ActiveSyncServer>>,
+    }
+
+    impl SyncServerManager {
+        pub fn new() -> Self {
+            Self {
+                active: Mutex::new(None),
+            }
+        }
+
+        pub fn get_status(&self) -> SyncServerInfo {
+            let guard = self.active.lock().unwrap();
+            match &*guard {
+                Some(s) => s.info.clone(),
+                None => SyncServerInfo::default(),
+            }
+        }
+
+        pub fn update_options(&self, input: StartSyncServerInput) -> SyncServerInfo {
+            let mut guard = self.active.lock().unwrap();
+            if let Some(s) = guard.as_mut() {
+                if let Some(inc) = input.include_translation_config {
+                    s.include_translation_config = inc;
+                    s.info.include_translation_config = inc;
+                }
+                if input.preferences_json.is_some() {
+                    s.preferences_json = input.preferences_json;
+                }
+                return s.info.clone();
+            }
+            SyncServerInfo::default()
+        }
+
+        pub fn stop(&self, app: Option<&AppHandle>) -> SyncServerInfo {
+            let taken = {
+                let mut guard = self.active.lock().unwrap();
+                guard.take()
+            };
+            if let Some(s) = taken {
+                s.stop_flag.store(true, Ordering::SeqCst);
+                s.server.unblock();
+            }
+            let info = SyncServerInfo::default();
+            if let Some(handle) = app {
+                let _ = handle.emit("studyhub:sync-status", &info);
+            }
+            info
+        }
+
+        pub fn start(
+            self: &Arc<Self>,
+            app: Option<AppHandle>,
+            storage: Arc<Mutex<StudyHubStorage>>,
+            app_version: String,
+            input: StartSyncServerInput,
+        ) -> Result<SyncServerInfo, String> {
+            {
+                let mut guard = self.active.lock().unwrap();
+                if let Some(existing) = guard.as_mut() {
+                    if let Some(inc) = input.include_translation_config {
+                        existing.include_translation_config = inc;
+                        existing.info.include_translation_config = inc;
+                    }
+                    if input.preferences_json.is_some() {
+                        existing.preferences_json = input.preferences_json;
+                    }
+                    return Ok(existing.info.clone());
+                }
+            }
+
+            let candidate_ips = discover_lan_ips();
+            let primary_ip = candidate_ips
+                .first()
+                .map(|x| x.ip.clone())
+                .unwrap_or_else(|| "127.0.0.1".to_string());
+
+            let server = Arc::new(
+                Server::http("0.0.0.0:0")
+                    .map_err(|e| format!("启动局域网同步服务失败: {e}"))?,
+            );
+            let port = server
+                .server_addr()
+                .to_ip()
+                .map(|a| a.port())
+                .ok_or_else(|| "无法获取同步服务端口".to_string())?;
+
+            let token = Uuid::new_v4().simple().to_string();
+            let raw_num = u32::from_le_bytes(
+                Uuid::new_v4().as_bytes()[0..4]
+                    .try_into()
+                    .unwrap_or([1, 2, 3, 4]),
+            );
+            let pair_code = format!("{:06}", raw_num % 1_000_000);
+            let include_translation_config = input.include_translation_config.unwrap_or(true);
+            let sync_url = format!("http://{primary_ip}:{port}/sync?token={token}");
+
+            let info = SyncServerInfo {
+                running: true,
+                port,
+                token: token.clone(),
+                pair_code: pair_code.clone(),
+                primary_ip,
+                candidate_ips,
+                sync_url,
+                include_translation_config,
+                synced_count: 0,
+                last_client_sync_at: None,
+                last_summary: None,
+            };
+
+            let stop_flag = Arc::new(AtomicBool::new(false));
+            {
+                let mut guard = self.active.lock().unwrap();
+                *guard = Some(ActiveSyncServer {
+                    server: Arc::clone(&server),
+                    stop_flag: Arc::clone(&stop_flag),
+                    info: info.clone(),
+                    include_translation_config,
+                    preferences_json: input.preferences_json,
+                });
+            }
+
+            if let Some(handle) = &app {
+                let _ = handle.emit("studyhub:sync-status", &info);
+            }
+
+            let manager_ref = Arc::clone(self);
+            let server_ref = Arc::clone(&server);
+            let stop_ref = Arc::clone(&stop_flag);
+            let started_at = std::time::Instant::now();
+
+            std::thread::spawn(move || {
+                while !stop_ref.load(Ordering::SeqCst) {
+                    if started_at.elapsed() > Duration::from_secs(30 * 60) {
+                        break;
+                    }
+                    match server_ref.recv_timeout(Duration::from_millis(500)) {
+                        Ok(Some(req)) => {
+                            handle_http_request(
+                                req,
+                                &manager_ref,
+                                &storage,
+                                &app_version,
+                                app.as_ref(),
+                            );
+                        }
+                        Ok(None) => continue,
+                        Err(_) => break,
+                    }
+                }
+                let mut guard = manager_ref.active.lock().unwrap();
+                if guard
+                    .as_ref()
+                    .map(|a| Arc::ptr_eq(&a.server, &server_ref))
+                    .unwrap_or(false)
+                {
+                    *guard = None;
+                    if let Some(handle) = &app {
+                        let _ = handle.emit("studyhub:sync-status", SyncServerInfo::default());
+                    }
+                }
+            });
+
+            Ok(info)
+        }
+    }
+
+    fn header_value(req: &tiny_http::Request, name: &str) -> Option<String> {
+        req.headers()
+            .iter()
+            .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
+            .map(|h| h.value.as_str().to_string())
+    }
+
+    fn extract_query_param(url: &str, key: &str) -> Option<String> {
+        let (_, query) = url.split_once('?')?;
+        for pair in query.split('&') {
+            let (k, v) = pair.split_once('=')?;
+            if k == key && !v.trim().is_empty() {
+                return Some(v.trim().to_string());
+            }
+        }
+        None
+    }
+
+    fn is_authorized(req: &tiny_http::Request, token: &str, pair_code: &str) -> bool {
+        let candidate = header_value(req, "X-Sync-Token")
+            .or_else(|| extract_query_param(req.url(), "token"))
+            .or_else(|| extract_query_param(req.url(), "code"));
+        match candidate {
+            Some(c) => {
+                let trimmed = c.trim();
+                !trimmed.is_empty() && (trimmed == token || trimmed == pair_code)
+            }
+            None => false,
+        }
+    }
+
+    fn json_response(status: u16, body: Vec<u8>, gzipped: bool) -> Response<std::io::Cursor<Vec<u8>>> {
+        let mut resp = Response::from_data(body).with_status_code(StatusCode(status));
+        if let Ok(h) = Header::from_bytes("Content-Type", "application/json; charset=utf-8") {
+            resp.add_header(h);
+        }
+        if gzipped {
+            if let Ok(h) = Header::from_bytes("Content-Encoding", "gzip") {
+                resp.add_header(h);
+            }
+        }
+        resp
+    }
+
+    fn handle_http_request(
+        mut req: tiny_http::Request,
+        manager: &Arc<SyncServerManager>,
+        storage: &Arc<Mutex<StudyHubStorage>>,
+        app_version: &str,
+        app: Option<&AppHandle>,
+    ) {
+        let path = req.url().split('?').next().unwrap_or("/");
+        let (token, pair_code, include_cfg, prefs, port, primary_ip) = {
+            let guard = manager.active.lock().unwrap();
+            let Some(active) = &*guard else {
+                let _ = req.respond(json_response(
+                    503,
+                    br#"{"error":"sync server stopped"}"#.to_vec(),
+                    false,
+                ));
+                return;
+            };
+            (
+                active.info.token.clone(),
+                active.info.pair_code.clone(),
+                active.include_translation_config,
+                active.preferences_json.clone(),
+                active.info.port,
+                active.info.primary_ip.clone(),
+            )
+        };
+
+        if !is_authorized(&req, &token, &pair_code) {
+            let _ = req.respond(json_response(
+                401,
+                br#"{"error":"unauthorized"}"#.to_vec(),
+                false,
+            ));
+            return;
+        }
+
+        if req.method() == &Method::Get && path == "/sync" {
+            let status = storage.lock().unwrap().get_status();
+            let html = format!(
+                r#"<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Joel Study Hub 手机同步</title>
+<style>
+body{{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#f8fafc;color:#0f172a;margin:0;padding:20px}}
+.card{{max-width:460px;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:20px;box-shadow:0 4px 20px rgba(15,23,42,.06)}}
+h1{{font-size:20px;margin:0 0 8px}}
+.muted{{color:#475569;font-size:14px;line-height:1.6}}
+.box{{background:#f1f5f9;border-radius:12px;padding:12px 14px;margin:14px 0;font-family:ui-monospace,monospace;font-size:15px}}
+.btn{{display:block;text-align:center;background:#2563eb;color:#fff;text-decoration:none;padding:12px 16px;border-radius:12px;font-weight:600;margin-top:12px}}
+</style>
+</head>
+<body>
+<div class="card">
+<h1>Joel Study Hub 手机同步</h1>
+<p class="muted">请打开手机上的 <strong>StudyHub App → 扫码同步</strong> 扫描电脑端二维码；若尚未安装手机版，可先下载 Android APK。</p>
+<div class="box">
+<div>电脑地址：{primary_ip}:{port}</div>
+<div>配对码：<strong>{pair_code}</strong></div>
+<div>资料统计：{quiz_count} 测验 · {fc_count} 闪卡 · {vocab_count} 生词</div>
+</div>
+<a class="btn" href="{RELEASE_LATEST_URL}">下载最新 Android 手机版 (.apk)</a>
+</div>
+</body>
+</html>"#,
+                quiz_count = status.quiz_count,
+                fc_count = status.flashcard_deck_count,
+                vocab_count = status.vocab_count,
+            );
+            let mut resp = Response::from_string(html).with_status_code(StatusCode(200));
+            if let Ok(h) = Header::from_bytes("Content-Type", "text/html; charset=utf-8") {
+                resp.add_header(h);
+            }
+            let _ = req.respond(resp);
+            return;
+        }
+
+        if req.method() == &Method::Get && path == "/api/sync/ping" {
+            let guard = storage.lock().unwrap();
+            let status = guard.get_status();
+            let dict_count = guard
+                .list_raw_subdir_files("dict", &[".csv", ".json"])
+                .len();
+            let has_tc = count_entries(&guard.read_translation_cache()) > 0;
+            let has_pa = count_entries(&guard.read_page_analysis_cache()) > 0;
+            drop(guard);
+
+            let peer = SyncPeerInfo {
+                device_name: device_display_name(),
+                app_version: app_version.to_string(),
+                platform: std::env::consts::OS.to_string(),
+                quiz_count: status.quiz_count,
+                flashcard_count: status.flashcard_deck_count,
+                vocab_count: status.vocab_count,
+                result_count: status.result_count,
+                dict_file_count: dict_count,
+                has_translation_cache: has_tc,
+                has_page_analysis_cache: has_pa,
+                include_translation_config: include_cfg,
+            };
+            let body = serde_json::to_vec(&peer).unwrap_or_else(|_| b"{}".to_vec());
+            let _ = req.respond(json_response(200, body, false));
+            return;
+        }
+
+        if req.method() == &Method::Post && path == "/api/sync/exchange" {
+            let is_req_gzip = header_value(&req, "Content-Encoding")
+                .map(|s| s.to_lowercase().contains("gzip"))
+                .unwrap_or(false);
+            let accept_gzip = header_value(&req, "Accept-Encoding")
+                .map(|s| s.to_lowercase().contains("gzip"))
+                .unwrap_or(false);
+
+            let mut raw_body = Vec::new();
+            if let Err(err) = req.as_reader().read_to_end(&mut raw_body) {
+                let _ = req.respond(json_response(
+                    400,
+                    format!(r#"{{"error":"读取请求体失败: {err}"}}"#).into_bytes(),
+                    false,
+                ));
+                return;
+            }
+            let json_bytes = if is_req_gzip {
+                match gzip_decompress(&raw_body) {
+                    Ok(b) => b,
+                    Err(err) => {
+                        let _ = req.respond(json_response(
+                            400,
+                            format!(r#"{{"error":"{err}"}}"#).into_bytes(),
+                            false,
+                        ));
+                        return;
+                    }
+                }
+            } else {
+                raw_body
+            };
+
+            let exchange_req: SyncExchangeRequest = match serde_json::from_slice(&json_bytes) {
+                Ok(v) => v,
+                Err(err) => {
+                    let _ = req.respond(json_response(
+                        400,
+                        format!(r#"{{"error":"无效的同步请求格式: {err}"}}"#).into_bytes(),
+                        false,
+                    ));
+                    return;
+                }
+            };
+
+            let (post_merge_bundle, summary) = {
+                let mut guard = storage.lock().unwrap();
+                if exchange_req.mode != "pull_only" {
+                    if let Err(err) =
+                        apply_sync_bundle(&mut guard, &exchange_req.bundle, "merge", false)
+                    {
+                        let _ = req.respond(json_response(
+                            500,
+                            format!(r#"{{"error":"{err}"}}"#).into_bytes(),
+                            false,
+                        ));
+                        return;
+                    }
+                }
+                let out_bundle = build_local_bundle(
+                    &guard,
+                    app_version,
+                    Some(&exchange_req.known_dict_hashes),
+                    include_cfg,
+                    prefs,
+                );
+                let summary = format!(
+                    "已与 {} 完成同步（{} 测验 · {} 闪卡 · {} 生词 · {} 成绩）",
+                    exchange_req.bundle.device_name,
+                    out_bundle.quizzes.len(),
+                    out_bundle.flashcards.len(),
+                    out_bundle.vocab.words.len(),
+                    out_bundle.results.len(),
+                );
+                (out_bundle, summary)
+            };
+
+            let mut out_bytes = match serde_json::to_vec(&post_merge_bundle) {
+                Ok(b) => b,
+                Err(err) => {
+                    let _ = req.respond(json_response(
+                        500,
+                        format!(r#"{{"error":"序列化同步响应失败: {err}"}}"#).into_bytes(),
+                        false,
+                    ));
+                    return;
+                }
+            };
+            let mut resp_gzipped = false;
+            if accept_gzip {
+                if let Ok(gz) = gzip_compress(&out_bytes) {
+                    out_bytes = gz;
+                    resp_gzipped = true;
+                }
+            }
+
+            let updated_info = {
+                let mut guard = manager.active.lock().unwrap();
+                if let Some(active) = guard.as_mut() {
+                    active.info.synced_count += 1;
+                    active.info.last_client_sync_at = Some(Utc::now().to_rfc3339());
+                    active.info.last_summary = Some(summary.clone());
+                    Some(active.info.clone())
+                } else {
+                    None
+                }
+            };
+
+            if let Some(handle) = app {
+                if let Some(info) = updated_info {
+                    let _ = handle.emit("studyhub:sync-status", &info);
+                }
+                let _ = handle.emit(
+                    "studyhub:event",
+                    StorageChangeEvent {
+                        event_type: "sync_completed".to_string(),
+                        message: Some(summary),
+                        added_count: None,
+                    },
+                );
+            }
+
+            let _ = req.respond(json_response(200, out_bytes, resp_gzipped));
+            return;
+        }
+
+        let _ = req.respond(json_response(
+            404,
+            br#"{"error":"not found"}"#.to_vec(),
+            false,
+        ));
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod desktop_server {
+    use super::*;
+
+    pub struct SyncServerManager;
+
+    impl SyncServerManager {
+        pub fn new() -> Self {
+            Self
+        }
+
+        pub fn get_status(&self) -> SyncServerInfo {
+            SyncServerInfo::default()
+        }
+
+        pub fn update_options(&self, _input: StartSyncServerInput) -> SyncServerInfo {
+            SyncServerInfo::default()
+        }
+
+        pub fn stop(&self, _app: Option<&AppHandle>) -> SyncServerInfo {
+            SyncServerInfo::default()
+        }
+
+        pub fn start(
+            self: &Arc<Self>,
+            _app: Option<AppHandle>,
+            _storage: Arc<Mutex<StudyHubStorage>>,
+            _app_version: String,
+            _input: StartSyncServerInput,
+        ) -> Result<SyncServerInfo, String> {
+            Err("仅桌面端支持开启局域网扫码同步服务，手机端请使用「扫码同步」连接电脑".to_string())
+        }
+    }
+}
+
+pub use desktop_server::SyncServerManager;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{QuizQuestion, VocabAiCache, VocabReview};
+    use tempfile::tempdir;
+
+    fn sample_vocab_entry(word: &str, meaning: &str, status: &str) -> VocabEntry {
+        VocabEntry {
+            id: Uuid::new_v4().to_string(),
+            word: word.to_string(),
+            meaning_zh: meaning.to_string(),
+            phonetic: String::new(),
+            pos: String::new(),
+            context: String::new(),
+            source: "quiz".to_string(),
+            subject: "ICT".to_string(),
+            status: status.to_string(),
+            added_at: "2026-12-01T00:00:00Z".to_string(),
+            learned_at: None,
+            lookup_count: 1,
+            review: VocabReview {
+                next_review: "2026-12-08".to_string(),
+                interval_days: 1,
+            },
+            ai_cache: None,
+        }
+    }
+
+    #[test]
+    fn merges_vocab_progress_and_caches_preserving_latest() {
+        let mut local_w = sample_vocab_entry("Latency", "延迟", "learning");
+        local_w.lookup_count = 3;
+        local_w.review.interval_days = 3;
+
+        let mut remote_w = sample_vocab_entry("latency", "网络延迟；潜伏期", "learned");
+        remote_w.phonetic = "/ˈleɪtənsi/".to_string();
+        remote_w.lookup_count = 2;
+        remote_w.learned_at = Some("2026-12-07T10:00:00Z".to_string());
+        remote_w.ai_cache = Some(VocabAiCache {
+            meaning_zh: "网络延迟".to_string(),
+            cached_at: "2026-12-07T10:00:00Z".to_string(),
+            ..Default::default()
+        });
+
+        let extra_remote = sample_vocab_entry("throughput", "吞吐量", "learning");
+
+        let merged_vocab = merge_vocab_files(
+            &VocabFile {
+                version: 1,
+                words: vec![local_w],
+            },
+            &VocabFile {
+                version: 1,
+                words: vec![remote_w, extra_remote],
+            },
+        );
+        assert_eq!(merged_vocab.words.len(), 2);
+        let lat = merged_vocab
+            .words
+            .iter()
+            .find(|w| w.word.eq_ignore_ascii_case("latency"))
+            .unwrap();
+        assert_eq!(lat.lookup_count, 3);
+        assert_eq!(lat.status, "learned");
+        assert_eq!(lat.phonetic, "/ˈleɪtənsi/");
+        assert_eq!(lat.review.interval_days, 3);
+
+        let p_local = json!({
+            "version": 1,
+            "entries": {
+                "q1": { "quiz_id": "q1", "current_index": 2, "updated_at": "2026-12-07T08:00:00Z" }
+            }
+        });
+        let p_remote = json!({
+            "version": 1,
+            "entries": {
+                "q1": { "quiz_id": "q1", "current_index": 5, "updated_at": "2026-12-07T09:00:00Z" },
+                "q2": { "quiz_id": "q2", "current_index": 1, "updated_at": "2026-12-07T07:00:00Z" }
+            }
+        });
+        let p_merged = merge_quiz_progress_values(&p_local, &p_remote);
+        assert_eq!(p_merged["entries"]["q1"]["current_index"], 5);
+        assert_eq!(p_merged["entries"]["q2"]["current_index"], 1);
+
+        let c_local = json!({
+            "version": 4,
+            "entries": {
+                "k1": { "word": "a", "meaning_zh": "甲", "cachedAt": "2026-12-07T08:00:00Z" }
+            }
+        });
+        let c_remote = json!({
+            "version": 4,
+            "entries": {
+                "k1": { "word": "a", "meaning_zh": "甲（新）", "cachedAt": "2026-12-07T10:00:00Z" },
+                "k2": { "word": "b", "meaning_zh": "乙" }
+            }
+        });
+        let c_merged = merge_cache_map(&c_local, &c_remote, 4);
+        assert_eq!(c_merged["entries"]["k1"]["meaning_zh"], "甲（新）");
+        assert_eq!(c_merged["entries"]["k2"]["meaning_zh"], "乙");
+    }
+
+    #[test]
+    fn parses_qr_urls_and_manual_targets() {
+        let (base, sec) = parse_sync_target("http://192.168.1.25:51234/sync?token=abc123", None, None).unwrap();
+        assert_eq!(base, "http://192.168.1.25:51234");
+        assert_eq!(sec, "abc123");
+
+        let (base2, sec2) = parse_sync_target("192.168.1.25:51234", None, Some("654321")).unwrap();
+        assert_eq!(base2, "http://192.168.1.25:51234");
+        assert_eq!(sec2, "654321");
+
+        assert!(parse_sync_target("ftp://192.168.1.25:51234", None, Some("123456")).is_err());
+        assert!(parse_sync_target("192.168.1.25:51234", None, None).is_err());
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn end_to_end_http_two_way_sync_and_overwrite_work() {
+        let pc_tmp = tempdir().unwrap();
+        let phone_tmp = tempdir().unwrap();
+
+        let mut pc_store = StudyHubStorage::new_with_dir(
+            pc_tmp.path().join("StudyHub"),
+            pc_tmp.path().join("config.json"),
+        );
+        let mut phone_store = StudyHubStorage::new_with_dir(
+            phone_tmp.path().join("StudyHub"),
+            phone_tmp.path().join("config.json"),
+        );
+
+        let quiz = crate::models::QuizFile {
+            quiz_id: "ict-sync".to_string(),
+            title: "ICT Sync".to_string(),
+            subject: "ICT".to_string(),
+            pass_rate: 80.0,
+            glossary: Default::default(),
+            questions: vec![QuizQuestion {
+                id: "q1".to_string(),
+                question_type: "multiple_choice".to_string(),
+                stem: "Which is valid?".to_string(),
+                options: vec!["A".to_string(), "B".to_string(), "C".to_string(), "D".to_string()],
+                correct_index: 0,
+                explanation_zh: "解析".to_string(),
+                hint: None,
+                source: None,
+            }],
+            filename: None,
+        };
+        pc_store.import_quiz("ict-sync.json", quiz).unwrap();
+        pc_store
+            .save_external_dict_csv("ecdict.csv", "word,phonetic,pos,translation,exchange\ncloud,/klaʊd/,n.,云,\n")
+            .unwrap();
+        pc_store
+            .add_vocab(&crate::models::AddVocabInput {
+                word: "bandwidth".to_string(),
+                meaning_zh: "带宽".to_string(),
+                phonetic: None,
+                pos: None,
+                context: None,
+                source: None,
+                subject: Some("ICT".to_string()),
+                ai_cache: None,
+            })
+            .unwrap();
+        import_translation_config_value(
+            pc_store.config_path(),
+            &json!({
+                "baseUrl": "https://api.example.com/v1",
+                "apiKey": "sk-test-1234",
+                "model": "gpt-4o-mini"
+            }),
+        )
+        .unwrap();
+
+        phone_store
+            .add_vocab(&crate::models::AddVocabInput {
+                word: "firewall".to_string(),
+                meaning_zh: "防火墙".to_string(),
+                phonetic: None,
+                pos: None,
+                context: None,
+                source: None,
+                subject: Some("ICT".to_string()),
+                ai_cache: None,
+            })
+            .unwrap();
+
+        let pc_arc = Arc::new(Mutex::new(pc_store));
+        let phone_arc = Arc::new(Mutex::new(phone_store));
+        let mgr = Arc::new(SyncServerManager::new());
+
+        let server_info = mgr
+            .start(
+                None,
+                Arc::clone(&pc_arc),
+                "1.6.0".to_string(),
+                StartSyncServerInput {
+                    include_translation_config: Some(true),
+                    preferences_json: Some(json!({ "theme": "dark" })),
+                },
+            )
+            .unwrap();
+        assert!(server_info.running);
+
+        let local_url = format!(
+            "http://127.0.0.1:{}/sync?token={}",
+            server_info.port, server_info.token
+        );
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            // Unauthorized check
+            let bad = probe_sync_peer_impl(ProbeSyncPeerInput {
+                url: format!("http://127.0.0.1:{}", server_info.port),
+                token: None,
+                pair_code: Some("000000".to_string()),
+            })
+            .await;
+            if server_info.pair_code != "000000" {
+                assert!(bad.is_err());
+            }
+
+            let peer = probe_sync_peer_impl(ProbeSyncPeerInput {
+                url: local_url.clone(),
+                token: None,
+                pair_code: None,
+            })
+            .await
+            .unwrap();
+            assert_eq!(peer.quiz_count, 1);
+            assert_eq!(peer.vocab_count, 1);
+
+            let report = sync_with_peer_impl(
+                None,
+                &phone_arc,
+                "1.6.0",
+                SyncWithPeerInput {
+                    url: local_url.clone(),
+                    token: None,
+                    pair_code: None,
+                    mode: "merge".to_string(),
+                    preferences_json: None,
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(report.quizzes_count, 1);
+            assert_eq!(report.vocab_count, 2);
+            assert_eq!(report.dict_files_synced, 1);
+            assert!(report.translation_config_synced);
+            assert_eq!(report.preferences_json.unwrap()["theme"], "dark");
+
+            // Second sync skips unchanged dictionary file
+            let report2 = sync_with_peer_impl(
+                None,
+                &phone_arc,
+                "1.6.0",
+                SyncWithPeerInput {
+                    url: local_url.clone(),
+                    token: None,
+                    pair_code: None,
+                    mode: "merge".to_string(),
+                    preferences_json: None,
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(report2.dict_files_synced, 0);
+        });
+
+        // Both PC and Phone now have both words (bandwidth + firewall)
+        assert_eq!(pc_arc.lock().unwrap().read_vocab_file().words.len(), 2);
+        assert_eq!(phone_arc.lock().unwrap().read_vocab_file().words.len(), 2);
+
+        mgr.stop(None);
+        assert!(!mgr.get_status().running);
+    }
+}

@@ -140,3 +140,17 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+.safe-top {
+  padding-top: env(safe-area-inset-top);
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.study-touch-select-active {
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+}

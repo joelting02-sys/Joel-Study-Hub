@@ -379,4 +379,75 @@ export interface AppUpdateState {
   bytesPerSecond?: number;
   message?: string;
   repoUrl?: string;
+  downloadUrl?: string;
+}
+
+export interface NetworkInterfaceIp {
+  name: string;
+  ip: string;
+  recommended: boolean;
+}
+
+export interface StartSyncServerInput {
+  includeTranslationConfig?: boolean;
+  preferencesJson?: AppPreferences;
+}
+
+export interface SyncServerInfo {
+  running: boolean;
+  port: number;
+  token: string;
+  pairCode: string;
+  primaryIp: string;
+  candidateIps: NetworkInterfaceIp[];
+  syncUrl: string;
+  includeTranslationConfig: boolean;
+  syncedCount: number;
+  lastClientSyncAt?: string;
+  lastSummary?: string;
+}
+
+export interface ProbeSyncPeerInput {
+  url: string;
+  token?: string;
+  pairCode?: string;
+}
+
+export interface SyncPeerInfo {
+  deviceName: string;
+  appVersion: string;
+  platform: string;
+  quizCount: number;
+  flashcardCount: number;
+  vocabCount: number;
+  resultCount: number;
+  dictFileCount: number;
+  hasTranslationCache: boolean;
+  hasPageAnalysisCache: boolean;
+  includeTranslationConfig: boolean;
+}
+
+export type SyncMode = 'merge' | 'pull_only';
+
+export interface SyncWithPeerInput {
+  url: string;
+  token?: string;
+  pairCode?: string;
+  mode: SyncMode;
+  preferencesJson?: AppPreferences;
+}
+
+export interface SyncExchangeReport {
+  mode: string;
+  peerDevice: string;
+  quizzesCount: number;
+  flashcardsCount: number;
+  vocabCount: number;
+  resultsCount: number;
+  dictFilesSynced: number;
+  translationCacheEntries: number;
+  pageAnalysisEntries: number;
+  translationConfigSynced: boolean;
+  preferencesJson?: Partial<AppPreferences>;
+  summary: string;
 }

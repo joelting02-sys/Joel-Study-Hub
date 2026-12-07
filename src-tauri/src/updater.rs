@@ -64,14 +64,18 @@ impl UpdaterManager {
             .map(|r| format!("https://github.com/{r}/releases"));
 
         let has_repo = github_repo.is_some();
-        let supported = cfg!(target_os = "windows") && is_packaged && has_repo;
+        let is_android = cfg!(target_os = "android");
+        let is_windows = cfg!(target_os = "windows");
+        let supported = (is_windows || is_android) && is_packaged && has_repo;
 
-        let message = if !cfg!(target_os = "windows") {
-            Some("应用内安装升级仅支持 Windows 桌面客户端。".to_string())
+        let message = if !is_windows && !is_android {
+            Some("应用内检查更新仅支持 Windows 桌面客户端与 Android 手机端。".to_string())
         } else if !is_packaged {
-            Some("当前为开发调试模式；安装通过 GitHub Actions 发布的 Windows 版本后即可应用内直连升级。".to_string())
+            Some("当前为开发调试模式；安装通过 GitHub Actions 发布的版本后即可直连 GitHub Releases 检查更新。".to_string())
         } else if !has_repo {
-            Some("当前本地构建未注入 GitHub 仓库信息；使用 GitHub Actions 发布的安装包即可在应用内直连 GitHub Releases 一键升级。".to_string())
+            Some("当前本地构建未注入 GitHub 仓库信息；使用 GitHub Actions 发布的安装包即可直连 GitHub Releases。".to_string())
+        } else if is_android {
+            Some("点击「检查更新」可直连 GitHub Releases 检查最新 Android APK 安装包。".to_string())
         } else {
             Some("直连你的 GitHub Releases（免密钥 + SHA-256 校验），原地静默替换程序并重启，不卸载、不改动桌面图标与学习数据。".to_string())
         };
@@ -93,6 +97,7 @@ impl UpdaterManager {
             bytes_per_second: None,
             message,
             repo_url,
+            download_url: None,
         };
 
         Self {
@@ -204,13 +209,22 @@ impl UpdaterManager {
             });
         }
 
-        let installer = select_windows_installer(&release.assets);
+        let installer = if cfg!(target_os = "android") {
+            select_android_apk(&release.assets)
+        } else {
+            select_windows_installer(&release.assets)
+        };
         let Some(installer_asset) = installer else {
+            let expected_ext = if cfg!(target_os = "android") {
+                "Android 安装包 (.apk)"
+            } else {
+                "Windows 安装包 (.exe)"
+            };
             return self.update_and_emit(app, |s| {
                 s.phase = "error".to_string();
                 s.latest_version = Some(latest_clean.clone());
                 s.message = Some(format!(
-                    "发现新版本 v{latest_clean}，但该 Release 中未找到 Windows 安装包 (.exe)。"
+                    "发现新版本 v{latest_clean}，但该 Release 中未找到 {expected_ext}。"
                 ));
             });
         };
@@ -231,17 +245,21 @@ impl UpdaterManager {
             });
         }
 
+        let download_url = installer_asset.browser_download_url.clone();
         self.update_and_emit(app, |s| {
             s.phase = "available".to_string();
             s.latest_version = Some(latest_clean.clone());
+            s.download_url = Some(download_url.clone());
             s.total = if installer_asset.size > 0 {
                 Some(installer_asset.size)
             } else {
                 None
             };
-            s.message = Some(format!(
-                "发现新版本 v{latest_clean}，点击下方按钮将自动下载、校验并直接重启安装。"
-            ));
+            s.message = Some(if cfg!(target_os = "android") {
+                format!("发现新版本 v{latest_clean}，点击下方按钮即可下载最新 Android APK 安装包。")
+            } else {
+                format!("发现新版本 v{latest_clean}，点击下方按钮将自动下载、校验并直接重启安装。")
+            });
         })
     }
 
@@ -672,7 +690,11 @@ async fn fetch_latest_release_via_web(
                     .filter_map(|line| line.split_whitespace().nth(1))
                     .map(|name| name.trim_start_matches('*').to_string())
                     .collect();
-                if let Some(found_portable) = names.iter().find(|name| {
+                if cfg!(target_os = "android") {
+                    if let Some(found_apk) = names.iter().find(|name| name.to_lowercase().ends_with(".apk")) {
+                        asset_name = found_apk.clone();
+                    }
+                } else if let Some(found_portable) = names.iter().find(|name| {
                     let lower = name.to_lowercase();
                     lower.ends_with(".exe") && lower.contains("portable")
                 }) {
@@ -725,6 +747,12 @@ pub fn is_semver_newer(current_ver: &str, latest_ver: &str) -> bool {
         (Ok(cur), Ok(lat)) => lat > cur,
         _ => latest_ver != current_ver && !latest_ver.is_empty(),
     }
+}
+
+fn select_android_apk(assets: &[GithubReleaseAsset]) -> Option<&GithubReleaseAsset> {
+    assets
+        .iter()
+        .find(|a| a.name.to_lowercase().ends_with(".apk"))
 }
 
 fn select_windows_installer(assets: &[GithubReleaseAsset]) -> Option<&GithubReleaseAsset> {
