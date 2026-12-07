@@ -142,9 +142,13 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
   }, [activeDeck, isShuffled, sessionCards]);
 
   const currentCard = activeDeck && !sessionDone ? sessionCards[currentIndex] ?? null : null;
+  const [showFrontTranslation, setShowFrontTranslation] = useState(false);
+  const [showBackTranslation, setShowBackTranslation] = useState(false);
 
   useEffect(() => {
     setShowCardTranslation(false);
+    setShowFrontTranslation(false);
+    setShowBackTranslation(false);
   }, [activeDeck?.deck_id, currentIndex]);
 
   useEffect(() => {
@@ -455,7 +459,12 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                         aria-pressed={showCardTranslation}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setShowCardTranslation((prev) => !prev);
+                          setShowCardTranslation((prev) => {
+                            const next = !prev;
+                            setShowFrontTranslation(next);
+                            setShowBackTranslation(next);
+                            return next;
+                          });
                         }}
                         className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
                           showCardTranslation
@@ -506,29 +515,69 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
             </div>
           </div>
 
-          <div
-            data-study-selectable="true"
-            data-study-source={cardSource}
-            data-study-subject={activeDeck.subject}
-            className={`mt-5 font-medium text-slate-900 dark:text-slate-50 ${READING_SIZE_CLASS[fontScale]}`}
-          >
-            <MarkdownContent
-              text={currentCard.front}
-              interactive
-              glossary={activeDeck.glossary}
-              source={cardSource}
-              subject={activeDeck.subject}
-              vocabLookupMap={vocabLookupMap}
-              onWordClick={onWordClick}
-            />
+          <div className="mt-5 flex items-start justify-between gap-2.5">
+            <div
+              data-study-selectable="true"
+              data-study-source={cardSource}
+              data-study-subject={activeDeck.subject}
+              className={`min-w-0 flex-1 font-medium text-slate-900 dark:text-slate-50 ${READING_SIZE_CLASS[fontScale]}`}
+            >
+              <MarkdownContent
+                text={currentCard.front}
+                interactive
+                glossary={activeDeck.glossary}
+                source={cardSource}
+                subject={activeDeck.subject}
+                vocabLookupMap={vocabLookupMap}
+                onWordClick={onWordClick}
+              />
+            </div>
+
+            {canAutoPreAnalyze && (
+              <button
+                type="button"
+                data-testid="flashcard-front-translate-btn"
+                aria-pressed={showFrontTranslation}
+                title={showFrontTranslation ? '收起正面中文翻译' : '点击查看正面中文翻译'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const next = !showFrontTranslation;
+                  setShowFrontTranslation(next);
+                  if (
+                    next &&
+                    !frontAnalysis?.translation_zh &&
+                    !isAnalyzingText(currentCard.front)
+                  ) {
+                    void requestPageAnalysis([currentCard.front], {
+                      subject: activeDeck.subject,
+                      force: true,
+                    });
+                  }
+                }}
+                className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border text-[11px] font-semibold transition-colors ${
+                  showFrontTranslation
+                    ? 'border-blue-400 bg-blue-50 text-blue-700 dark:border-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
+                    : 'border-slate-200 bg-slate-50 text-slate-500 hover:border-blue-300 hover:text-blue-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-400 dark:hover:border-blue-600 dark:hover:text-blue-300'
+                }`}
+              >
+                {showFrontTranslation && isAnalyzingText(currentCard.front) ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  '中'
+                )}
+              </button>
+            )}
           </div>
 
-          {showCardTranslation && frontAnalysis?.translation_zh && (
+          {showFrontTranslation && (
             <div className="mt-3 rounded-lg border border-blue-100 bg-blue-50/60 px-3.5 py-2.5 text-sm leading-relaxed text-slate-700 dark:border-blue-900/50 dark:bg-blue-950/25 dark:text-slate-200">
               <span className="mr-1.5 text-xs font-semibold text-blue-700 dark:text-blue-300">
                 正面参考译文：
               </span>
-              <span>{frontAnalysis.translation_zh}</span>
+              <span>
+                {frontAnalysis?.translation_zh ||
+                  (isAnalyzingText(currentCard.front) ? '正在翻译本句…' : '暂无译文')}
+              </span>
             </div>
           )}
 
@@ -537,28 +586,68 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
               <div className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
                 背面 · 答案
               </div>
-              <div
-                data-study-selectable="true"
-                data-study-source={cardSource}
-                data-study-subject={activeDeck.subject}
-                className={`mt-3 text-slate-800 dark:text-slate-100 ${READING_SIZE_CLASS[fontScale]}`}
-              >
-                <MarkdownContent
-                  text={currentCard.back}
-                  interactive
-                  glossary={activeDeck.glossary}
-                  source={cardSource}
-                  subject={activeDeck.subject}
-                  vocabLookupMap={vocabLookupMap}
-                  onWordClick={onWordClick}
-                />
+              <div className="mt-3 flex items-start justify-between gap-2.5">
+                <div
+                  data-study-selectable="true"
+                  data-study-source={cardSource}
+                  data-study-subject={activeDeck.subject}
+                  className={`min-w-0 flex-1 text-slate-800 dark:text-slate-100 ${READING_SIZE_CLASS[fontScale]}`}
+                >
+                  <MarkdownContent
+                    text={currentCard.back}
+                    interactive
+                    glossary={activeDeck.glossary}
+                    source={cardSource}
+                    subject={activeDeck.subject}
+                    vocabLookupMap={vocabLookupMap}
+                    onWordClick={onWordClick}
+                  />
+                </div>
+
+                {canAutoPreAnalyze && (
+                  <button
+                    type="button"
+                    data-testid="flashcard-back-translate-btn"
+                    aria-pressed={showBackTranslation}
+                    title={showBackTranslation ? '收起背面中文翻译' : '点击查看背面中文翻译'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const next = !showBackTranslation;
+                      setShowBackTranslation(next);
+                      if (
+                        next &&
+                        !backAnalysis?.translation_zh &&
+                        !isAnalyzingText(currentCard.back)
+                      ) {
+                        void requestPageAnalysis([currentCard.back], {
+                          subject: activeDeck.subject,
+                          force: true,
+                        });
+                      }
+                    }}
+                    className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border text-[11px] font-semibold transition-colors ${
+                      showBackTranslation
+                        ? 'border-emerald-400 bg-emerald-50 text-emerald-700 dark:border-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-300'
+                        : 'border-slate-200 bg-slate-50 text-slate-500 hover:border-emerald-300 hover:text-emerald-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-400 dark:hover:border-emerald-600 dark:hover:text-emerald-300'
+                    }`}
+                  >
+                    {showBackTranslation && isAnalyzingText(currentCard.back) ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      '中'
+                    )}
+                  </button>
+                )}
               </div>
-              {showCardTranslation && backAnalysis?.translation_zh && (
+              {showBackTranslation && (
                 <div className="mt-3 rounded-lg border border-emerald-200/80 bg-emerald-50/60 px-3.5 py-2.5 text-sm leading-relaxed text-slate-700 dark:border-emerald-900/50 dark:bg-emerald-950/25 dark:text-slate-200">
                   <span className="mr-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
                     背面参考译文：
                   </span>
-                  <span>{backAnalysis.translation_zh}</span>
+                  <span>
+                    {backAnalysis?.translation_zh ||
+                      (isAnalyzingText(currentCard.back) ? '正在翻译本句…' : '暂无译文')}
+                  </span>
                 </div>
               )}
             </div>

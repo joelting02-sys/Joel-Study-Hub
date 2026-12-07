@@ -136,6 +136,15 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const [gradeSummary, setGradeSummary] = useState<QuizGradeSummary | null>(null);
   const [saveNotice, setSaveNotice] = useState<string>('');
   const [showQuestionTranslation, setShowQuestionTranslation] = useState(false);
+  const [revealedTranslations, setRevealedTranslations] = useState<Record<string, boolean>>({});
+  const revealedTranslationKey = useMemo(
+    () =>
+      Object.entries(revealedTranslations)
+        .map(([k, v]) => `${k}:${v ? 1 : 0}`)
+        .sort()
+        .join('|'),
+    [revealedTranslations],
+  );
 
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [timerPaused, setTimerPaused] = useState(false);
@@ -485,6 +494,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
     isLockedAnswered,
     isHintVisibleForLayout,
     showQuestionTranslation,
+    revealedTranslationKey,
     showInlineGloss,
     showSubmitWarning,
     fontScale,
@@ -508,6 +518,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
     isLockedAnswered,
     isHintVisibleForLayout,
     showQuestionTranslation,
+    revealedTranslationKey,
     showInlineGloss,
     showSubmitWarning,
     fontScale,
@@ -669,6 +680,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
 
   useEffect(() => {
     setShowQuestionTranslation(false);
+    setRevealedTranslations({});
   }, [activeQuiz?.quiz_id, currentIndex]);
 
   // 翻页自动触发本页 AI 词组识别与逐词预译（并静默预加载下一题）
@@ -1617,6 +1629,27 @@ export const QuizView: React.FC<QuizViewProps> = ({
     const stemAnalysis = getBlockAnalysis(currentQuestion.stem);
     const analyzingQuestion = isAnalyzingText(currentQuestion.stem);
     const questionAnalysisError = getAnalysisError(currentQuestion.stem);
+
+    const isBlockTranslationShown = (key: string): boolean =>
+      showQuestionTranslation
+        ? revealedTranslations[key] !== false
+        : Boolean(revealedTranslations[key]);
+
+    const toggleBlockTranslation = (key: string, text: string) => {
+      const currentlyShown = isBlockTranslationShown(key);
+      const nextShown = !currentlyShown;
+      setRevealedTranslations((prev) => ({ ...prev, [key]: nextShown }));
+      if (
+        nextShown &&
+        canAutoPreAnalyze &&
+        !getBlockAnalysis(text)?.translation_zh &&
+        !isAnalyzingText(text)
+      ) {
+        void requestPageAnalysis([text], { subject: activeQuiz.subject, force: true });
+      }
+    };
+
+    const stemTranslationShown = isBlockTranslationShown('stem');
     const answerHintText = quizSafeAnswerMode
       ? `仅点左侧 ${OPTION_LETTERS.slice(0, currentQuestion.options.length).join('/')} 或按 1–${currentQuestion.options.length} / A–${OPTION_LETTERS[currentQuestion.options.length - 1] || 'D'} 作答`
       : `点左侧字母、选项空白处或按 1–${currentQuestion.options.length} / A–${OPTION_LETTERS[currentQuestion.options.length - 1] || 'D'} 作答`;
@@ -1979,7 +2012,10 @@ export const QuizView: React.FC<QuizViewProps> = ({
                       <button
                         type="button"
                         aria-pressed={showQuestionTranslation}
-                        onClick={() => setShowQuestionTranslation((prev) => !prev)}
+                        onClick={() => {
+                          setShowQuestionTranslation((prev) => !prev);
+                          setRevealedTranslations({});
+                        }}
                         className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
                           showQuestionTranslation
                             ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
@@ -2033,29 +2069,59 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 : ''
             }
           >
-          <div
-            data-testid="quiz-question-stem"
-            data-study-selectable="true"
-            data-study-source={questionSource}
-            data-study-subject={activeQuiz.subject}
-            className={
-              isFillMode
-                ? `shrink-0 font-medium text-slate-900 dark:text-slate-50 ${fillStemClass}`
-                : `mt-5 font-medium text-slate-900 dark:text-slate-50 ${READING_SIZE_CLASS[fontScale]}`
-            }
-          >
-            <MarkdownContent
-              text={currentQuestion.stem}
-              interactive
-              glossary={activeQuiz.glossary}
-              source={questionSource}
-              subject={activeQuiz.subject}
-              vocabLookupMap={vocabLookupMap}
-              onWordClick={handleQuizWordClick}
-            />
+          <div className="flex items-start justify-between gap-2.5">
+            <div
+              data-testid="quiz-question-stem"
+              data-study-selectable="true"
+              data-study-source={questionSource}
+              data-study-subject={activeQuiz.subject}
+              className={`min-w-0 flex-1 ${
+                isFillMode
+                  ? `shrink-0 font-medium text-slate-900 dark:text-slate-50 ${fillStemClass}`
+                  : `mt-5 font-medium text-slate-900 dark:text-slate-50 ${READING_SIZE_CLASS[fontScale]}`
+              }`}
+            >
+              <MarkdownContent
+                text={currentQuestion.stem}
+                interactive
+                glossary={activeQuiz.glossary}
+                source={questionSource}
+                subject={activeQuiz.subject}
+                vocabLookupMap={vocabLookupMap}
+                onWordClick={handleQuizWordClick}
+              />
+            </div>
+
+            {canAutoPreAnalyze && (
+              <button
+                type="button"
+                data-testid="quiz-stem-translate-btn"
+                data-quiz-option-translate="true"
+                aria-pressed={stemTranslationShown}
+                title={stemTranslationShown ? '收起本句中文翻译' : '点击查看本句中文翻译'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleBlockTranslation('stem', currentQuestion.stem);
+                  e.currentTarget.blur();
+                }}
+                className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border text-[11px] font-semibold transition-colors ${
+                  isFillMode ? 'mt-0.5' : 'mt-5'
+                } ${
+                  stemTranslationShown
+                    ? 'border-blue-400 bg-blue-50 text-blue-700 dark:border-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
+                    : 'border-slate-200 bg-slate-50 text-slate-500 hover:border-blue-300 hover:text-blue-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-400 dark:hover:border-blue-600 dark:hover:text-blue-300'
+                }`}
+              >
+                {stemTranslationShown && analyzingQuestion ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  '中'
+                )}
+              </button>
+            )}
           </div>
 
-          {showQuestionTranslation && stemAnalysis?.translation_zh && (
+          {stemTranslationShown && (
             <div
               className={
                 isFillMode
@@ -2066,9 +2132,12 @@ export const QuizView: React.FC<QuizViewProps> = ({
               }
             >
               <span className="mr-1.5 text-xs font-semibold text-blue-700 dark:text-blue-300">
-                题干参考译文：
+                本句译文：
               </span>
-              <span>{stemAnalysis.translation_zh}</span>
+              <span>
+                {stemAnalysis?.translation_zh ||
+                  (analyzingQuestion ? '正在翻译本句…' : questionAnalysisError || '暂无译文')}
+              </span>
             </div>
           )}
 
@@ -2190,12 +2259,43 @@ export const QuizView: React.FC<QuizViewProps> = ({
                       vocabLookupMap={vocabLookupMap}
                       onWordClick={handleQuizWordClick}
                     />
-                    {showQuestionTranslation && getBlockAnalysis(optText)?.translation_zh && (
-                      <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                        {getBlockAnalysis(optText)?.translation_zh}
+                    {isBlockTranslationShown(`opt-${originalIdx}`) && (
+                      <p className="mt-1 text-xs leading-snug text-blue-700/90 dark:text-blue-300/90">
+                        {getBlockAnalysis(optText)?.translation_zh ||
+                          (isAnalyzingText(optText) ? '正在翻译本句…' : '暂无译文')}
                       </p>
                     )}
                   </div>
+
+                  {canAutoPreAnalyze && currentQuestion.type !== 'true_false' && (
+                    <button
+                      type="button"
+                      data-testid={`quiz-option-translate-${displayIdx}`}
+                      data-quiz-option-translate="true"
+                      aria-pressed={isBlockTranslationShown(`opt-${originalIdx}`)}
+                      title={
+                        isBlockTranslationShown(`opt-${originalIdx}`)
+                          ? '收起本句中文翻译'
+                          : '点击查看本句中文翻译'
+                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleBlockTranslation(`opt-${originalIdx}`, optText);
+                        e.currentTarget.blur();
+                      }}
+                      className={`mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border text-[11px] font-semibold transition-colors ${
+                        isBlockTranslationShown(`opt-${originalIdx}`)
+                          ? 'border-blue-400 bg-blue-50 text-blue-700 dark:border-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
+                          : 'border-slate-200 bg-white/80 text-slate-500 hover:border-blue-300 hover:text-blue-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-400 dark:hover:border-blue-600 dark:hover:text-blue-300'
+                      }`}
+                    >
+                      {isBlockTranslationShown(`opt-${originalIdx}`) && isAnalyzingText(optText) ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        '中'
+                      )}
+                    </button>
+                  )}
                 </div>
               );
             })}

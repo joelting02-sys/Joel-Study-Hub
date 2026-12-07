@@ -165,10 +165,11 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
       // 如果点击的是另一个英文单词，让该单词自己的 click 接管，不先闪关
       if (target.closest('[data-study-word]')) return;
 
-      // 关闭弹窗时，若指针落在测验选项行空白处（非左侧字母按钮），吞掉紧随其后的 click 防止误交卷
+      // 关闭弹窗时，若指针落在测验选项行空白处（非左侧字母按钮或右侧「中」翻译按钮），吞掉紧随其后的 click 防止误交卷
       const suppressRowClick =
         Boolean(target.closest('[data-quiz-option-row]')) &&
-        !target.closest('[data-quiz-option-letter]');
+        !target.closest('[data-quiz-option-letter]') &&
+        !target.closest('[data-quiz-option-translate]');
       if (suppressRowClick) {
         let timerId: number | null = null;
         const blockOnce = (clickEvt: MouseEvent) => {
@@ -415,15 +416,6 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
             </div>
           ) : result.found ? (
             <div className="space-y-2.5">
-              {result.context_zh && (
-                <div className="rounded-lg border border-emerald-200/80 bg-emerald-50/70 px-2.5 py-1.5 text-sm leading-snug text-emerald-900 dark:border-emerald-800/60 dark:bg-emerald-950/35 dark:text-emerald-200">
-                  <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                    本句意思：
-                  </span>
-                  <span className="font-medium">{result.context_zh}</span>
-                </div>
-              )}
-
               <p className="text-base leading-relaxed font-medium text-slate-800 dark:text-slate-100">
                 {result.meaning_zh}
               </p>

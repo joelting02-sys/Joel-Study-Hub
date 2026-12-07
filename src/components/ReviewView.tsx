@@ -7,7 +7,7 @@
  */
 
 import React, { useContext, useEffect, useMemo, useState } from 'react';
-import { Award, Check, CheckCircle2, Eye, RotateCcw } from 'lucide-react';
+import { Award, Check, CheckCircle2, Eye, Loader2, RotateCcw } from 'lucide-react';
 import type {
   FontScale,
   SpeechAccent,
@@ -83,6 +83,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
 }) => {
   const [subTab, setSubTab] = useState<'due' | 'learned'>('due');
   const [revealed, setRevealed] = useState(false);
+  const [showContextTranslation, setShowContextTranslation] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [completedCount, setCompletedCount] = useState(0);
   const [graduatedCount, setGraduatedCount] = useState(0);
@@ -98,11 +99,17 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
     [words],
   );
   const currentCard = dueWords[0] ?? null;
-  const { requestPageAnalysis, canAutoPreAnalyze, autoPreAnalyzeEnabled } =
-    useContext(PageAnalysisContext);
+  const {
+    getBlockAnalysis,
+    isAnalyzingText,
+    requestPageAnalysis,
+    canAutoPreAnalyze,
+    autoPreAnalyzeEnabled,
+  } = useContext(PageAnalysisContext);
 
   useEffect(() => {
     setRevealed(false);
+    setShowContextTranslation(false);
   }, [currentCard?.id]);
 
   useEffect(() => {
@@ -499,60 +506,110 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
         </div>
 
         {currentCard.context && (
-          <div
-            data-study-selectable="true"
-            data-study-source={currentCard.source}
-            data-study-subject={currentCard.subject}
-            className={`mt-8 rounded-lg border border-slate-200 bg-slate-50/70 p-5 text-slate-700 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-200 ${READING_SIZE_CLASS[fontScale]}`}
-          >
-            {(() => {
-              const escaped = currentCard.word
-                .trim()
-                .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-              const parts = escaped
-                ? currentCard.context.split(
-                    new RegExp(`(${escaped}(?:s|es|ed|ing|'s|’s|')?)`, 'gi'),
-                  )
-                : [currentCard.context];
-              return parts.map((part, idx) =>
-                idx % 2 === 1 ? (
-                  <mark
-                    key={idx}
-                    className="rounded bg-blue-100 px-1 py-0.5 font-semibold text-blue-900 dark:bg-blue-900/60 dark:text-blue-200"
-                  >
-                    {revealed ? (
-                      <StudyWordButton
-                        word={part}
-                        dataStudyWord={currentCard.word}
-                        className="study-word inline cursor-pointer text-left font-inherit align-baseline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-                        onTrigger={(rect, trigger) =>
-                          onWordClick({
-                            surface: currentCard.word,
-                            sentence: currentCard.context,
-                            anchorRect: rect,
-                            source: currentCard.source || '每日复习',
-                            subject: currentCard.subject,
-                            trigger,
-                          })
-                        }
-                      />
+          <div className="mt-8 space-y-2.5">
+            <div className="flex items-start justify-between gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-5 dark:border-slate-800 dark:bg-slate-900/50">
+              <div
+                data-study-selectable="true"
+                data-study-source={currentCard.source}
+                data-study-subject={currentCard.subject}
+                className={`min-w-0 flex-1 text-slate-700 dark:text-slate-200 ${READING_SIZE_CLASS[fontScale]}`}
+              >
+                {(() => {
+                  const escaped = currentCard.word
+                    .trim()
+                    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                  const parts = escaped
+                    ? currentCard.context.split(
+                        new RegExp(`(${escaped}(?:s|es|ed|ing|'s|’s|')?)`, 'gi'),
+                      )
+                    : [currentCard.context];
+                  return parts.map((part, idx) =>
+                    idx % 2 === 1 ? (
+                      <mark
+                        key={idx}
+                        className="rounded bg-blue-100 px-1 py-0.5 font-semibold text-blue-900 dark:bg-blue-900/60 dark:text-blue-200"
+                      >
+                        {revealed ? (
+                          <StudyWordButton
+                            word={part}
+                            dataStudyWord={currentCard.word}
+                            className="study-word inline cursor-pointer text-left font-inherit align-baseline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                            onTrigger={(rect, trigger) =>
+                              onWordClick({
+                                surface: currentCard.word,
+                                sentence: currentCard.context,
+                                anchorRect: rect,
+                                source: currentCard.source || '每日复习',
+                                subject: currentCard.subject,
+                                trigger,
+                              })
+                            }
+                          />
+                        ) : (
+                          part
+                        )}
+                      </mark>
                     ) : (
-                      part
-                    )}
-                  </mark>
-                ) : (
-                  <InteractiveText
-                    key={idx}
-                    text={part}
-                    contextText={currentCard.context}
-                    source={currentCard.source}
-                    subject={currentCard.subject}
-                    vocabLookupMap={vocabLookupMap}
-                    onWordClick={onWordClick}
-                  />
-                ),
-              );
-            })()}
+                      <InteractiveText
+                        key={idx}
+                        text={part}
+                        contextText={currentCard.context}
+                        source={currentCard.source}
+                        subject={currentCard.subject}
+                        vocabLookupMap={vocabLookupMap}
+                        onWordClick={onWordClick}
+                      />
+                    ),
+                  );
+                })()}
+              </div>
+
+              {canAutoPreAnalyze && (
+                <button
+                  type="button"
+                  data-testid="review-context-translate-btn"
+                  aria-pressed={showContextTranslation}
+                  title={showContextTranslation ? '收起本句中文翻译' : '点击查看本句中文翻译'}
+                  onClick={() => {
+                    const next = !showContextTranslation;
+                    setShowContextTranslation(next);
+                    if (
+                      next &&
+                      !getBlockAnalysis(currentCard.context)?.translation_zh &&
+                      !isAnalyzingText(currentCard.context)
+                    ) {
+                      void requestPageAnalysis([currentCard.context], {
+                        subject: currentCard.subject,
+                        force: true,
+                      });
+                    }
+                  }}
+                  className={`mt-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border text-[11px] font-semibold transition-colors ${
+                    showContextTranslation
+                      ? 'border-blue-400 bg-blue-50 text-blue-700 dark:border-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
+                      : 'border-slate-200 bg-white text-slate-500 hover:border-blue-300 hover:text-blue-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:border-blue-600 dark:hover:text-blue-300'
+                  }`}
+                >
+                  {showContextTranslation && isAnalyzingText(currentCard.context) ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    '中'
+                  )}
+                </button>
+              )}
+            </div>
+
+            {showContextTranslation && (
+              <div className="rounded-lg border border-blue-100 bg-blue-50/60 px-3.5 py-2.5 text-sm leading-relaxed text-slate-700 dark:border-blue-900/50 dark:bg-blue-950/25 dark:text-slate-200">
+                <span className="mr-1.5 text-xs font-semibold text-blue-700 dark:text-blue-300">
+                  本句译文：
+                </span>
+                <span>
+                  {getBlockAnalysis(currentCard.context)?.translation_zh ||
+                    (isAnalyzingText(currentCard.context) ? '正在翻译本句…' : '暂无译文')}
+                </span>
+              </div>
+            )}
           </div>
         )}
 
