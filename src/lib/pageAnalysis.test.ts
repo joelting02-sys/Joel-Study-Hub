@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { lookupWord } from './dictionary.ts';
-import { mergeLookupEnrichment } from './lookupHelpers.ts';
+import { mergeLookupEnrichment, shouldIgnoreHoverLookup } from './lookupHelpers.ts';
 import {
   buildCacheSeedsFromPageAnalysis,
   buildLookupFromPageAnalysis,
@@ -562,4 +562,19 @@ test('extractCustomSelectionRange and splitPhraseSelectableRuns support drag sel
     { text: ' ', start: 26, end: 27, selectable: false, highlighted: true },
     { text: 'Purchase', start: 27, end: 35, selectable: true, highlighted: true },
   ]);
+});
+
+test('shouldIgnoreHoverLookup protects click/drag pinned popovers from hover hijack while deduplicating identical hovers', () => {
+  const pinnedDrag = { openedBy: 'click' as const, triggerKey: 'Hire Purchase|Quiz|10|20' };
+  // Hovering over any word (same or different) must NOT overwrite a click/drag pinned popover
+  assert.equal(shouldIgnoreHoverLookup(pinnedDrag, 'hover', 'Leasing|Quiz|30|20'), true);
+  assert.equal(shouldIgnoreHoverLookup(pinnedDrag, 'hover', 'Hire Purchase|Quiz|10|20'), true);
+  // Explicit click always takes over
+  assert.equal(shouldIgnoreHoverLookup(pinnedDrag, 'click', 'Leasing|Quiz|30|20'), false);
+
+  const hoverLookup = { openedBy: 'hover' as const, triggerKey: 'Leasing|Quiz|30|20' };
+  // Same hover target is ignored; moving to another word switches hover card; null allows hover
+  assert.equal(shouldIgnoreHoverLookup(hoverLookup, 'hover', 'Leasing|Quiz|30|20'), true);
+  assert.equal(shouldIgnoreHoverLookup(hoverLookup, 'hover', 'Purchase|Quiz|50|20'), false);
+  assert.equal(shouldIgnoreHoverLookup(null, 'hover', 'Purchase|Quiz|50|20'), false);
 });

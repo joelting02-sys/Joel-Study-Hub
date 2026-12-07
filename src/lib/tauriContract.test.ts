@@ -253,3 +253,19 @@ test('Fresh StudyHub data directory starts blank and auto-generates AGENT_GUIDE.
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Drag-select lookup lifecycle guards against hover overwrite and mid-drag listener teardown', () => {
+  const appSrc = fs.readFileSync(path.join(rootDir, 'src', 'App.tsx'), 'utf-8');
+  const interactiveSrc = fs.readFileSync(
+    path.join(rootDir, 'src', 'components', 'InteractiveText.tsx'),
+    'utf-8',
+  );
+
+  assert.match(appSrc, /shouldIgnoreHoverLookup\(/);
+  assert.match(appSrc, /isPinnedLookupOpen/);
+  assert.doesNotMatch(
+    interactiveSrc,
+    /window\.removeEventListener\('mouseup',\s*handleWindowMouseUp\)[\s\S]{0,400}\[[^\]]*onWordClick[^\]]*\]/,
+    'Window drag listener effect must not depend on onWordClick or teardown mid-drag sessions on parent re-renders',
+  );
+});

@@ -156,3 +156,16 @@ export function mergeLookupEnrichment(base: LookupResult, api: LookupResult): Lo
     ...(filteredSuggestions.length > 0 ? { suggestions: filteredSuggestions } : {}),
   };
 }
+
+/**
+ * Guard against hover lookups overwriting or unpinning a click/drag-opened popover.
+ */
+export function shouldIgnoreHoverLookup(
+  activeLookup: { openedBy?: 'hover' | 'click'; triggerKey?: string } | null | undefined,
+  trigger: 'hover' | 'click',
+  triggerKey: string,
+): boolean {
+  if (trigger !== 'hover' || !activeLookup) return false;
+  if (activeLookup.openedBy === 'click') return true;
+  return activeLookup.triggerKey === triggerKey;
+}

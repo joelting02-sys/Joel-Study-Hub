@@ -34,12 +34,14 @@ const HOVER_OPEN_DELAY_MS = 240;
 
 export interface WordLookupBehaviorContextValue {
   triggerMode: WordLookupTrigger;
+  isPinnedLookupOpen: boolean;
   onHoverScheduleClose: () => void;
   onHoverCancelClose: () => void;
 }
 
 export const WordLookupBehaviorContext = createContext<WordLookupBehaviorContextValue>({
   triggerMode: 'hover',
+  isPinnedLookupOpen: false,
   onHoverScheduleClose: () => {},
   onHoverCancelClose: () => {},
 });
@@ -133,9 +135,13 @@ export const StudyWordButton: React.FC<StudyWordButtonProps> = ({
   className,
   onTrigger,
 }) => {
-  const { triggerMode, onHoverScheduleClose, onHoverCancelClose } =
+  const { triggerMode, isPinnedLookupOpen, onHoverScheduleClose, onHoverCancelClose } =
     useContext(WordLookupBehaviorContext);
   const hoverTimerRef = useRef<number | null>(null);
+  const dragSelectionActiveRef = useRef(dragSelectionActive);
+  dragSelectionActiveRef.current = dragSelectionActive;
+  const isPinnedLookupOpenRef = useRef(isPinnedLookupOpen);
+  isPinnedLookupOpenRef.current = isPinnedLookupOpen;
 
   const clearHoverTimer = useCallback(() => {
     if (hoverTimerRef.current !== null) {
@@ -146,20 +152,32 @@ export const StudyWordButton: React.FC<StudyWordButtonProps> = ({
 
   useEffect(() => clearHoverTimer, [clearHoverTimer]);
 
+  useEffect(() => {
+    if (dragSelectionActive || isPinnedLookupOpen) {
+      clearHoverTimer();
+    }
+  }, [dragSelectionActive, isPinnedLookupOpen, clearHoverTimer]);
+
   const handleMouseEnter = (e: React.MouseEvent<HTMLButtonElement>) => {
-    if (triggerMode !== 'hover' || dragSelectionActive) return;
+    if (triggerMode !== 'hover' || dragSelectionActive || isPinnedLookupOpen) return;
     onHoverCancelClose();
     clearHoverTimer();
     const rect = e.currentTarget.getBoundingClientRect();
     hoverTimerRef.current = window.setTimeout(() => {
       hoverTimerRef.current = null;
+      if (dragSelectionActiveRef.current || isPinnedLookupOpenRef.current) return;
       onTrigger(rect, 'hover');
     }, HOVER_OPEN_DELAY_MS);
   };
 
+  const handleMouseDown = () => {
+    clearHoverTimer();
+    onHoverCancelClose();
+  };
+
   const handleMouseLeave = () => {
     clearHoverTimer();
-    if (triggerMode === 'hover') {
+    if (triggerMode === 'hover' && !dragSelectionActive && !isPinnedLookupOpen) {
       onHoverScheduleClose();
     }
   };
@@ -246,6 +264,7 @@ export const StudyWordButton: React.FC<StudyWordButtonProps> = ({
       data-select-end={!phraseRuns ? selectEnd : undefined}
       aria-label={`查询单词 ${word}`}
       onMouseEnter={handleMouseEnter}
+      onMouseDown={handleMouseDown}
       onMouseLeave={handleMouseLeave}
       onClick={handleClick}
       className={effectiveClassName}
@@ -277,6 +296,7 @@ interface InteractiveTextProps {
 
 interface DragSession {
   button: number;
+  sourceText: string;
   anchorStart: number;
   anchorEnd: number;
   currentStart: number;
@@ -291,6 +311,7 @@ function findSelectableSpanAtPoint(
   container: HTMLElement,
   clientX: number,
   clientY: number,
+  maxDx = Infinity,
 ): { start: number; end: number } | null {
   const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
   const direct = el?.closest('[data-select-start]') as HTMLElement | null;
@@ -316,6 +337,7 @@ function findSelectableSpanAtPoint(
     if (dy > 28) continue;
     const dx =
       clientX < rect.left ? rect.left - clientX : clientX > rect.right ? clientX - rect.right : 0;
+    if (dx > maxDx) continue;
     const score = dy * 1000 + dx;
     if (score < bestScore) {
       const start = Number(node.getAttribute('data-select-start'));
@@ -356,9 +378,16 @@ function computeUnionRect(container: HTMLElement, start: number, end: number): D
   return new DOMRect(minLeft, minTop, maxRight - minLeft, maxBottom - minTop);
 }
 
-function installOneShotBlocker(eventType: 'click' | 'contextmenu') {
+function installOneShotBlocker(
+  eventType: 'click' | 'contextmenu' | 'mousedown',
+  durationMs = 200,
+) {
   let timerId: number | null = null;
   const handler = (evt: Event) => {
+    const target = evt.target as HTMLElement | null;
+    if (target?.closest('[data-testid="word-lookup-popover"]')) {
+      return;
+    }
     evt.stopPropagation();
     evt.preventDefault();
     window.removeEventListener(eventType, handler, true);
@@ -369,7 +398,7 @@ function installOneShotBlocker(eventType: 'click' | 'contextmenu') {
   window.addEventListener(eventType, handler, true);
   timerId = window.setTimeout(() => {
     window.removeEventListener(eventType, handler, true);
-  }, 150);
+  }, durationMs);
 }
 
 export const InteractiveText: React.FC<InteractiveTextProps> = ({
@@ -385,6 +414,7 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
 }) => {
   const { getBlockAnalysis, showInlineGloss } = useContext(PageAnalysisContext);
   const { showPhraseUnderline, showVocabHighlight } = useContext(TextDisplayOptionsContext);
+  const { onHoverCancelClose } = useContext(WordLookupBehaviorContext);
   const containerRef = useRef<HTMLSpanElement | null>(null);
   const dragSessionRef = useRef<DragSession | null>(null);
   const [dragRange, setDragRange] = useState<{ start: number; end: number } | null>(null);
@@ -491,6 +521,36 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
     [contextText, text, effectiveAnalysis, extractSentenceForRange, onWordClick, glossary, source, subject],
   );
 
+  const latestPropsRef = useRef({
+    text,
+    contextText,
+    effectiveAnalysis,
+    extractSentenceForRange,
+    glossary,
+    source,
+    subject,
+    onWordClick,
+  });
+  latestPropsRef.current = {
+    text,
+    contextText,
+    effectiveAnalysis,
+    extractSentenceForRange,
+    glossary,
+    source,
+    subject,
+    onWordClick,
+  };
+
+  useEffect(() => {
+    const session = dragSessionRef.current;
+    if (session?.longPressTimer !== null && session?.longPressTimer !== undefined) {
+      window.clearTimeout(session.longPressTimer);
+    }
+    dragSessionRef.current = null;
+    setDragRange(null);
+  }, [text]);
+
   useEffect(() => {
     const handleWindowMouseMove = (e: MouseEvent) => {
       const session = dragSessionRef.current;
@@ -508,20 +568,26 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
             session.longPressTimer = null;
           }
           window.getSelection()?.removeAllRanges();
+        } else if (dist > 10 && session.longPressTimer !== null) {
+          window.clearTimeout(session.longPressTimer);
+          session.longPressTimer = null;
         }
       }
 
-      if (session.active && hit) {
-        session.currentStart = hit.start;
-        session.currentEnd = hit.end;
-        setDragRange({
-          start: Math.min(session.anchorStart, hit.start),
-          end: Math.max(session.anchorEnd, hit.end),
-        });
+      if (session.active) {
+        window.getSelection()?.removeAllRanges();
+        if (hit) {
+          session.currentStart = hit.start;
+          session.currentEnd = hit.end;
+          setDragRange({
+            start: Math.min(session.anchorStart, hit.start),
+            end: Math.max(session.anchorEnd, hit.end),
+          });
+        }
       }
     };
 
-    const handleWindowMouseUp = () => {
+    const finalizeDragSession = (fromTouch: boolean) => {
       const session = dragSessionRef.current;
       if (!session) return;
       dragSessionRef.current = null;
@@ -532,17 +598,23 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
       }
 
       const container = containerRef.current;
+      const latest = latestPropsRef.current;
       setDragRange(null);
 
-      if (!session.active || !container) return;
+      if (!session.active || !container || latest.text !== session.sourceText) return;
 
-      installOneShotBlocker('click');
-      if (session.button === 2) {
-        installOneShotBlocker('contextmenu');
+      window.getSelection()?.removeAllRanges();
+      if (fromTouch) {
+        installOneShotBlocker('click', 450);
+        installOneShotBlocker('mousedown', 450);
+      } else if (session.button === 0) {
+        installOneShotBlocker('click', 200);
+      } else if (session.button === 2) {
+        installOneShotBlocker('contextmenu', 300);
       }
 
       const sel = extractCustomSelectionRange(
-        text,
+        latest.text,
         session.anchorStart,
         session.anchorEnd,
         session.currentStart,
@@ -553,20 +625,24 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
       const unionRect = computeUnionRect(container, sel.start, sel.end);
       if (!unionRect) return;
 
-      const sentence = extractSentenceForRange(sel.start, sel.phrase);
-      const fullBlockText = contextText || text;
-      onWordClick({
+      const sentence = latest.extractSentenceForRange(sel.start, sel.phrase);
+      const fullBlockText = latest.contextText || latest.text;
+      latest.onWordClick({
         surface: sel.phrase,
-        ...(effectiveAnalysis ? { blockAnalysis: effectiveAnalysis } : {}),
+        ...(latest.effectiveAnalysis ? { blockAnalysis: latest.effectiveAnalysis } : {}),
         ...(fullBlockText ? { blockText: fullBlockText } : {}),
         sentence,
         anchorRect: unionRect,
-        glossary,
-        source,
-        subject,
+        glossary: latest.glossary,
+        source: latest.source,
+        subject: latest.subject,
         trigger: 'click',
         customSelection: true,
       });
+    };
+
+    const handleWindowMouseUp = () => {
+      finalizeDragSession(false);
     };
 
     window.addEventListener('mousemove', handleWindowMouseMove);
@@ -591,6 +667,7 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
       }
 
       e.preventDefault();
+      window.getSelection()?.removeAllRanges();
       const hit = findSelectableSpanAtPoint(container, touch.clientX, touch.clientY);
       if (hit) {
         session.currentStart = hit.start;
@@ -602,7 +679,7 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
       }
     };
 
-    const handleWindowTouchEnd = () => {
+    const handleWindowTouchEnd = (e: TouchEvent) => {
       const session = dragSessionRef.current;
       if (!session) return;
       if (!session.active) {
@@ -613,11 +690,12 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
         dragSessionRef.current = null;
         return;
       }
-      handleWindowMouseUp();
+      e.preventDefault();
+      finalizeDragSession(true);
     };
 
     window.addEventListener('touchmove', handleWindowTouchMove, { passive: false });
-    window.addEventListener('touchend', handleWindowTouchEnd);
+    window.addEventListener('touchend', handleWindowTouchEnd, { passive: false });
     window.addEventListener('touchcancel', handleWindowTouchEnd);
     return () => {
       window.removeEventListener('mousemove', handleWindowMouseMove);
@@ -631,17 +709,28 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
       }
       dragSessionRef.current = null;
     };
-  }, [text, contextText, effectiveAnalysis, extractSentenceForRange, glossary, source, subject, onWordClick]);
+  }, []);
 
   const handleContainerMouseDown = (e: React.MouseEvent<HTMLSpanElement>) => {
     if (e.button !== 0 && e.button !== 2) return;
     const container = containerRef.current;
+    if (!container) return;
     const targetSpan = (e.target as HTMLElement | null)?.closest('[data-select-start]') as HTMLElement | null;
-    if (!container || !targetSpan || !container.contains(targetSpan)) return;
+    const directBounds =
+      targetSpan && container.contains(targetSpan)
+        ? {
+            start: Number(targetSpan.getAttribute('data-select-start')),
+            end: Number(targetSpan.getAttribute('data-select-end')),
+          }
+        : null;
+    const spanBounds =
+      directBounds && Number.isFinite(directBounds.start) && Number.isFinite(directBounds.end)
+        ? directBounds
+        : findSelectableSpanAtPoint(container, e.clientX, e.clientY, 18);
+    if (!spanBounds) return;
 
-    const anchorStart = Number(targetSpan.getAttribute('data-select-start'));
-    const anchorEnd = Number(targetSpan.getAttribute('data-select-end'));
-    if (!Number.isFinite(anchorStart) || !Number.isFinite(anchorEnd)) return;
+    const { start: anchorStart, end: anchorEnd } = spanBounds;
+    onHoverCancelClose();
 
     if (dragSessionRef.current?.longPressTimer !== null && dragSessionRef.current?.longPressTimer !== undefined) {
       window.clearTimeout(dragSessionRef.current.longPressTimer);
@@ -653,6 +742,7 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
       window.getSelection()?.removeAllRanges();
       dragSessionRef.current = {
         button: 2,
+        sourceText: text,
         anchorStart,
         anchorEnd,
         currentStart: anchorStart,
@@ -668,6 +758,7 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
 
     const session: DragSession = {
       button: 0,
+      sourceText: text,
       anchorStart,
       anchorEnd,
       currentStart: anchorStart,
@@ -675,16 +766,18 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
       startX: e.clientX,
       startY: e.clientY,
       active: false,
-      longPressTimer: window.setTimeout(() => {
-        if (dragSessionRef.current !== session) return;
-        session.longPressTimer = null;
-        session.active = true;
-        window.getSelection()?.removeAllRanges();
-        setDragRange({
-          start: Math.min(session.anchorStart, session.currentStart),
-          end: Math.max(session.anchorEnd, session.currentEnd),
-        });
-      }, 260),
+      longPressTimer: directBounds
+        ? window.setTimeout(() => {
+            if (dragSessionRef.current !== session) return;
+            session.longPressTimer = null;
+            session.active = true;
+            window.getSelection()?.removeAllRanges();
+            setDragRange({
+              start: Math.min(session.anchorStart, session.currentStart),
+              end: Math.max(session.anchorEnd, session.currentEnd),
+            });
+          }, 260)
+        : null,
     };
     dragSessionRef.current = session;
   };
@@ -700,12 +793,15 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
     const anchorEnd = Number(targetSpan.getAttribute('data-select-end'));
     if (!Number.isFinite(anchorStart) || !Number.isFinite(anchorEnd)) return;
 
+    onHoverCancelClose();
+
     if (dragSessionRef.current?.longPressTimer !== null && dragSessionRef.current?.longPressTimer !== undefined) {
       window.clearTimeout(dragSessionRef.current.longPressTimer);
     }
 
     const session: DragSession = {
       button: 0,
+      sourceText: text,
       anchorStart,
       anchorEnd,
       currentStart: anchorStart,

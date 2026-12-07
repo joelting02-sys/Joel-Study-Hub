@@ -46,7 +46,7 @@ import { extractErrorMessage } from './lib/errors';
 import { isMobileClient, mergeSyncedPreferences } from './lib/syncLogic';
 import { buildVocabLookupMap, collectSortedSubjects, findVocabEntryForWord, formatDateYmd, getDueReviewWords, normalizeWordKey } from './lib/vocabLogic';
 import { normalizeQuizLayoutMode } from './lib/quizLogic';
-import { isDedicatedTranslationModel, mergeLookupEnrichment } from './lib/lookupHelpers';
+import { isDedicatedTranslationModel, mergeLookupEnrichment, shouldIgnoreHoverLookup } from './lib/lookupHelpers';
 import {
   buildCacheSeedsFromPageAnalysis,
   buildLookupFromPageAnalysis,
@@ -542,12 +542,12 @@ export default function App() {
   // 悬停或点击英文单词：先查本地词典并融合 vocab.json，按策略调用翻译模型，并跨重启持久化缓存
   const handleWordClick = useCallback(
     async (payload: WordClickPayload) => {
-      cancelHoverClose();
       const trigger = payload.trigger ?? 'click';
       const triggerKey = `${payload.surface}|${payload.source}|${Math.round(payload.anchorRect.left)}|${Math.round(payload.anchorRect.top)}`;
-      if (trigger === 'hover' && activeLookupRef.current?.triggerKey === triggerKey) {
+      if (shouldIgnoreHoverLookup(activeLookupRef.current, trigger, triggerKey)) {
         return;
       }
+      cancelHoverClose();
 
       const seq = ++lookupSeqRef.current;
       const phraseCandidate =
@@ -1279,13 +1279,23 @@ export default function App() {
     !isCompactViewport &&
     !loading;
 
+  const handleWordClickStable = useCallback(
+    (payload: WordClickPayload) => {
+      void handleWordClick(payload);
+    },
+    [handleWordClick],
+  );
+
+  const isPinnedLookupOpen = activeLookup?.openedBy === 'click';
+
   const wordLookupBehavior = useMemo(
     () => ({
       triggerMode: preferences.wordLookupTrigger,
+      isPinnedLookupOpen,
       onHoverScheduleClose: scheduleHoverClose,
       onHoverCancelClose: cancelHoverClose,
     }),
-    [preferences.wordLookupTrigger, scheduleHoverClose, cancelHoverClose],
+    [preferences.wordLookupTrigger, isPinnedLookupOpen, scheduleHoverClose, cancelHoverClose],
   );
 
   const activeTranslationModel = translationStatus?.model || '';
@@ -1723,7 +1733,7 @@ export default function App() {
                 onActiveQuizSessionChange={setIsQuizSessionActive}
                 onUpdatePreferences={updatePreferences}
                 isPopoverOpen={Boolean(activeLookup) || isUpdateModalOpen}
-                onWordClick={(p) => void handleWordClick(p)}
+                onWordClick={handleWordClickStable}
                 onSaveResult={handleSaveResult}
                 onUpdateQuizProgress={handleUpdateQuizProgress}
               />
@@ -1735,7 +1745,7 @@ export default function App() {
                 vocabLookupMap={vocabLookupMap}
                 fontScale={preferences.fontScale}
                 isPopoverOpen={Boolean(activeLookup) || isUpdateModalOpen}
-                onWordClick={(p) => void handleWordClick(p)}
+                onWordClick={handleWordClickStable}
               />
             )}
 
@@ -1750,7 +1760,7 @@ export default function App() {
                 speechAccent={preferences.speechAccent}
                 speechRate={preferences.speechRate}
                 speechEngine={preferences.speechEngine}
-                onWordClick={(p) => void handleWordClick(p)}
+                onWordClick={handleWordClickStable}
                 onLookupAndTranslate={handleLookupAndTranslate}
                 onAddVocab={handleAddVocab}
                 onUpdateWord={handleUpdateWord}
@@ -1769,7 +1779,7 @@ export default function App() {
                 isPopoverOpen={Boolean(activeLookup) || isUpdateModalOpen}
                 onRecordReview={handleRecordReview}
                 onMarkWordStatus={(id, status) => handleUpdateWord(id, { status })}
-                onWordClick={(p) => void handleWordClick(p)}
+                onWordClick={handleWordClickStable}
                 onNavigateVocab={() => selectNav('vocab')}
               />
             )}
@@ -1823,7 +1833,7 @@ export default function App() {
         speechAccent={preferences.speechAccent}
         speechRate={preferences.speechRate}
         speechEngine={preferences.speechEngine}
-        onTranslateSelection={(p) => void handleWordClick(p)}
+        onTranslateSelection={handleWordClickStable}
       />
 
       {/* 全局查词翻译悬浮卡片 */}
@@ -1858,7 +1868,7 @@ export default function App() {
             anchorRect: activeLookup.anchorRect,
             source: activeLookup.source,
             subject: activeLookup.subject,
-            trigger: activeLookup.openedBy ?? 'click',
+            trigger: 'click',
           });
         }}
         onLookupPhraseWord={(word) => {

@@ -172,6 +172,7 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
             source: selection.source,
             subject: selection.subject,
             trigger: 'click',
+            customSelection: true,
           };
           setSelection(null);
           window.getSelection()?.removeAllRanges();
