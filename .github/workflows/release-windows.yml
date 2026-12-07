@@ -304,17 +304,19 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: StudyHub-Windows-x64-Tauri
-          path: release
+          path: raw-artifacts
 
       - name: Download Android APK artifact
         uses: actions/download-artifact@v4
         with:
           name: StudyHub-Android-arm64-APK
-          path: release
+          path: raw-artifacts
 
-      - name: Merge SHA-256 checksums.txt
+      - name: Flatten artifacts and merge SHA-256 checksums.txt
         shell: bash
         run: |
+          mkdir -p release
+          find raw-artifacts -type f -exec cp {} release/ \;
           cat release/checksums-windows.txt > release/checksums.txt
           printf '\n' >> release/checksums.txt
           cat release/checksums-android.txt >> release/checksums.txt
