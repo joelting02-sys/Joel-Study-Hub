@@ -5,6 +5,7 @@
 import type {
   QuizAnswerRecord,
   QuizFile,
+  QuizLayoutMode,
   QuizProgressAnswer,
   QuizProgressEntry,
   QuizQuestion,
@@ -684,4 +685,31 @@ export function formatAttemptTimestamp(iso: string): string {
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');
   return `${m}-${day} ${hh}:${mm}`;
+}
+
+export const MAX_QUIZ_FIT_LEVEL = 3 as const;
+
+export function normalizeQuizLayoutMode(raw: unknown): QuizLayoutMode {
+  if (raw === 'narrow' || raw === 'default' || raw === 'wide' || raw === 'fill') {
+    return raw;
+  }
+  return 'fill';
+}
+
+export function computeNextQuizFitLevel(
+  currentLevel: number,
+  scrollHeight: number,
+  clientHeight: number,
+): 0 | 1 | 2 | 3 {
+  const clamped = Math.max(0, Math.min(MAX_QUIZ_FIT_LEVEL, Math.floor(currentLevel || 0)));
+  if (
+    Number.isFinite(clientHeight) &&
+    Number.isFinite(scrollHeight) &&
+    clientHeight > 0 &&
+    scrollHeight > clientHeight + 2 &&
+    clamped < MAX_QUIZ_FIT_LEVEL
+  ) {
+    return (clamped + 1) as 0 | 1 | 2 | 3;
+  }
+  return clamped as 0 | 1 | 2 | 3;
 }

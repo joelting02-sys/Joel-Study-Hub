@@ -40,6 +40,7 @@ import type {
   FolderStatus,
   FontScale,
   LookupResult,
+  QuizLayoutMode,
   QuizResultFile,
   ReasoningEffortSetting,
   SaveTranslationConfigInput,
@@ -716,6 +717,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 onClick={() => onUpdatePreferences({ fontScale: scale })}
                 className={`rounded-md px-3.5 py-1.5 text-sm font-medium transition-colors whitespace-nowrap ${
                   preferences.fontScale === scale
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-50'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-5 border-t border-slate-100 pt-5 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
+          <div>
+            <p className="text-sm font-medium text-slate-800 dark:text-slate-200">测验版面模式</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              窄版 / 默认 / 宽屏 / 满屏固定（满屏模式将题目固定在一屏内不上下滚动，内容较多时自动收紧间距与字号）
+            </p>
+          </div>
+          <div
+            data-testid="settings-quiz-layout-mode"
+            className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 w-fit dark:bg-slate-800"
+          >
+            {(
+              [
+                ['narrow', '窄版'],
+                ['default', '默认'],
+                ['wide', '宽屏'],
+                ['fill', '满屏固定'],
+              ] as Array<[QuizLayoutMode, string]>
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={preferences.quizLayoutMode === mode}
+                onClick={() => onUpdatePreferences({ quizLayoutMode: mode })}
+                className={`rounded-md px-3.5 py-1.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                  preferences.quizLayoutMode === mode
                     ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-50'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}

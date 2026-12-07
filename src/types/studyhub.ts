@@ -295,6 +295,8 @@ export interface EcdictRecord {
 
 export type FontScale = 'normal' | 'large' | 'xlarge';
 
+export type QuizLayoutMode = 'narrow' | 'default' | 'wide' | 'fill';
+
 export type WordLookupTrigger = 'hover' | 'click';
 
 export type SpeechAccent = 'en-US' | 'en-GB';
@@ -329,6 +331,7 @@ export interface AppPreferences {
   quizSafeAnswerMode: boolean;
   quizShuffleQuestions: boolean;
   quizShuffleOptions: boolean;
+  quizLayoutMode: QuizLayoutMode;
   autoPreAnalyzePage: boolean;
   showInlineGloss: boolean;
 }

@@ -41,6 +41,7 @@ import type {
 import { studyhubApi } from './api/studyhubApi';
 import { extractErrorMessage } from './lib/errors';
 import { collectSortedSubjects, findVocabEntryForWord, formatDateYmd, getDueReviewWords, normalizeWordKey } from './lib/vocabLogic';
+import { normalizeQuizLayoutMode } from './lib/quizLogic';
 import { isDedicatedTranslationModel, mergeLookupEnrichment } from './lib/lookupHelpers';
 import {
   buildCacheSeedsFromPageAnalysis,
@@ -149,6 +150,7 @@ function loadPreferences(): AppPreferences {
         quizSafeAnswerMode: Boolean(parsed.quizSafeAnswerMode),
         quizShuffleQuestions: Boolean(parsed.quizShuffleQuestions),
         quizShuffleOptions: Boolean(parsed.quizShuffleOptions),
+        quizLayoutMode: normalizeQuizLayoutMode(parsed.quizLayoutMode),
         autoPreAnalyzePage: parsed.autoPreAnalyzePage !== false,
         showInlineGloss: Boolean(parsed.showInlineGloss),
       };
@@ -170,6 +172,7 @@ function loadPreferences(): AppPreferences {
     quizSafeAnswerMode: false,
     quizShuffleQuestions: false,
     quizShuffleOptions: false,
+    quizLayoutMode: 'fill',
     autoPreAnalyzePage: true,
     showInlineGloss: false,
   };
@@ -178,6 +181,7 @@ function loadPreferences(): AppPreferences {
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('quiz');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [isQuizSessionActive, setIsQuizSessionActive] = useState(false);
 
   const [preferences, setPreferences] = useState<AppPreferences>(loadPreferences);
   const [words, setWords] = useState<VocabEntry[]>([]);
@@ -1211,9 +1215,18 @@ export default function App() {
 
   const selectNav = (tab: NavTab) => {
     setActiveTab(tab);
+    if (tab !== 'quiz') {
+      setIsQuizSessionActive(false);
+    }
     setActiveLookup(null);
     setMobileNavOpen(false);
   };
+
+  const lockQuizViewport =
+    activeTab === 'quiz' &&
+    isQuizSessionActive &&
+    preferences.quizLayoutMode === 'fill' &&
+    !loading;
 
   const wordLookupBehavior = useMemo(
     () => ({
@@ -1393,7 +1406,11 @@ export default function App() {
   return (
     <WordLookupBehaviorContext.Provider value={wordLookupBehavior}>
       <PageAnalysisContext.Provider value={pageAnalysisContextValue}>
-        <div className="flex min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
+        <div
+          className={`flex bg-slate-50 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100 ${
+            lockQuizViewport ? 'h-screen overflow-hidden' : 'min-h-screen'
+          }`}
+        >
       {/* 移动端顶部导航栏 */}
       <header className="fixed inset-x-0 top-0 z-30 flex h-14 items-center justify-between border-b border-slate-200 bg-white px-4 lg:hidden dark:border-slate-800 dark:bg-[#0F172A]">
         <div className="flex items-center gap-3">
@@ -1537,11 +1554,19 @@ export default function App() {
       </aside>
 
       {/* 右侧主内容区 */}
-      <main className="min-w-0 flex-1 px-4 pt-20 pb-16 sm:px-8 lg:px-10 lg:pt-8">
+      <main
+        className={`min-w-0 flex-1 ${
+          lockQuizViewport
+            ? 'flex h-screen flex-col overflow-hidden px-4 pt-16 pb-3 sm:px-6 lg:px-6 lg:pt-4 lg:pb-4'
+            : 'px-4 pt-20 pb-16 sm:px-8 lg:px-10 lg:pt-8'
+        }`}
+      >
         {liveBanner && (
           <div
             role="status"
-            className="mx-auto mb-6 flex max-w-5xl items-center justify-between rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm text-blue-800 dark:border-blue-800/60 dark:bg-blue-950/50 dark:text-blue-200"
+            className={`mx-auto flex max-w-5xl shrink-0 items-center justify-between rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm text-blue-800 dark:border-blue-800/60 dark:bg-blue-950/50 dark:text-blue-200 ${
+              lockQuizViewport ? 'mb-2.5' : 'mb-6'
+            }`}
           >
             <span>{liveBanner}</span>
             <button
@@ -1558,7 +1583,9 @@ export default function App() {
         {loadError && (
           <div
             role="alert"
-            className="mx-auto mb-6 flex max-w-5xl items-center justify-between gap-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-800/70 dark:bg-red-950/40 dark:text-red-200"
+            className={`mx-auto flex max-w-5xl shrink-0 items-center justify-between gap-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-800/70 dark:bg-red-950/40 dark:text-red-200 ${
+              lockQuizViewport ? 'mb-2.5' : 'mb-6'
+            }`}
           >
             <span>{loadError}</span>
             <button
@@ -1590,6 +1617,8 @@ export default function App() {
                 quizSafeAnswerMode={preferences.quizSafeAnswerMode}
                 quizShuffleQuestions={preferences.quizShuffleQuestions}
                 quizShuffleOptions={preferences.quizShuffleOptions}
+                quizLayoutMode={preferences.quizLayoutMode}
+                onActiveQuizSessionChange={setIsQuizSessionActive}
                 onUpdatePreferences={updatePreferences}
                 isPopoverOpen={Boolean(activeLookup) || isUpdateModalOpen}
                 onWordClick={(p) => void handleWordClick(p)}

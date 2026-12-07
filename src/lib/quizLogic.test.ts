@@ -4,6 +4,7 @@ import type { QuizFile, QuizProgressEntry, QuizResultFile } from '../types/study
 import {
   buildQuizSubset,
   buildSessionOrders,
+  computeNextQuizFitLevel,
   formatClockDuration,
   formatReadableDuration,
   getLatestWrongQuestionIds,
@@ -12,6 +13,7 @@ import {
   getQuizProgressMetrics,
   gradeQuiz,
   inferInitialElapsedSeconds,
+  normalizeQuizLayoutMode,
   resolveResumeIndex,
   sanitizeQuizProgressEntry,
   summarizeQuizAttempts,
@@ -461,4 +463,20 @@ test('inferInitialElapsedSeconds, gradeQuiz duration_seconds, and checkpoint/att
   ]);
   assert.equal(overview.attempts[0].durationSeconds, 246);
   assert.equal(overview.attempts[1].durationSeconds, null);
+});
+
+test('normalizeQuizLayoutMode and computeNextQuizFitLevel handle modes and overflow scaling', () => {
+  assert.equal(normalizeQuizLayoutMode('narrow'), 'narrow');
+  assert.equal(normalizeQuizLayoutMode('default'), 'default');
+  assert.equal(normalizeQuizLayoutMode('wide'), 'wide');
+  assert.equal(normalizeQuizLayoutMode('fill'), 'fill');
+  assert.equal(normalizeQuizLayoutMode('unknown'), 'fill');
+  assert.equal(normalizeQuizLayoutMode(undefined), 'fill');
+
+  assert.equal(computeNextQuizFitLevel(0, 620, 600), 1);
+  assert.equal(computeNextQuizFitLevel(1, 620, 600), 2);
+  assert.equal(computeNextQuizFitLevel(2, 620, 600), 3);
+  assert.equal(computeNextQuizFitLevel(3, 620, 600), 3);
+  assert.equal(computeNextQuizFitLevel(1, 601, 600), 1);
+  assert.equal(computeNextQuizFitLevel(0, 500, 0), 0);
 });

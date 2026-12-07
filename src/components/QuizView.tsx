@@ -11,7 +11,7 @@
  *   - 作答只能点左侧字母按钮 A/B/C/D、选项空白处，或按键盘 1–4
  */
 
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -25,6 +25,7 @@ import {
   Languages,
   LayoutGrid,
   Loader2,
+  Maximize2,
   Pause,
   Play,
   RefreshCw,
@@ -41,6 +42,7 @@ import type {
   AppPreferences,
   FontScale,
   QuizFile,
+  QuizLayoutMode,
   QuizProgressAnswer,
   QuizProgressEntry,
   QuizQuestion,
@@ -52,6 +54,7 @@ import type {
 import {
   buildQuizSubset,
   buildSessionOrders,
+  computeNextQuizFitLevel,
   formatAttemptTimestamp,
   formatClockDuration,
   formatReadableDuration,
@@ -79,6 +82,8 @@ interface QuizViewProps {
   quizSafeAnswerMode: boolean;
   quizShuffleQuestions: boolean;
   quizShuffleOptions: boolean;
+  quizLayoutMode: QuizLayoutMode;
+  onActiveQuizSessionChange?: (active: boolean) => void;
   onUpdatePreferences: (patch: Partial<AppPreferences>) => void;
   isPopoverOpen: boolean;
   onWordClick: (payload: WordClickPayload) => void;
@@ -105,6 +110,8 @@ export const QuizView: React.FC<QuizViewProps> = ({
   quizSafeAnswerMode,
   quizShuffleQuestions,
   quizShuffleOptions,
+  quizLayoutMode,
+  onActiveQuizSessionChange,
   onUpdatePreferences,
   isPopoverOpen,
   onWordClick,
@@ -429,7 +436,83 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const currentAnswer = currentQuestion ? answersMap[currentQuestion.id] : undefined;
   const isSkipped = currentAnswer?.chosen_index === -1;
   const isLockedAnswered = currentAnswer !== undefined && currentAnswer.chosen_index >= 0;
+  const isInActiveQuestion = Boolean(activeQuiz && !gradeSummary && currentQuestion);
+  const isHintVisibleForLayout = Boolean(currentQuestion && hintRevealedMap[currentQuestion.id]);
   const isTimerActive = Boolean(activeQuiz && !gradeSummary && !timerPaused);
+
+  const [fitLevel, setFitLevel] = useState<0 | 1 | 2 | 3>(0);
+  const [viewportRevision, setViewportRevision] = useState(0);
+  const fillBodyRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    onActiveQuizSessionChange?.(isInActiveQuestion);
+    return () => {
+      onActiveQuizSessionChange?.(false);
+    };
+  }, [isInActiveQuestion, onActiveQuizSessionChange]);
+
+  useEffect(() => {
+    if (quizLayoutMode !== 'fill' || !isInActiveQuestion) return;
+    let lastW = window.innerWidth;
+    let lastH = window.innerHeight;
+    let rafId: number | null = null;
+    const onResize = () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        const w = window.innerWidth;
+        const h = window.innerHeight;
+        if (Math.abs(w - lastW) > 4 || Math.abs(h - lastH) > 4) {
+          lastW = w;
+          lastH = h;
+          setViewportRevision((v) => v + 1);
+        }
+      });
+    };
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [quizLayoutMode, isInActiveQuestion]);
+
+  useLayoutEffect(() => {
+    setFitLevel(0);
+  }, [
+    quizLayoutMode,
+    activeQuiz?.quiz_id,
+    currentIndex,
+    isLockedAnswered,
+    isHintVisibleForLayout,
+    showQuestionTranslation,
+    showInlineGloss,
+    showSubmitWarning,
+    fontScale,
+    viewportRevision,
+  ]);
+
+  useLayoutEffect(() => {
+    if (quizLayoutMode !== 'fill' || !isInActiveQuestion) return;
+    const el = fillBodyRef.current;
+    if (!el) return;
+    const next = computeNextQuizFitLevel(fitLevel, el.scrollHeight, el.clientHeight);
+    if (next !== fitLevel) {
+      setFitLevel(next);
+    }
+  }, [
+    quizLayoutMode,
+    isInActiveQuestion,
+    fitLevel,
+    activeQuiz?.quiz_id,
+    currentIndex,
+    isLockedAnswered,
+    isHintVisibleForLayout,
+    showQuestionTranslation,
+    showInlineGloss,
+    showSubmitWarning,
+    fontScale,
+    viewportRevision,
+  ]);
 
   const latestSessionRef = useRef({
     activeQuiz,
@@ -1538,10 +1621,51 @@ export const QuizView: React.FC<QuizViewProps> = ({
       ? `仅点左侧 ${OPTION_LETTERS.slice(0, currentQuestion.options.length).join('/')} 或按 1–${currentQuestion.options.length} / A–${OPTION_LETTERS[currentQuestion.options.length - 1] || 'D'} 作答`
       : `点左侧字母、选项空白处或按 1–${currentQuestion.options.length} / A–${OPTION_LETTERS[currentQuestion.options.length - 1] || 'D'} 作答`;
 
+    const isFillMode = quizLayoutMode === 'fill';
+    const outerContainerClass =
+      quizLayoutMode === 'narrow'
+        ? 'mx-auto max-w-2xl space-y-5'
+        : quizLayoutMode === 'wide'
+          ? 'mx-auto max-w-6xl space-y-5'
+          : isFillMode
+            ? 'relative flex h-full min-h-0 w-full flex-col gap-2.5 overflow-hidden'
+            : 'mx-auto max-w-4xl space-y-5';
+
+    const fillCardPadding = ['p-5 sm:p-6', 'p-4 sm:p-5', 'p-3.5 sm:p-4', 'p-3'][fitLevel];
+    const fillBodyGap = ['mt-3 gap-3.5', 'mt-2.5 gap-2.5', 'mt-2 gap-2', 'mt-1.5 gap-1.5'][fitLevel];
+    const fillStemClass =
+      fitLevel === 0
+        ? fontScale === 'xlarge'
+          ? 'text-[19px] leading-[1.55]'
+          : fontScale === 'large'
+            ? 'text-[18px] leading-[1.55]'
+            : 'text-[16.5px] leading-[1.55]'
+        : fitLevel === 1
+          ? 'text-[15.5px] leading-[1.48]'
+          : fitLevel === 2
+            ? 'text-[14.5px] leading-[1.42]'
+            : 'text-[13.5px] leading-[1.35]';
+    const fillOptionsGridGap = ['gap-3', 'gap-2.5', 'gap-2', 'gap-1.5'][fitLevel];
+    const fillOptionRowPad = ['gap-3 p-3.5', 'gap-2.5 p-3', 'gap-2 p-2.5', 'gap-2 p-2'][fitLevel];
+    const fillLetterSize = ['h-8 w-8 text-sm', 'h-7 w-7 text-xs', 'h-7 w-7 text-xs', 'h-6 w-6 text-xs'][fitLevel];
+    const fillOptionTextClass = [
+      'text-[15.5px] leading-[1.48]',
+      'text-[14.5px] leading-[1.42]',
+      'text-[13.5px] leading-[1.36]',
+      'text-[12.5px] leading-[1.3]',
+    ][fitLevel];
+    const fillFeedbackPad = ['p-3.5', 'p-3', 'p-2.5', 'p-2'][fitLevel];
+    const fillFeedbackTextClass = [
+      'mt-1.5 text-sm leading-relaxed',
+      'mt-1.5 text-[13.5px] leading-snug',
+      'mt-1 text-[13px] leading-snug',
+      'mt-1 text-xs leading-snug',
+    ][fitLevel];
+
     return (
-      <div className="mx-auto max-w-4xl space-y-5">
+      <div className={outerContainerClass}>
         {/* 顶部栏、实时战绩与进度条 */}
-        <div className="space-y-3">
+        <div className={`relative shrink-0 ${isFillMode ? 'space-y-2' : 'space-y-3'}`}>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <button
               type="button"
@@ -1660,6 +1784,25 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 <span>防误点</span>
               </button>
 
+              <label className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800">
+                <Maximize2 className="h-3.5 w-3.5 shrink-0" />
+                <select
+                  aria-label="测验版面模式"
+                  data-testid="quiz-layout-mode-select"
+                  value={quizLayoutMode}
+                  onChange={(e) => {
+                    onUpdatePreferences({ quizLayoutMode: e.target.value as QuizLayoutMode });
+                    e.currentTarget.blur();
+                  }}
+                  className="cursor-pointer bg-transparent text-xs font-medium focus:outline-none dark:bg-slate-900"
+                >
+                  <option value="narrow">窄版</option>
+                  <option value="default">默认</option>
+                  <option value="wide">宽屏</option>
+                  <option value="fill">满屏</option>
+                </select>
+              </label>
+
               <button
                 type="button"
                 aria-expanded={showNavigator}
@@ -1694,7 +1837,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
           {showNavigator && (
             <div
               data-testid="quiz-navigator"
-              className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#131C31]"
+              className={`space-y-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#131C31] ${
+                isFillMode
+                  ? 'absolute inset-x-0 top-full z-30 mt-2 max-h-[60vh] overflow-y-auto shadow-xl'
+                  : ''
+              }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                 <div className="flex flex-wrap items-center gap-3">
@@ -1769,8 +1916,14 @@ export const QuizView: React.FC<QuizViewProps> = ({
         </div>
 
         {/* 题目主面板 */}
-        <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-[#131C31]">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+        <div
+          className={
+            isFillMode
+              ? `flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#131C31] ${fillCardPadding}`
+              : 'rounded-xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-[#131C31]'
+          }
+        >
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
             <div className="flex flex-wrap items-center gap-2">
               <span>
                 {currentQuestion.type === 'true_false' ? '判断题' : '单选题'} · {lookupHintText} ·{' '}
@@ -1873,11 +2026,23 @@ export const QuizView: React.FC<QuizViewProps> = ({
           </div>
 
           <div
+            ref={isFillMode ? fillBodyRef : undefined}
+            className={
+              isFillMode
+                ? `flex min-h-0 flex-1 flex-col overflow-hidden ${fillBodyGap}`
+                : ''
+            }
+          >
+          <div
             data-testid="quiz-question-stem"
             data-study-selectable="true"
             data-study-source={questionSource}
             data-study-subject={activeQuiz.subject}
-            className={`mt-5 font-medium text-slate-900 dark:text-slate-50 ${READING_SIZE_CLASS[fontScale]}`}
+            className={
+              isFillMode
+                ? `shrink-0 font-medium text-slate-900 dark:text-slate-50 ${fillStemClass}`
+                : `mt-5 font-medium text-slate-900 dark:text-slate-50 ${READING_SIZE_CLASS[fontScale]}`
+            }
           >
             <MarkdownContent
               text={currentQuestion.stem}
@@ -1891,7 +2056,15 @@ export const QuizView: React.FC<QuizViewProps> = ({
           </div>
 
           {showQuestionTranslation && stemAnalysis?.translation_zh && (
-            <div className="mt-3 rounded-lg border border-blue-100 bg-blue-50/60 px-3.5 py-2.5 text-sm leading-relaxed text-slate-700 dark:border-blue-900/50 dark:bg-blue-950/25 dark:text-slate-200">
+            <div
+              className={
+                isFillMode
+                  ? `shrink-0 rounded-lg border border-blue-100 bg-blue-50/60 px-3 py-2 leading-snug text-slate-700 dark:border-blue-900/50 dark:bg-blue-950/25 dark:text-slate-200 ${
+                      fitLevel >= 2 ? 'text-xs' : 'text-sm'
+                    }`
+                  : 'mt-3 rounded-lg border border-blue-100 bg-blue-50/60 px-3.5 py-2.5 text-sm leading-relaxed text-slate-700 dark:border-blue-900/50 dark:bg-blue-950/25 dark:text-slate-200'
+              }
+            >
               <span className="mr-1.5 text-xs font-semibold text-blue-700 dark:text-blue-300">
                 题干参考译文：
               </span>
@@ -1904,7 +2077,13 @@ export const QuizView: React.FC<QuizViewProps> = ({
               data-study-selectable="true"
               data-study-source={questionSource}
               data-study-subject={activeQuiz.subject}
-              className="mt-5 space-y-1 rounded-lg border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm text-amber-950 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200"
+              className={
+                isFillMode
+                  ? `shrink-0 space-y-0.5 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-amber-950 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200 ${
+                      fitLevel >= 2 ? 'text-xs' : 'text-sm'
+                    }`
+                  : 'mt-5 space-y-1 rounded-lg border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm text-amber-950 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200'
+              }
             >
               <p className="font-semibold">提示：</p>
               <MarkdownContent
@@ -1920,8 +2099,17 @@ export const QuizView: React.FC<QuizViewProps> = ({
             </div>
           )}
 
-          {/* 选项列表（支持选项乱序与防误点模式） */}
-          <div className="mt-6 space-y-3" data-testid="quiz-options-list">
+          {/* 选项列表（支持选项乱序、2x2 网格与防误点模式） */}
+          <div
+            className={
+              isFillMode
+                ? `grid shrink-0 grid-cols-1 md:grid-cols-2 ${fillOptionsGridGap}`
+                : quizLayoutMode === 'wide'
+                  ? 'mt-6 grid grid-cols-1 gap-3 lg:grid-cols-2'
+                  : 'mt-6 space-y-3'
+            }
+            data-testid="quiz-options-list"
+          >
             {displayOptionOrder.map((originalIdx, displayIdx) => {
               const optText = currentQuestion.options[originalIdx];
               const letter = OPTION_LETTERS[displayIdx] || String(displayIdx + 1);
@@ -1962,7 +2150,9 @@ export const QuizView: React.FC<QuizViewProps> = ({
                     if (sel) return;
                     selectAnswer(originalIdx);
                   }}
-                  className={`flex items-start gap-4 rounded-xl border p-4 transition-colors ${
+                  className={`flex items-start rounded-xl border transition-colors ${
+                    isFillMode ? fillOptionRowPad : 'gap-4 p-4'
+                  } ${
                     isLockedAnswered || quizSafeAnswerMode ? '' : 'cursor-pointer'
                   } ${rowStyle}`}
                 >
@@ -1975,7 +2165,9 @@ export const QuizView: React.FC<QuizViewProps> = ({
                       e.stopPropagation();
                       selectAnswer(originalIdx);
                     }}
-                    className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border font-mono text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${letterBtnStyle}`}
+                    className={`mt-0.5 flex shrink-0 items-center justify-center rounded-lg border font-mono font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                      isFillMode ? fillLetterSize : 'h-9 w-9 text-sm'
+                    } ${letterBtnStyle}`}
                   >
                     {letter}
                   </button>
@@ -1984,7 +2176,9 @@ export const QuizView: React.FC<QuizViewProps> = ({
                     data-study-selectable="true"
                     data-study-source={questionSource}
                     data-study-subject={activeQuiz.subject}
-                    className={`min-w-0 flex-1 pt-0.5 text-slate-800 dark:text-slate-100 ${READING_SIZE_CLASS[fontScale]}`}
+                    className={`min-w-0 flex-1 pt-0.5 text-slate-800 dark:text-slate-100 ${
+                      isFillMode ? fillOptionTextClass : READING_SIZE_CLASS[fontScale]
+                    }`}
                   >
                     <MarkdownContent
                       text={optText}
@@ -2010,7 +2204,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
           {isLockedAnswered && (
             <div
               data-testid="quiz-answer-feedback"
-              className={`mt-6 rounded-xl border p-5 ${
+              className={`rounded-xl border ${
+                isFillMode
+                  ? `${fillFeedbackPad} ${fitLevel === 3 ? 'min-h-0 flex-1 overflow-y-auto' : 'shrink-0'}`
+                  : 'mt-6 p-5'
+              } ${
                 isCorrectAnswer
                   ? 'border-emerald-200 bg-emerald-50/60 dark:border-emerald-800/70 dark:bg-emerald-950/30'
                   : 'border-red-200 bg-red-50/60 dark:border-red-800/70 dark:bg-red-950/30'
@@ -2018,7 +2216,9 @@ export const QuizView: React.FC<QuizViewProps> = ({
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p
-                  className={`inline-flex items-center gap-2 text-base font-semibold ${
+                  className={`inline-flex items-center gap-2 font-semibold ${
+                    isFillMode && fitLevel >= 2 ? 'text-xs' : isFillMode ? 'text-sm' : 'text-base'
+                  } ${
                     isCorrectAnswer
                       ? 'text-emerald-800 dark:text-emerald-300'
                       : 'text-red-800 dark:text-red-300'
@@ -2026,12 +2226,12 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 >
                   {isCorrectAnswer ? (
                     <>
-                      <CheckCircle2 className="h-5 w-5" />
+                      <CheckCircle2 className={isFillMode && fitLevel >= 2 ? 'h-4 w-4' : 'h-5 w-5'} />
                       <span>回答正确</span>
                     </>
                   ) : (
                     <>
-                      <XCircle className="h-5 w-5" />
+                      <XCircle className={isFillMode && fitLevel >= 2 ? 'h-4 w-4' : 'h-5 w-5'} />
                       <span>回答错误 · 正确答案是 {correctDisplayLetter}</span>
                     </>
                   )}
@@ -2046,7 +2246,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 data-study-selectable="true"
                 data-study-source={questionSource}
                 data-study-subject={activeQuiz.subject}
-                className="mt-2.5 text-base leading-relaxed text-slate-800 dark:text-slate-200"
+                className={
+                  isFillMode
+                    ? `${fillFeedbackTextClass} text-slate-800 dark:text-slate-200`
+                    : 'mt-2.5 text-base leading-relaxed text-slate-800 dark:text-slate-200'
+                }
               >
                 <MarkdownContent
                   text={currentQuestion.explanation_zh}
@@ -2066,7 +2270,9 @@ export const QuizView: React.FC<QuizViewProps> = ({
           {showSubmitWarning && sessionStats.pendingIndices.length > 0 && (
             <div
               role="alert"
-              className="mt-6 flex flex-col justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50/85 p-4 sm:flex-row sm:items-center dark:border-amber-700/80 dark:bg-amber-950/40"
+              className={`flex flex-col justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50/85 sm:flex-row sm:items-center dark:border-amber-700/80 dark:bg-amber-950/40 ${
+                isFillMode ? 'shrink-0 p-3' : 'mt-6 p-4'
+              }`}
             >
               <div className="text-sm text-amber-950 dark:text-amber-200">
                 <p className="font-semibold">
@@ -2102,9 +2308,16 @@ export const QuizView: React.FC<QuizViewProps> = ({
               </div>
             </div>
           )}
+          </div>
 
           {/* 底部控制栏 */}
-          <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-5 dark:border-slate-800">
+          <div
+            className={`flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 dark:border-slate-800 ${
+              isFillMode
+                ? `mt-auto shrink-0 ${fitLevel >= 2 ? 'pt-2.5' : 'pt-3.5'}`
+                : 'mt-6 pt-5'
+            }`}
+          >
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
