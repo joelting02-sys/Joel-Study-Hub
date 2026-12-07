@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   addOrIncrementVocab,
+  buildVocabLookupMap,
   calculateNextReview,
   collectSortedSubjects,
   exportVocabToMarkdown,
@@ -205,4 +206,26 @@ test('collectSortedSubjects deduplicates, sorts courses alphabetically, and plac
   );
 
   assert.deepEqual(collectSortedSubjects(['ICT'], { includeOther: true }), ['ICT', '其他']);
+});
+
+test('findVocabEntryForWord handles phrases, hyphens, irregulars, and surface aliases without overriding exact entries', () => {
+  const now = new Date('2026-12-07T10:00:00Z');
+  let words: ReturnType<typeof addOrIncrementVocab>['words'] = [];
+  for (const w of ['oblige', 'pay', 'criterion', 'undertake', 'fixed asset', 'switching cost', 'co-founder']) {
+    words = addOrIncrementVocab(words, { word: w, meaning_zh: w }, { now, idFactory: () => w }).words;
+  }
+
+  const map = buildVocabLookupMap(words, [
+    { surface: 'obligates', word: 'oblige' },
+    { surface: 'pay', word: 'undertake' }, // must NOT override exact 'pay'
+  ]);
+
+  assert.equal(findVocabEntryForWord('obligates', map)?.word, 'oblige');
+  assert.equal(findVocabEntryForWord('pay', map)?.word, 'pay');
+  assert.equal(findVocabEntryForWord('paid', map)?.word, 'pay');
+  assert.equal(findVocabEntryForWord('criteria', map)?.word, 'criterion');
+  assert.equal(findVocabEntryForWord('undertook', map)?.word, 'undertake');
+  assert.equal(findVocabEntryForWord('fixed assets', map)?.word, 'fixed asset');
+  assert.equal(findVocabEntryForWord('switching costs', map)?.word, 'switching cost');
+  assert.equal(findVocabEntryForWord('co-founders', map)?.word, 'co-founder');
 });

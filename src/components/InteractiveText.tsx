@@ -423,6 +423,29 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
     [contextText, text],
   );
 
+  const isTextLearning = useCallback(
+    (rawText: string, extraKey?: string): boolean => {
+      if (!vocabLookupMap || vocabLookupMap.size === 0) return false;
+      const primaryKey = extraKey
+        ? normalizeWordKey(extraKey)
+        : normalizeWordKey(cleanToken(rawText) || rawText);
+      if (findVocabEntryForWord(primaryKey, vocabLookupMap)?.status === 'learning') {
+        return true;
+      }
+      if (effectiveAnalysis) {
+        const hit = buildLookupFromPageAnalysis(effectiveAnalysis, rawText, extraKey);
+        if (hit?.word) {
+          const lemmaEntry = findVocabEntryForWord(normalizeWordKey(hit.word), vocabLookupMap);
+          if (lemmaEntry?.status === 'learning') {
+            return true;
+          }
+        }
+      }
+      return false;
+    },
+    [vocabLookupMap, effectiveAnalysis],
+  );
+
   const triggerSegment = useCallback(
     (
       rect: DOMRect,
@@ -624,13 +647,7 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
           return <React.Fragment key={idx}>{seg.text}</React.Fragment>;
         }
 
-        const keyToCheck = seg.glossaryKey
-          ? normalizeWordKey(seg.glossaryKey)
-          : seg.phraseKey
-            ? normalizeWordKey(seg.phraseKey)
-            : normalizeWordKey(cleanToken(seg.text));
-        const savedEntry = findVocabEntryForWord(keyToCheck, vocabLookupMap);
-        const isLearning = savedEntry?.status === 'learning';
+        const isLearning = isTextLearning(seg.text, seg.glossaryKey || seg.phraseKey);
         const isPhrase = seg.type === 'glossary' || seg.type === 'phrase';
 
         let phraseRuns: PhraseSelectableRun[] | undefined;
@@ -639,9 +656,7 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
             seg.text,
             seg.start,
             !isLearning && vocabLookupMap && vocabLookupMap.size > 0
-              ? (cleanedWord) =>
-                  findVocabEntryForWord(normalizeWordKey(cleanedWord), vocabLookupMap)?.status ===
-                  'learning'
+              ? (cleanedWord) => isTextLearning(cleanedWord)
               : undefined,
             !isLearning ? savedMultiWordKeys : undefined,
           );

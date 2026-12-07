@@ -34,22 +34,84 @@ export function normalizeWordKey(word: string): string {
   return word.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
-/**
- * 在单词库映射中查找匹配词条：优先精确匹配，未命中时自动尝试常见英文词形还原
- * （如 preventing -> prevent, concentrating -> concentrate, disparities -> disparity）
- */
-export function findVocabEntryForWord(
-  rawKey: string,
-  vocabLookupMap?: Map<string, VocabEntry>,
-): VocabEntry | undefined {
-  if (!vocabLookupMap || vocabLookupMap.size === 0) return undefined;
-  const key = normalizeWordKey(rawKey);
-  if (!key) return undefined;
+const IRREGULAR_LEMMAS: Record<string, string> = {
+  paid: 'pay',
+  sold: 'sell',
+  held: 'hold',
+  built: 'build',
+  spent: 'spend',
+  sent: 'send',
+  lent: 'lend',
+  meant: 'mean',
+  kept: 'keep',
+  led: 'lead',
+  met: 'meet',
+  bought: 'buy',
+  brought: 'bring',
+  thought: 'think',
+  caught: 'catch',
+  taught: 'teach',
+  sought: 'seek',
+  wrote: 'write',
+  written: 'write',
+  drove: 'drive',
+  driven: 'drive',
+  rose: 'rise',
+  risen: 'rise',
+  arose: 'arise',
+  arisen: 'arise',
+  chose: 'choose',
+  chosen: 'choose',
+  broke: 'break',
+  broken: 'break',
+  spoke: 'speak',
+  spoken: 'speak',
+  took: 'take',
+  taken: 'take',
+  gave: 'give',
+  given: 'give',
+  saw: 'see',
+  seen: 'see',
+  knew: 'know',
+  known: 'know',
+  grew: 'grow',
+  grown: 'grow',
+  drew: 'draw',
+  drawn: 'draw',
+  shown: 'show',
+  went: 'go',
+  gone: 'go',
+  made: 'make',
+  found: 'find',
+  bound: 'bind',
+  stood: 'stand',
+  understood: 'understand',
+  undertook: 'undertake',
+  undertaken: 'undertake',
+  withdrew: 'withdraw',
+  withdrawn: 'withdraw',
+  overcame: 'overcome',
+  began: 'begin',
+  begun: 'begin',
+  ran: 'run',
+  won: 'win',
+  lost: 'lose',
+  left: 'leave',
+  felt: 'feel',
+  dealt: 'deal',
+  fell: 'fall',
+  fallen: 'fall',
+  criteria: 'criterion',
+  indices: 'index',
+  analyses: 'analysis',
+  crises: 'crisis',
+  theses: 'thesis',
+  phenomena: 'phenomenon',
+};
 
-  const exact = vocabLookupMap.get(key);
-  if (exact) return exact;
-
-  if (!/^[a-z]{4,}$/.test(key)) return undefined;
+function generateInflectionCandidates(word: string): string[] {
+  const key = word.toLowerCase();
+  if (!/^[a-z]{3,}$/.test(key)) return [];
 
   const candidates: string[] = [];
   const pushCandidate = (candidate: string) => {
@@ -57,6 +119,11 @@ export function findVocabEntryForWord(
       candidates.push(candidate);
     }
   };
+
+  const irregular = IRREGULAR_LEMMAS[key];
+  if (irregular) {
+    pushCandidate(irregular);
+  }
 
   if (key.endsWith('ing') && key.length >= 5) {
     if (key.endsWith('ying')) {
@@ -92,7 +159,7 @@ export function findVocabEntryForWord(
     pushCandidate(key.slice(0, -1));
   }
 
-  if (key.endsWith('s') && !key.endsWith('ss') && key.length >= 4) {
+  if (key.endsWith('s') && !key.endsWith('ss') && key.length >= 3) {
     pushCandidate(key.slice(0, -1));
   }
 
@@ -113,11 +180,75 @@ export function findVocabEntryForWord(
     pushCandidate(`${stem}e`);
   }
 
-  for (const candidate of candidates) {
-    const match = vocabLookupMap.get(candidate);
-    if (match) return match;
+  return candidates;
+}
+
+/**
+ * 在单词库映射中查找匹配词条：优先精确匹配，未命中时自动尝试常见英文词形还原
+ * （如 preventing -> prevent, paid -> pay, fixed assets -> fixed asset, co-founders -> co-founder）
+ */
+export function findVocabEntryForWord(
+  rawKey: string,
+  vocabLookupMap?: Map<string, VocabEntry>,
+): VocabEntry | undefined {
+  if (!vocabLookupMap || vocabLookupMap.size === 0) return undefined;
+  const key = normalizeWordKey(rawKey);
+  if (!key) return undefined;
+
+  const exact = vocabLookupMap.get(key);
+  if (exact) return exact;
+
+  if (/^[a-z]{3,}$/.test(key)) {
+    for (const candidate of generateInflectionCandidates(key)) {
+      const match = vocabLookupMap.get(candidate);
+      if (match) return match;
+    }
+    return undefined;
   }
+
+  // 支持连字符词或短语末词的词形还原（如 co-founders -> co-founder, fixed assets -> fixed asset）
+  const tailMatch = key.match(/^(.*[\s-])([a-z]{3,})$/);
+  if (tailMatch) {
+    const [, prefix, tailWord] = tailMatch;
+    for (const candidate of generateInflectionCandidates(tailWord)) {
+      const match = vocabLookupMap.get(`${prefix}${candidate}`);
+      if (match) return match;
+    }
+  }
+
   return undefined;
+}
+
+/**
+ * 构建单词库快速查询映射，并将翻译缓存中的「词形 -> 原形」（如 obligates -> oblige）
+ * 作为不覆盖精确词条的别名写入，使原文变形词在保存原形后立即高亮。
+ */
+export function buildVocabLookupMap(
+  words: VocabEntry[],
+  surfaceAliases?: Iterable<{ surface?: string; word?: string }>,
+): Map<string, VocabEntry> {
+  const map = new Map<string, VocabEntry>();
+  for (const w of words) {
+    const k = normalizeWordKey(w.word);
+    if (k) {
+      map.set(k, w);
+    }
+  }
+
+  if (surfaceAliases) {
+    for (const alias of surfaceAliases) {
+      const surfaceKey = alias.surface ? normalizeWordKey(alias.surface) : '';
+      const wordKey = alias.word ? normalizeWordKey(alias.word) : '';
+      if (!surfaceKey || !wordKey || surfaceKey === wordKey) continue;
+      if (map.has(surfaceKey)) continue;
+      const entry = map.get(wordKey) ?? findVocabEntryForWord(wordKey, map);
+      if (entry) {
+        map.set(surfaceKey, entry);
+      }
+    }
+  }
+
+  return map;
 }
 
 export function normalizeSubject(subject?: string): SubjectCode {

@@ -40,7 +40,7 @@ import type {
 } from './types/studyhub';
 import { studyhubApi } from './api/studyhubApi';
 import { extractErrorMessage } from './lib/errors';
-import { collectSortedSubjects, findVocabEntryForWord, formatDateYmd, getDueReviewWords, normalizeWordKey } from './lib/vocabLogic';
+import { buildVocabLookupMap, collectSortedSubjects, findVocabEntryForWord, formatDateYmd, getDueReviewWords, normalizeWordKey } from './lib/vocabLogic';
 import { normalizeQuizLayoutMode } from './lib/quizLogic';
 import { isDedicatedTranslationModel, mergeLookupEnrichment } from './lib/lookupHelpers';
 import {
@@ -196,6 +196,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string>('');
   const [liveBanner, setLiveBanner] = useState<string>('');
+  const [vocabAliasTick, setVocabAliasTick] = useState(0);
   const [updateState, setUpdateState] = useState<AppUpdateState | null>(null);
   const [updateRestartBusy, setUpdateRestartBusy] = useState(false);
   const [updateRestartError, setUpdateRestartError] = useState('');
@@ -305,6 +306,7 @@ export default function App() {
       ]);
       if (fileCache && fileCache.version === 4 && fileCache.entries) {
         persistentCacheRef.current?.importEntries(fileCache.entries);
+        setVocabAliasTick((t) => t + 1);
       }
       if (pageCache && pageCache.version === 1 && pageCache.entries) {
         pageAnalysisCacheRef.current?.importEntries(pageCache.entries as Record<string, PageBlockAnalysis>);
@@ -415,14 +417,25 @@ export default function App() {
     return () => clearTimeout(t);
   }, [liveBanner]);
 
-  // 建立词库快速索引，供点词卡片和高亮使用
+  // 建立词库快速索引，供点词卡片和高亮使用（融合翻译缓存中的词形 -> 原形别名，如 obligates -> oblige）
   const vocabLookupMap = useMemo(() => {
-    const map = new Map<string, VocabEntry>();
-    for (const w of words) {
-      map.set(normalizeWordKey(w.word), w);
+    const aliases: Array<{ surface?: string; word?: string }> = [];
+    const cachedEntries = persistentCacheRef.current?.exportEntries();
+    if (cachedEntries) {
+      for (const item of Object.values(cachedEntries)) {
+        if (item?.surface && item?.word) {
+          aliases.push({ surface: item.surface, word: item.word });
+        }
+      }
     }
-    return map;
-  }, [words]);
+    if (activeLookup?.result?.surface && activeLookup?.result?.word) {
+      aliases.push({
+        surface: activeLookup.result.surface,
+        word: activeLookup.result.word,
+      });
+    }
+    return buildVocabLookupMap(words, aliases);
+  }, [words, vocabAliasTick, activeLookup?.result?.surface, activeLookup?.result?.word]);
 
   const dueReviewCount = useMemo(
     () => getDueReviewWords(words, formatDateYmd()).length,
@@ -458,6 +471,7 @@ export default function App() {
     }) => {
       const res = await studyhubApi.addVocab(payload);
       setWords(res.vocab.words);
+      setVocabAliasTick((t) => t + 1);
       void studyhubApi.getStatus().then(setFolderStatus);
     },
     [],
@@ -742,6 +756,9 @@ export default function App() {
               })),
             ),
           );
+          if (rawApiResult.surface && rawApiResult.word && rawApiResult.surface !== rawApiResult.word) {
+            setVocabAliasTick((t) => t + 1);
+          }
 
           let nextBlockAnalysis = effectiveBlockAnalysis;
           if (blockText && effectiveBlockAnalysis && model) {
