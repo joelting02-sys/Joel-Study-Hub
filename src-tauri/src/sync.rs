@@ -929,8 +929,9 @@ mod desktop_server {
 
         items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.ip.cmp(&b.1.ip)));
         let mut out: Vec<NetworkInterfaceIp> = items.into_iter().map(|(_, x)| x).collect();
-        if let Some(first) = out.first_mut() {
-            if !out.iter().any(|x| x.recommended) {
+        let has_recommended = out.iter().any(|x| x.recommended);
+        if !has_recommended {
+            if let Some(first) = out.first_mut() {
                 first.recommended = true;
             }
         }
@@ -1646,8 +1647,7 @@ mod tests {
             server_info.port, server_info.token
         );
 
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(async {
+        tauri::async_runtime::block_on(async {
             // Unauthorized check
             let bad = probe_sync_peer_impl(ProbeSyncPeerInput {
                 url: format!("http://127.0.0.1:{}", server_info.port),
