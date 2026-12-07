@@ -19,6 +19,7 @@ use models::{
 };
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -26,6 +27,7 @@ use std::time::{Duration, Instant};
 use storage::StudyHubStorage;
 use sync::SyncServerManager;
 use tauri::{AppHandle, Emitter, Manager, State};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use updater::UpdaterManager;
@@ -223,47 +225,59 @@ fn set_data_dir(
 
 #[tauri::command]
 async fn pick_data_dir(app: AppHandle) -> Result<PickDataDirResponse, String> {
-    let current_dir = {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
         let state = app.state::<AppState>();
-        let guard = state.storage.lock().unwrap();
-        guard.data_dir().to_path_buf()
-    };
-    let app_clone = app.clone();
-    let picked = tauri::async_runtime::spawn_blocking(move || {
-        app_clone
-            .dialog()
-            .file()
-            .set_title("选择 StudyHub 数据文件夹")
-            .set_directory(&current_dir)
-            .blocking_pick_folder()
-    })
-    .await
-    .map_err(|e| format!("打开系统文件夹选择框失败: {e}"))?;
-
-    let state = app.state::<AppState>();
-    let Some(file_path) = picked else {
         let status = state.storage.lock().unwrap().get_status();
         return Ok(PickDataDirResponse {
             canceled: true,
             status: Some(status),
         });
-    };
+    }
 
-    let selected_path = file_path
-        .into_path()
-        .map_err(|e| format!("解析文件夹路径失败: {e}"))?;
-    let status = state
-        .storage
-        .lock()
-        .unwrap()
-        .set_data_dir(&selected_path.to_string_lossy())?;
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    restart_watcher(&app, &state.storage, &state.watcher);
+    {
+        let current_dir = {
+            let state = app.state::<AppState>();
+            let guard = state.storage.lock().unwrap();
+            guard.data_dir().to_path_buf()
+        };
+        let app_clone = app.clone();
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            app_clone
+                .dialog()
+                .file()
+                .set_title("选择 StudyHub 数据文件夹")
+                .set_directory(&current_dir)
+                .blocking_pick_folder()
+        })
+        .await
+        .map_err(|e| format!("打开系统文件夹选择框失败: {e}"))?;
 
-    Ok(PickDataDirResponse {
-        canceled: false,
-        status: Some(status),
-    })
+        let state = app.state::<AppState>();
+        let Some(file_path) = picked else {
+            let status = state.storage.lock().unwrap().get_status();
+            return Ok(PickDataDirResponse {
+                canceled: true,
+                status: Some(status),
+            });
+        };
+
+        let selected_path = file_path
+            .into_path()
+            .map_err(|e| format!("解析文件夹路径失败: {e}"))?;
+        let status = state
+            .storage
+            .lock()
+            .unwrap()
+            .set_data_dir(&selected_path.to_string_lossy())?;
+        restart_watcher(&app, &state.storage, &state.watcher);
+
+        Ok(PickDataDirResponse {
+            canceled: false,
+            status: Some(status),
+        })
+    }
 }
 
 #[tauri::command]
