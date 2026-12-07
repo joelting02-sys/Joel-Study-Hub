@@ -765,6 +765,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div className="flex flex-col gap-5 border-t border-slate-100 pt-5 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
           <div>
+            <p className="text-sm font-medium text-slate-800 dark:text-slate-200">做题视觉标注</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              控制测验界面是否显示词组虚线下划线与生词黄色高亮（关闭后仍可正常点击或拖选查词）
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="settings-quiz-phrase-underline"
+              aria-pressed={preferences.quizShowPhraseUnderline}
+              onClick={() =>
+                onUpdatePreferences({
+                  quizShowPhraseUnderline: !preferences.quizShowPhraseUnderline,
+                })
+              }
+              className={`rounded-lg border px-3.5 py-1.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                preferences.quizShowPhraseUnderline
+                  ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                  : 'border-slate-200 bg-slate-100 text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+              }`}
+            >
+              词组划线：{preferences.quizShowPhraseUnderline ? '开启' : '关闭'}
+            </button>
+            <button
+              type="button"
+              data-testid="settings-quiz-vocab-highlight"
+              aria-pressed={preferences.quizShowVocabHighlight}
+              onClick={() =>
+                onUpdatePreferences({
+                  quizShowVocabHighlight: !preferences.quizShowVocabHighlight,
+                })
+              }
+              className={`rounded-lg border px-3.5 py-1.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                preferences.quizShowVocabHighlight
+                  ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
+                  : 'border-slate-200 bg-slate-100 text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+              }`}
+            >
+              生词标黄：{preferences.quizShowVocabHighlight ? '开启' : '关闭'}
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-5 border-t border-slate-100 pt-5 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
+          <div>
             <p className="text-sm font-medium text-slate-800 dark:text-slate-200">查词触发方式</p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               设置鼠标指到英文单词时自动显示翻译，还是需要点击单词后再显示

@@ -334,6 +334,8 @@ export interface AppPreferences {
   quizLayoutMode: QuizLayoutMode;
   autoPreAnalyzePage: boolean;
   showInlineGloss: boolean;
+  quizShowPhraseUnderline: boolean;
+  quizShowVocabHighlight: boolean;
 }
 
 export interface FolderStatus {

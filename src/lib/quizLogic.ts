@@ -713,3 +713,14 @@ export function computeNextQuizFitLevel(
   }
   return clamped as 0 | 1 | 2 | 3;
 }
+
+export function toggleAllQuizAnnotations(
+  showUnderline: boolean,
+  showHighlight: boolean,
+): { quizShowPhraseUnderline: boolean; quizShowVocabHighlight: boolean } {
+  const anyOn = showUnderline || showHighlight;
+  return {
+    quizShowPhraseUnderline: !anyOn,
+    quizShowVocabHighlight: !anyOn,
+  };
+}

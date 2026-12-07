@@ -19,6 +19,8 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock,
+  Eye,
+  EyeOff,
   FolderOpen,
   HelpCircle,
   History,
@@ -64,12 +66,13 @@ import {
   gradeQuiz,
   isValidQuestionPermutation,
   summarizeQuizAttempts,
+  toggleAllQuizAnnotations,
   type QuizAttemptsOverview,
   type QuizGradeSummary,
   type QuizProgressMetrics,
 } from '../lib/quizLogic';
 import { extractErrorMessage } from '../lib/errors';
-import { PageAnalysisContext, type WordClickPayload } from './InteractiveText';
+import { PageAnalysisContext, TextDisplayOptionsContext, type WordClickPayload } from './InteractiveText';
 import { MarkdownContent } from './MarkdownContent';
 
 interface QuizViewProps {
@@ -83,6 +86,8 @@ interface QuizViewProps {
   quizShuffleQuestions: boolean;
   quizShuffleOptions: boolean;
   quizLayoutMode: QuizLayoutMode;
+  quizShowPhraseUnderline: boolean;
+  quizShowVocabHighlight: boolean;
   onActiveQuizSessionChange?: (active: boolean) => void;
   onUpdatePreferences: (patch: Partial<AppPreferences>) => void;
   isPopoverOpen: boolean;
@@ -111,6 +116,8 @@ export const QuizView: React.FC<QuizViewProps> = ({
   quizShuffleQuestions,
   quizShuffleOptions,
   quizLayoutMode,
+  quizShowPhraseUnderline,
+  quizShowVocabHighlight,
   onActiveQuizSessionChange,
   onUpdatePreferences,
   isPopoverOpen,
@@ -127,7 +134,37 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const [questionOrder, setQuestionOrder] = useState<string[]>([]);
   const [optionOrders, setOptionOrders] = useState<Record<string, number[]>>({});
   const [showNavigator, setShowNavigator] = useState(false);
+  const [showAnnotationMenu, setShowAnnotationMenu] = useState(false);
+  const annotationMenuRef = useRef<HTMLDivElement | null>(null);
   const [showSubmitWarning, setShowSubmitWarning] = useState(false);
+
+  const textDisplayOptions = useMemo(
+    () => ({
+      showPhraseUnderline: quizShowPhraseUnderline,
+      showVocabHighlight: quizShowVocabHighlight,
+    }),
+    [quizShowPhraseUnderline, quizShowVocabHighlight],
+  );
+
+  useEffect(() => {
+    if (!showAnnotationMenu) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (annotationMenuRef.current && !annotationMenuRef.current.contains(e.target as Node)) {
+        setShowAnnotationMenu(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowAnnotationMenu(false);
+      }
+    };
+    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showAnnotationMenu]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answersMap, setAnswersMap] = useState<Record<string, QuizProgressAnswer>>({});
   const [hintRevealedMap, setHintRevealedMap] = useState<Record<string, boolean>>({});
@@ -1817,6 +1854,129 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 <span>防误点</span>
               </button>
 
+              <div ref={annotationMenuRef} className="relative inline-flex items-center">
+                <div
+                  className={`inline-flex items-center overflow-hidden rounded-lg border text-xs font-medium transition-colors ${
+                    !quizShowPhraseUnderline && !quizShowVocabHighlight
+                      ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                      : !quizShowPhraseUnderline || !quizShowVocabHighlight
+                        ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
+                        : 'border-slate-300 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    data-testid="quiz-annotations-toggle-all"
+                    aria-pressed={!quizShowPhraseUnderline && !quizShowVocabHighlight}
+                    title={
+                      !quizShowPhraseUnderline && !quizShowVocabHighlight
+                        ? '已隐藏划线与标黄，点击一键恢复'
+                        : !quizShowPhraseUnderline
+                          ? '已隐藏词组划线，点击一键全关'
+                          : !quizShowVocabHighlight
+                            ? '已隐藏生词标黄，点击一键全关'
+                            : '一键关闭词组划线与生词标黄'
+                    }
+                    onClick={() => {
+                      onUpdatePreferences(
+                        toggleAllQuizAnnotations(quizShowPhraseUnderline, quizShowVocabHighlight),
+                      );
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 whitespace-nowrap hover:bg-black/5 dark:hover:bg-white/5"
+                  >
+                    {quizShowPhraseUnderline && quizShowVocabHighlight ? (
+                      <Eye className="h-3.5 w-3.5" />
+                    ) : (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {!quizShowPhraseUnderline && !quizShowVocabHighlight
+                        ? '纯净中'
+                        : !quizShowPhraseUnderline
+                          ? '仅标黄'
+                          : !quizShowVocabHighlight
+                            ? '仅划线'
+                            : '纯净'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="quiz-annotations-menu-btn"
+                    aria-expanded={showAnnotationMenu}
+                    aria-label="自定义显示词组划线与生词标黄"
+                    title="自定义显示词组划线或生词标黄"
+                    onClick={() => setShowAnnotationMenu((prev) => !prev)}
+                    className="border-l border-current/20 px-1.5 py-1 hover:bg-black/5 dark:hover:bg-white/5"
+                  >
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {showAnnotationMenu && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 top-full z-40 mt-1.5 w-48 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg dark:border-slate-700 dark:bg-slate-900"
+                  >
+                    <button
+                      type="button"
+                      data-testid="quiz-toggle-phrase-underline"
+                      onClick={() =>
+                        onUpdatePreferences({ quizShowPhraseUnderline: !quizShowPhraseUnderline })
+                      }
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <span>词组划线</span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${
+                          quizShowPhraseUnderline
+                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                            : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                        }`}
+                      >
+                        {quizShowPhraseUnderline ? '开启' : '关闭'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="quiz-toggle-vocab-highlight"
+                      onClick={() =>
+                        onUpdatePreferences({ quizShowVocabHighlight: !quizShowVocabHighlight })
+                      }
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <span>生词标黄</span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${
+                          quizShowVocabHighlight
+                            ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                            : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                        }`}
+                      >
+                        {quizShowVocabHighlight ? '开启' : '关闭'}
+                      </span>
+                    </button>
+                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdatePreferences(
+                          toggleAllQuizAnnotations(
+                            quizShowPhraseUnderline,
+                            quizShowVocabHighlight,
+                          ),
+                        );
+                        setShowAnnotationMenu(false);
+                      }}
+                      className="flex w-full items-center justify-center rounded-lg px-2.5 py-1.5 text-xs font-semibold text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40"
+                    >
+                      {quizShowPhraseUnderline || quizShowVocabHighlight
+                        ? '一键全关（纯净模式）'
+                        : '恢复全部标注'}
+                    </button>
+                  </div>
+                )}
+              </div>
+
               <label className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800">
                 <Maximize2 className="h-3.5 w-3.5 shrink-0" />
                 <select
@@ -1949,13 +2109,14 @@ export const QuizView: React.FC<QuizViewProps> = ({
         </div>
 
         {/* 题目主面板 */}
-        <div
-          className={
-            isFillMode
-              ? `flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#131C31] ${fillCardPadding}`
-              : 'rounded-xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-[#131C31]'
-          }
-        >
+        <TextDisplayOptionsContext.Provider value={textDisplayOptions}>
+          <div
+            className={
+              isFillMode
+                ? `flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#131C31] ${fillCardPadding}`
+                : 'rounded-xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-[#131C31]'
+            }
+          >
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
             <div className="flex flex-wrap items-center gap-2">
               <span>
@@ -2491,7 +2652,8 @@ export const QuizView: React.FC<QuizViewProps> = ({
               )}
             </div>
           </div>
-        </div>
+          </div>
+        </TextDisplayOptionsContext.Provider>
       </div>
     );
   }

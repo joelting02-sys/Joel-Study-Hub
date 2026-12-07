@@ -153,6 +153,8 @@ function loadPreferences(): AppPreferences {
         quizLayoutMode: normalizeQuizLayoutMode(parsed.quizLayoutMode),
         autoPreAnalyzePage: parsed.autoPreAnalyzePage !== false,
         showInlineGloss: Boolean(parsed.showInlineGloss),
+        quizShowPhraseUnderline: parsed.quizShowPhraseUnderline !== false,
+        quizShowVocabHighlight: parsed.quizShowVocabHighlight !== false,
       };
     }
   } catch {
@@ -175,6 +177,8 @@ function loadPreferences(): AppPreferences {
     quizLayoutMode: 'fill',
     autoPreAnalyzePage: true,
     showInlineGloss: false,
+    quizShowPhraseUnderline: true,
+    quizShowVocabHighlight: true,
   };
 }
 
@@ -1641,6 +1645,8 @@ export default function App() {
                 quizShuffleQuestions={preferences.quizShuffleQuestions}
                 quizShuffleOptions={preferences.quizShuffleOptions}
                 quizLayoutMode={preferences.quizLayoutMode}
+                quizShowPhraseUnderline={preferences.quizShowPhraseUnderline}
+                quizShowVocabHighlight={preferences.quizShowVocabHighlight}
                 onActiveQuizSessionChange={setIsQuizSessionActive}
                 onUpdatePreferences={updatePreferences}
                 isPopoverOpen={Boolean(activeLookup) || isUpdateModalOpen}

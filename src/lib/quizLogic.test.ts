@@ -17,6 +17,7 @@ import {
   resolveResumeIndex,
   sanitizeQuizProgressEntry,
   summarizeQuizAttempts,
+  toggleAllQuizAnnotations,
 } from './quizLogic';
 
 const sampleQuiz: QuizFile = {
@@ -479,4 +480,23 @@ test('normalizeQuizLayoutMode and computeNextQuizFitLevel handle modes and overf
   assert.equal(computeNextQuizFitLevel(3, 620, 600), 3);
   assert.equal(computeNextQuizFitLevel(1, 601, 600), 1);
   assert.equal(computeNextQuizFitLevel(0, 500, 0), 0);
+});
+
+test('toggleAllQuizAnnotations turns off all when any is on, and restores all when both are off', () => {
+  assert.deepEqual(toggleAllQuizAnnotations(true, true), {
+    quizShowPhraseUnderline: false,
+    quizShowVocabHighlight: false,
+  });
+  assert.deepEqual(toggleAllQuizAnnotations(true, false), {
+    quizShowPhraseUnderline: false,
+    quizShowVocabHighlight: false,
+  });
+  assert.deepEqual(toggleAllQuizAnnotations(false, true), {
+    quizShowPhraseUnderline: false,
+    quizShowVocabHighlight: false,
+  });
+  assert.deepEqual(toggleAllQuizAnnotations(false, false), {
+    quizShowPhraseUnderline: true,
+    quizShowVocabHighlight: true,
+  });
 });

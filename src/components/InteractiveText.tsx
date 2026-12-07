@@ -69,6 +69,16 @@ export const PageAnalysisContext = createContext<PageAnalysisContextValue>({
   onToggleInlineGloss: () => {},
 });
 
+export interface TextDisplayOptionsContextValue {
+  showPhraseUnderline: boolean;
+  showVocabHighlight: boolean;
+}
+
+export const TextDisplayOptionsContext = createContext<TextDisplayOptionsContextValue>({
+  showPhraseUnderline: true,
+  showVocabHighlight: true,
+});
+
 export interface OriginPhraseContext {
   text: string;
   surface: string;
@@ -374,6 +384,7 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
   className = '',
 }) => {
   const { getBlockAnalysis, showInlineGloss } = useContext(PageAnalysisContext);
+  const { showPhraseUnderline, showVocabHighlight } = useContext(TextDisplayOptionsContext);
   const containerRef = useRef<HTMLSpanElement | null>(null);
   const dragSessionRef = useRef<DragSession | null>(null);
   const [dragRange, setDragRange] = useState<{ start: number; end: number } | null>(null);
@@ -647,7 +658,8 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
           return <React.Fragment key={idx}>{seg.text}</React.Fragment>;
         }
 
-        const isLearning = isTextLearning(seg.text, seg.glossaryKey || seg.phraseKey);
+        const isLearning =
+          showVocabHighlight && isTextLearning(seg.text, seg.glossaryKey || seg.phraseKey);
         const isPhrase = seg.type === 'glossary' || seg.type === 'phrase';
 
         let phraseRuns: PhraseSelectableRun[] | undefined;
@@ -655,10 +667,10 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
           phraseRuns = splitPhraseSelectableRuns(
             seg.text,
             seg.start,
-            !isLearning && vocabLookupMap && vocabLookupMap.size > 0
+            showVocabHighlight && !isLearning && vocabLookupMap && vocabLookupMap.size > 0
               ? (cleanedWord) => isTextLearning(cleanedWord)
               : undefined,
-            !isLearning ? savedMultiWordKeys : undefined,
+            showVocabHighlight && !isLearning ? savedMultiWordKeys : undefined,
           );
         }
 
@@ -677,8 +689,8 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
 
         const tokenClass = [
           'study-word inline cursor-pointer text-left font-inherit align-baseline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500',
-          seg.type === 'glossary' ? 'study-word-glossary' : '',
-          seg.type === 'phrase' ? 'study-word-phrase' : '',
+          showPhraseUnderline && seg.type === 'glossary' ? 'study-word-glossary' : '',
+          showPhraseUnderline && seg.type === 'phrase' ? 'study-word-phrase' : '',
           isLearning ? 'study-word-saved' : '',
         ]
           .filter(Boolean)
