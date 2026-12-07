@@ -107,6 +107,37 @@ export function pageAnalysisCacheKey(model: string, text: string): string {
   return `v2|${(model || '').trim()}|${hashSentence(normalizeAnalysisText(text))}`;
 }
 
+const ALLOWED_CONJUNCTION_PHRASES = new Set([
+  'research and development',
+  'mergers and acquisitions',
+  'profit and loss',
+  'supply and demand',
+  'terms and conditions',
+  'trial and error',
+  'goods and services',
+  'pros and cons',
+  'cause and effect',
+  'assets and liabilities',
+  'income and expenditure',
+  'health and safety',
+  'rules and regulations',
+  'hardware and software',
+  'research and innovation',
+  'sales and marketing',
+  'risk and return',
+]);
+
+/**
+ * Reject AI-extracted phrases that accidentally merge two separate concepts with "and" or "or"
+ * (e.g., "Leasing and Hire Purchase"), except well-known fixed pairs in ALLOWED_CONJUNCTION_PHRASES.
+ */
+export function isConjunctionMergedPhrase(phrase: string): boolean {
+  const norm = normalizeAnalysisText(phrase).toLowerCase();
+  if (!norm) return false;
+  if (!/\b(?:and|or)\b/i.test(norm)) return false;
+  return !ALLOWED_CONJUNCTION_PHRASES.has(norm);
+}
+
 function normalizePhraseCompareKey(raw: string): string {
   return normalizeAnalysisText(raw)
     .toLowerCase()
@@ -239,6 +270,7 @@ export function sanitizePageBlockAnalysis(
     const rawText = (p?.text || '').trim().replace(/\s+/g, ' ');
     const meaning = (p?.meaning_zh || '').trim();
     if (!rawText || !meaning || isCorruptedTranslationText(meaning)) continue;
+    if (isConjunctionMergedPhrase(rawText)) continue;
     if (!phraseMatchesSourceText(rawText, sourceText)) continue;
     const key = normalizePhraseCompareKey(rawText);
     if (seenPhrases.has(key)) continue;

@@ -1746,6 +1746,44 @@ fn extract_json_object_from_payload(payload: &Value) -> Option<serde_json::Map<S
     None
 }
 
+fn is_conjunction_merged_phrase(phrase: &str) -> bool {
+    let norm = phrase
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    if norm.is_empty() {
+        return false;
+    }
+    let has_conj = norm.split_whitespace().any(|tok| {
+        let cleaned = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        cleaned == "and" || cleaned == "or"
+    });
+    if !has_conj {
+        return false;
+    }
+    !matches!(
+        norm.as_str(),
+        "research and development"
+            | "mergers and acquisitions"
+            | "profit and loss"
+            | "supply and demand"
+            | "terms and conditions"
+            | "trial and error"
+            | "goods and services"
+            | "pros and cons"
+            | "cause and effect"
+            | "assets and liabilities"
+            | "income and expenditure"
+            | "health and safety"
+            | "rules and regulations"
+            | "hardware and software"
+            | "research and innovation"
+            | "sales and marketing"
+            | "risk and return"
+    )
+}
+
 pub fn parse_page_analysis_payload(
     payload: &Value,
     input_blocks: &[PageAnalysisBlockInput],
@@ -1798,6 +1836,9 @@ pub fn parse_page_analysis_payload(
                     .join(" ");
                 let meaning = pick_str(pmap, &["m", "meaning_zh", "meaning", "zh"]);
                 if text.is_empty() || meaning.is_empty() || looks_like_json_fragment(&meaning) {
+                    continue;
+                }
+                if is_conjunction_merged_phrase(&text) {
                     continue;
                 }
                 if !phrase_matches_source_text(&text, source_text) {
@@ -2008,7 +2049,7 @@ pub async fn analyze_page_text_with_api(
     })
     .to_string();
 
-    let system_prompt = "英语学习深度语境分析器。对每个输入英文 block 返回：1) 整句自然中文译文(zh)；2) 应合并划线一起查义的多词名词短语/专有名词/术语(phrases)；3) 该 block 的 target_words 列表中每一个词的完整词典级释义(words，一个都不能漏，包括短语内部的每个单词)。严格规则：1) phrases.t 必须逐字取自原文(2-6词)，如 \"Porter's Five Forces\"、\"warehouse employees\"、\"order shipping\"；不要把普通动词短语整句划在一起。2) words 必须 100% 覆盖 target_words 中的每一个词（s 填原文词形，w 填词原形）。3) phrases 和 words 的每一条都必须完整填写全部字段，严禁留空：ph 填音标(无斜杠)，pos 填词性，m 填2-3个最常用核心中文义项(；分隔，第1个最贴合本句)，p 填<=15字超直白口语大白话(禁止词典腔)，a 填2个不同中文说法数组(必填非空)，syn 填2个常用英文同义词或近义表达数组(必填非空，多词短语给近义短语如 warehouse staff、fulfillment workers)。4) 只返回严格合法单行JSON：{\"blocks\":[{\"id\":\"...\",\"zh\":\"整句纯中文自然译文\",\"phrases\":[{\"t\":\"原短语\",\"ph\":\"音标\",\"pos\":\"n./短语\",\"m\":\"义项1；义项2\",\"p\":\"超直白大白话\",\"a\":[\"中文说法1\",\"中文说法2\"],\"syn\":[\"english synonym 1\",\"english synonym 2\"]}],\"words\":[{\"s\":\"原文词\",\"w\":\"原形\",\"ph\":\"音标\",\"pos\":\"n./v./adj.\",\"m\":\"义项1；义项2\",\"p\":\"超直白大白话\",\"a\":[\"中文说法1\",\"中文说法2\"],\"syn\":[\"synonym1\",\"synonym2\"]}]}]}";
+    let system_prompt = "英语学习深度语境分析器。对每个输入英文 block 返回：1) 整句自然中文译文(zh)；2) 应合并划线一起查义的多词名词短语/专有名词/术语(phrases)；3) 该 block 的 target_words 列表中每一个词的完整词典级释义(words，一个都不能漏，包括短语内部的每个单词)。严格规则：1) phrases.t 必须逐字取自原文(2-6词)，如 \"Porter's Five Forces\"、\"warehouse employees\"、\"order shipping\"；不要把普通动词短语整句划在一起；不要把用 and/or 并列连接的两个独立概念合并成同一短语（如 \"Leasing and Hire Purchase\" 应拆开，只保留 \"Hire Purchase\"，仅 \"Research and Development\" 等固定成对术语除外）。2) words 必须 100% 覆盖 target_words 中的每一个词（s 填原文词形，w 填词原形）。3) phrases 和 words 的每一条都必须完整填写全部字段，严禁留空：ph 填音标(无斜杠)，pos 填词性，m 填2-3个最常用核心中文义项(；分隔，第1个最贴合本句)，p 填<=15字超直白口语大白话(禁止词典腔)，a 填2个不同中文说法数组(必填非空)，syn 填2个常用英文同义词或近义表达数组(必填非空，多词短语给近义短语如 warehouse staff、fulfillment workers)。4) 只返回严格合法单行JSON：{\"blocks\":[{\"id\":\"...\",\"zh\":\"整句纯中文自然译文\",\"phrases\":[{\"t\":\"原短语\",\"ph\":\"音标\",\"pos\":\"n./短语\",\"m\":\"义项1；义项2\",\"p\":\"超直白大白话\",\"a\":[\"中文说法1\",\"中文说法2\"],\"syn\":[\"english synonym 1\",\"english synonym 2\"]}],\"words\":[{\"s\":\"原文词\",\"w\":\"原形\",\"ph\":\"音标\",\"pos\":\"n./v./adj.\",\"m\":\"义项1；义项2\",\"p\":\"超直白大白话\",\"a\":[\"中文说法1\",\"中文说法2\"],\"syn\":[\"synonym1\",\"synonym2\"]}]}]}";
 
     let build_chat_body =
         |with_temperature: bool, with_reasoning_control: bool, max_tokens_override: Option<u32>| -> Value {
@@ -2372,5 +2413,27 @@ mod tests {
         assert!(words.contains(&"Porter".to_string()));
         assert!(!words.iter().any(|w| w.eq_ignore_ascii_case("the")));
         assert!(!words.iter().any(|w| w.eq_ignore_ascii_case("and")));
+    }
+
+    #[test]
+    fn rejects_conjunction_merged_phrases_while_keeping_fixed_pairs() {
+        let input_blocks = vec![PageAnalysisBlockInput {
+            id: "b0".to_string(),
+            text: "Compare Leasing and Hire Purchase in Research and Development.".to_string(),
+        }];
+        let payload = json!({
+            "choices": [{
+                "message": {
+                    "content": "{\"blocks\":[{\"id\":\"b0\",\"zh\":\"比较研发中的租赁和租购。\",\"phrases\":[{\"t\":\"Leasing and Hire Purchase\",\"m\":\"租赁和租购\"},{\"t\":\"Hire Purchase\",\"m\":\"租购\"},{\"t\":\"Research and Development\",\"m\":\"研发\"}],\"words\":[]}]}"
+                }
+            }]
+        });
+        let parsed = parse_page_analysis_payload(&payload, &input_blocks, None).unwrap();
+        let kept: Vec<&str> = parsed.blocks[0]
+            .phrases
+            .iter()
+            .map(|p| p.text.as_str())
+            .collect();
+        assert_eq!(kept, vec!["Hire Purchase", "Research and Development"]);
     }
 }

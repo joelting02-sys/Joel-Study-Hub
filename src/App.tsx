@@ -667,13 +667,19 @@ export default function App() {
       }
 
       const shouldCallApi =
-        apiConfigured && !shouldSkipAutoApiLookup(targetSurface, result, preferences.translationMode);
+        apiConfigured &&
+        (Boolean(payload.customSelection) ||
+          !shouldSkipAutoApiLookup(targetSurface, result, preferences.translationMode));
       const autoEnrichForPage =
         canUseRichPageAnalysis &&
         preferences.autoPreAnalyzePage &&
         preferences.translationMode !== 'manual' &&
         !isUltraTrivialStopWord(targetSurface);
-      const allowAutoApi = shouldCallApi || autoEnrichForPage || needsSynCompletion;
+      const allowAutoApi =
+        shouldCallApi ||
+        autoEnrichForPage ||
+        needsSynCompletion ||
+        (apiConfigured && Boolean(payload.customSelection));
 
       const wordFallback = allowAutoApi ? cache.getWordFallback(model, cacheWordKey) : undefined;
       const immediateResult = preAnalyzed

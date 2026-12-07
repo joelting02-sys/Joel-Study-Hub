@@ -5,18 +5,21 @@
  *   （确保在测验选项内查翻译时，不会误触发作答）
  */
 
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildLookupFromPageAnalysis,
   extractLocalProperNounPhrases,
   getShortInlineGloss,
+  isConjunctionMergedPhrase,
 } from '../lib/pageAnalysis';
 import {
   cleanToken,
+  extractCustomSelectionRange,
   extractSentenceAt,
   segmentEnglishText,
-  splitPhraseHighlightParts,
+  splitPhraseSelectableRuns,
   type PhraseHighlightPart,
+  type PhraseSelectableRun,
 } from '../lib/textTokenize';
 import { isBasicStopWord } from '../lib/translationCache';
 import { findVocabEntryForWord, normalizeWordKey } from '../lib/vocabLogic';
@@ -88,11 +91,17 @@ export interface WordClickPayload {
   source: string;
   subject: string;
   trigger?: WordLookupTrigger;
+  customSelection?: boolean;
 }
 
 interface StudyWordButtonProps {
   word: string;
   highlightedParts?: PhraseHighlightPart[];
+  phraseRuns?: PhraseSelectableRun[];
+  selectStart?: number;
+  selectEnd?: number;
+  dragRange?: { start: number; end: number } | null;
+  dragSelectionActive?: boolean;
   inlineGloss?: string;
   isPhrase?: boolean;
   dataStudyWord: string;
@@ -103,6 +112,11 @@ interface StudyWordButtonProps {
 export const StudyWordButton: React.FC<StudyWordButtonProps> = ({
   word,
   highlightedParts,
+  phraseRuns,
+  selectStart,
+  selectEnd,
+  dragRange,
+  dragSelectionActive = false,
   inlineGloss,
   isPhrase = false,
   dataStudyWord,
@@ -123,7 +137,7 @@ export const StudyWordButton: React.FC<StudyWordButtonProps> = ({
   useEffect(() => clearHoverTimer, [clearHoverTimer]);
 
   const handleMouseEnter = (e: React.MouseEvent<HTMLButtonElement>) => {
-    if (triggerMode !== 'hover') return;
+    if (triggerMode !== 'hover' || dragSelectionActive) return;
     onHoverCancelClose();
     clearHoverTimer();
     const rect = e.currentTarget.getBoundingClientRect();
@@ -149,7 +163,45 @@ export const StudyWordButton: React.FC<StudyWordButtonProps> = ({
     onTrigger(e.currentTarget.getBoundingClientRect(), 'click');
   };
 
-  const renderedContent = highlightedParts ? (
+  const isRangeSelected = (s: number, e: number): boolean =>
+    Boolean(dragRange && e > dragRange.start && s < dragRange.end);
+
+  const renderedContent = phraseRuns ? (
+    phraseRuns.map((run, rIdx) => {
+      const selected = isRangeSelected(run.start, run.end);
+      const spanClass = [
+        selected ? 'study-word-drag-selected' : '',
+        run.highlighted ? 'study-word-saved-part' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      if (run.selectable) {
+        return (
+          <span
+            key={rIdx}
+            data-select-start={run.start}
+            data-select-end={run.end}
+            data-study-saved-subword={run.highlighted ? 'true' : undefined}
+            className={spanClass || undefined}
+          >
+            {run.text}
+          </span>
+        );
+      }
+      if (spanClass) {
+        return (
+          <span
+            key={rIdx}
+            data-study-saved-subword={run.highlighted ? 'true' : undefined}
+            className={spanClass}
+          >
+            {run.text}
+          </span>
+        );
+      }
+      return <React.Fragment key={rIdx}>{run.text}</React.Fragment>;
+    })
+  ) : highlightedParts ? (
     highlightedParts.map((part, pIdx) =>
       part.highlighted ? (
         <span
@@ -167,15 +219,26 @@ export const StudyWordButton: React.FC<StudyWordButtonProps> = ({
     word
   );
 
+  const singleWordSelected =
+    !phraseRuns &&
+    selectStart !== undefined &&
+    selectEnd !== undefined &&
+    isRangeSelected(selectStart, selectEnd);
+  const effectiveClassName = singleWordSelected
+    ? `${className} study-word-drag-selected`
+    : className;
+
   return (
     <button
       type="button"
       data-study-word={dataStudyWord}
+      data-select-start={!phraseRuns ? selectStart : undefined}
+      data-select-end={!phraseRuns ? selectEnd : undefined}
       aria-label={`查询单词 ${word}`}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
       onClick={handleClick}
-      className={className}
+      className={effectiveClassName}
     >
       {inlineGloss ? (
         <ruby className="study-ruby">
@@ -202,6 +265,103 @@ interface InteractiveTextProps {
   className?: string;
 }
 
+interface DragSession {
+  button: number;
+  anchorStart: number;
+  anchorEnd: number;
+  currentStart: number;
+  currentEnd: number;
+  startX: number;
+  startY: number;
+  active: boolean;
+  longPressTimer: number | null;
+}
+
+function findSelectableSpanAtPoint(
+  container: HTMLElement,
+  clientX: number,
+  clientY: number,
+): { start: number; end: number } | null {
+  const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
+  const direct = el?.closest('[data-select-start]') as HTMLElement | null;
+  if (direct && container.contains(direct)) {
+    const start = Number(direct.getAttribute('data-select-start'));
+    const end = Number(direct.getAttribute('data-select-end'));
+    if (Number.isFinite(start) && Number.isFinite(end)) {
+      return { start, end };
+    }
+  }
+
+  // Pointer is over a space or gap between words: snap to nearest selectable word on the same line
+  const nodes = container.querySelectorAll<HTMLElement>('[data-select-start]');
+  let best: { start: number; end: number } | null = null;
+  let bestScore = Infinity;
+
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    const rect = node.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) continue;
+    const dy =
+      clientY < rect.top ? rect.top - clientY : clientY > rect.bottom ? clientY - rect.bottom : 0;
+    if (dy > 28) continue;
+    const dx =
+      clientX < rect.left ? rect.left - clientX : clientX > rect.right ? clientX - rect.right : 0;
+    const score = dy * 1000 + dx;
+    if (score < bestScore) {
+      const start = Number(node.getAttribute('data-select-start'));
+      const end = Number(node.getAttribute('data-select-end'));
+      if (Number.isFinite(start) && Number.isFinite(end)) {
+        bestScore = score;
+        best = { start, end };
+      }
+    }
+  }
+
+  return best;
+}
+
+function computeUnionRect(container: HTMLElement, start: number, end: number): DOMRect | null {
+  const nodes = container.querySelectorAll<HTMLElement>('[data-select-start]');
+  let minLeft = Infinity;
+  let minTop = Infinity;
+  let maxRight = -Infinity;
+  let maxBottom = -Infinity;
+
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    const elStart = Number(node.getAttribute('data-select-start'));
+    const elEnd = Number(node.getAttribute('data-select-end'));
+    if (!Number.isFinite(elStart) || !Number.isFinite(elEnd)) continue;
+    if (elEnd > start && elStart < end) {
+      const rect = node.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) continue;
+      minLeft = Math.min(minLeft, rect.left);
+      minTop = Math.min(minTop, rect.top);
+      maxRight = Math.max(maxRight, rect.right);
+      maxBottom = Math.max(maxBottom, rect.bottom);
+    }
+  }
+
+  if (!Number.isFinite(minLeft)) return null;
+  return new DOMRect(minLeft, minTop, maxRight - minLeft, maxBottom - minTop);
+}
+
+function installOneShotBlocker(eventType: 'click' | 'contextmenu') {
+  let timerId: number | null = null;
+  const handler = (evt: Event) => {
+    evt.stopPropagation();
+    evt.preventDefault();
+    window.removeEventListener(eventType, handler, true);
+    if (timerId !== null) {
+      window.clearTimeout(timerId);
+    }
+  };
+  window.addEventListener(eventType, handler, true);
+  timerId = window.setTimeout(() => {
+    window.removeEventListener(eventType, handler, true);
+  }, 150);
+}
+
 export const InteractiveText: React.FC<InteractiveTextProps> = ({
   text,
   contextText,
@@ -214,19 +374,53 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
   className = '',
 }) => {
   const { getBlockAnalysis, showInlineGloss } = useContext(PageAnalysisContext);
+  const containerRef = useRef<HTMLSpanElement | null>(null);
+  const dragSessionRef = useRef<DragSession | null>(null);
+  const [dragRange, setDragRange] = useState<{ start: number; end: number } | null>(null);
+
   const effectiveAnalysis =
     blockAnalysis ?? (contextText ? getBlockAnalysis(contextText) : undefined) ?? getBlockAnalysis(text);
 
   const detectedPhrases = useMemo(() => {
-    if (effectiveAnalysis) {
-      return effectiveAnalysis.phrases.map((p) => p.text);
-    }
-    return extractLocalProperNounPhrases(text);
+    const raw = effectiveAnalysis
+      ? effectiveAnalysis.phrases.map((p) => p.text)
+      : extractLocalProperNounPhrases(text);
+    return raw.filter((p) => !isConjunctionMergedPhrase(p));
   }, [effectiveAnalysis, text]);
+
+  const savedMultiWordKeys = useMemo(() => {
+    if (!vocabLookupMap || vocabLookupMap.size === 0) return undefined;
+    const keys: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of vocabLookupMap.values()) {
+      if (entry.status !== 'learning') continue;
+      const trimmed = (entry.word || '').trim().replace(/\s+/g, ' ');
+      if (!trimmed || !/\s/.test(trimmed)) continue;
+      const lower = trimmed.toLowerCase();
+      if (!seen.has(lower)) {
+        seen.add(lower);
+        keys.push(trimmed);
+      }
+    }
+    return keys.length > 0 ? keys : undefined;
+  }, [vocabLookupMap]);
 
   const segments = useMemo(
     () => segmentEnglishText(text, glossary, detectedPhrases),
     [text, glossary, detectedPhrases],
+  );
+
+  const extractSentenceForRange = useCallback(
+    (start: number, surface: string) => {
+      if (contextText && contextText.length >= text.length) {
+        const fragmentPos = contextText.indexOf(text);
+        const absoluteIdx =
+          fragmentPos >= 0 ? fragmentPos + start : Math.max(0, contextText.indexOf(surface));
+        return extractSentenceAt(contextText, Math.max(0, absoluteIdx));
+      }
+      return extractSentenceAt(text, start);
+    },
+    [contextText, text],
   );
 
   const triggerSegment = useCallback(
@@ -238,15 +432,7 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
       glossaryKey?: string,
       phraseKey?: string,
     ) => {
-      let sentence: string;
-      if (contextText && contextText.length >= text.length) {
-        const fragmentPos = contextText.indexOf(text);
-        const absoluteIdx =
-          fragmentPos >= 0 ? fragmentPos + start : Math.max(0, contextText.indexOf(surface));
-        sentence = extractSentenceAt(contextText, Math.max(0, absoluteIdx));
-      } else {
-        sentence = extractSentenceAt(text, start);
-      }
+      const sentence = extractSentenceForRange(start, surface);
       const preAnalyzed = buildLookupFromPageAnalysis(
         effectiveAnalysis,
         surface,
@@ -268,11 +454,171 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
         trigger,
       });
     },
-    [contextText, text, effectiveAnalysis, onWordClick, glossary, source, subject],
+    [contextText, text, effectiveAnalysis, extractSentenceForRange, onWordClick, glossary, source, subject],
   );
 
+  useEffect(() => {
+    const handleWindowMouseMove = (e: MouseEvent) => {
+      const session = dragSessionRef.current;
+      const container = containerRef.current;
+      if (!session || !container) return;
+
+      const hit = findSelectableSpanAtPoint(container, e.clientX, e.clientY);
+
+      if (!session.active && session.button === 0) {
+        const dist = Math.hypot(e.clientX - session.startX, e.clientY - session.startY);
+        if (dist > 6 && hit && (hit.start !== session.anchorStart || hit.end !== session.anchorEnd)) {
+          session.active = true;
+          if (session.longPressTimer !== null) {
+            window.clearTimeout(session.longPressTimer);
+            session.longPressTimer = null;
+          }
+          window.getSelection()?.removeAllRanges();
+        }
+      }
+
+      if (session.active && hit) {
+        session.currentStart = hit.start;
+        session.currentEnd = hit.end;
+        setDragRange({
+          start: Math.min(session.anchorStart, hit.start),
+          end: Math.max(session.anchorEnd, hit.end),
+        });
+      }
+    };
+
+    const handleWindowMouseUp = () => {
+      const session = dragSessionRef.current;
+      if (!session) return;
+      dragSessionRef.current = null;
+
+      if (session.longPressTimer !== null) {
+        window.clearTimeout(session.longPressTimer);
+        session.longPressTimer = null;
+      }
+
+      const container = containerRef.current;
+      setDragRange(null);
+
+      if (!session.active || !container) return;
+
+      installOneShotBlocker('click');
+      if (session.button === 2) {
+        installOneShotBlocker('contextmenu');
+      }
+
+      const sel = extractCustomSelectionRange(
+        text,
+        session.anchorStart,
+        session.anchorEnd,
+        session.currentStart,
+        session.currentEnd,
+      );
+      if (!sel) return;
+
+      const unionRect = computeUnionRect(container, sel.start, sel.end);
+      if (!unionRect) return;
+
+      const sentence = extractSentenceForRange(sel.start, sel.phrase);
+      const fullBlockText = contextText || text;
+      onWordClick({
+        surface: sel.phrase,
+        ...(effectiveAnalysis ? { blockAnalysis: effectiveAnalysis } : {}),
+        ...(fullBlockText ? { blockText: fullBlockText } : {}),
+        sentence,
+        anchorRect: unionRect,
+        glossary,
+        source,
+        subject,
+        trigger: 'click',
+        customSelection: true,
+      });
+    };
+
+    window.addEventListener('mousemove', handleWindowMouseMove);
+    window.addEventListener('mouseup', handleWindowMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', handleWindowMouseMove);
+      window.removeEventListener('mouseup', handleWindowMouseUp);
+      const session = dragSessionRef.current;
+      if (session?.longPressTimer !== null && session?.longPressTimer !== undefined) {
+        window.clearTimeout(session.longPressTimer);
+      }
+      dragSessionRef.current = null;
+    };
+  }, [text, contextText, effectiveAnalysis, extractSentenceForRange, glossary, source, subject, onWordClick]);
+
+  const handleContainerMouseDown = (e: React.MouseEvent<HTMLSpanElement>) => {
+    if (e.button !== 0 && e.button !== 2) return;
+    const container = containerRef.current;
+    const targetSpan = (e.target as HTMLElement | null)?.closest('[data-select-start]') as HTMLElement | null;
+    if (!container || !targetSpan || !container.contains(targetSpan)) return;
+
+    const anchorStart = Number(targetSpan.getAttribute('data-select-start'));
+    const anchorEnd = Number(targetSpan.getAttribute('data-select-end'));
+    if (!Number.isFinite(anchorStart) || !Number.isFinite(anchorEnd)) return;
+
+    if (dragSessionRef.current?.longPressTimer !== null && dragSessionRef.current?.longPressTimer !== undefined) {
+      window.clearTimeout(dragSessionRef.current.longPressTimer);
+    }
+
+    if (e.button === 2) {
+      e.preventDefault();
+      e.stopPropagation();
+      window.getSelection()?.removeAllRanges();
+      dragSessionRef.current = {
+        button: 2,
+        anchorStart,
+        anchorEnd,
+        currentStart: anchorStart,
+        currentEnd: anchorEnd,
+        startX: e.clientX,
+        startY: e.clientY,
+        active: true,
+        longPressTimer: null,
+      };
+      setDragRange({ start: anchorStart, end: anchorEnd });
+      return;
+    }
+
+    const session: DragSession = {
+      button: 0,
+      anchorStart,
+      anchorEnd,
+      currentStart: anchorStart,
+      currentEnd: anchorEnd,
+      startX: e.clientX,
+      startY: e.clientY,
+      active: false,
+      longPressTimer: window.setTimeout(() => {
+        if (dragSessionRef.current !== session) return;
+        session.longPressTimer = null;
+        session.active = true;
+        window.getSelection()?.removeAllRanges();
+        setDragRange({
+          start: Math.min(session.anchorStart, session.currentStart),
+          end: Math.max(session.anchorEnd, session.currentEnd),
+        });
+      }, 260),
+    };
+    dragSessionRef.current = session;
+  };
+
+  const handleContainerContextMenu = (e: React.MouseEvent<HTMLSpanElement>) => {
+    const targetSpan = (e.target as HTMLElement | null)?.closest('[data-select-start]');
+    if (targetSpan) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
   return (
-    <span className={className}>
+    <span
+      ref={containerRef}
+      onMouseDown={handleContainerMouseDown}
+      onContextMenu={handleContainerContextMenu}
+      className={`${className}${dragRange ? ' select-none' : ''}`}
+    >
       {segments.map((seg, idx) => {
         if (seg.type === 'separator') {
           return <React.Fragment key={idx}>{seg.text}</React.Fragment>;
@@ -287,17 +633,18 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
         const isLearning = savedEntry?.status === 'learning';
         const isPhrase = seg.type === 'glossary' || seg.type === 'phrase';
 
-        let highlightedParts: PhraseHighlightPart[] | undefined;
-        if (isPhrase && !isLearning && vocabLookupMap && vocabLookupMap.size > 0) {
-          const parts = splitPhraseHighlightParts(
+        let phraseRuns: PhraseSelectableRun[] | undefined;
+        if (isPhrase) {
+          phraseRuns = splitPhraseSelectableRuns(
             seg.text,
-            (cleanedWord) =>
-              findVocabEntryForWord(normalizeWordKey(cleanedWord), vocabLookupMap)?.status ===
-              'learning',
+            seg.start,
+            !isLearning && vocabLookupMap && vocabLookupMap.size > 0
+              ? (cleanedWord) =>
+                  findVocabEntryForWord(normalizeWordKey(cleanedWord), vocabLookupMap)?.status ===
+                  'learning'
+              : undefined,
+            !isLearning ? savedMultiWordKeys : undefined,
           );
-          if (parts.some((p) => p.highlighted)) {
-            highlightedParts = parts;
-          }
         }
 
         let inlineGloss = '';
@@ -326,7 +673,11 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
           <StudyWordButton
             key={idx}
             word={seg.text}
-            highlightedParts={highlightedParts}
+            phraseRuns={phraseRuns}
+            selectStart={!isPhrase ? seg.start : undefined}
+            selectEnd={!isPhrase ? seg.end : undefined}
+            dragRange={dragRange}
+            dragSelectionActive={Boolean(dragRange)}
             inlineGloss={inlineGloss || undefined}
             isPhrase={isPhrase}
             dataStudyWord={seg.glossaryKey || seg.phraseKey || seg.text}

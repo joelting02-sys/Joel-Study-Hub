@@ -25,6 +25,7 @@ import type {
   TranslationApiStatus,
   TranslationProfileSummary,
 } from '../src/types/studyhub.ts';
+import { isConjunctionMergedPhrase } from '../src/lib/pageAnalysis.ts';
 import { cleanToken } from '../src/lib/textTokenize.ts';
 
 interface StoredTranslationProfile {
@@ -1477,6 +1478,7 @@ export function parsePageAnalysisPayload(
         const text = pickString(prec, ['t', 'text', 'phrase', 'surface']).replace(/\s+/g, ' ');
         const meaning = pickString(prec, ['m', 'meaning_zh', 'meaning', 'zh']);
         if (!text || !meaning || looksLikeJsonFragment(meaning)) continue;
+        if (isConjunctionMergedPhrase(text)) continue;
         if (!phraseMatchesSource(text, sourceText)) continue;
         const cmpKey = normalizePhraseCmp(text);
         if (seenPhrases.has(cmpKey)) continue;
@@ -1640,7 +1642,7 @@ export async function analyzePageTextWithApi(
   const chatUrl = buildApiPathUrl(config.baseUrl, 'chat/completions');
   const reasoningEffort = resolveReasoningEffort(config.model, config.reasoningEffort);
   const systemPrompt =
-    '英语学习深度语境分析器。对每个输入英文 block 返回：1) 整句自然中文译文(zh)；2) 应合并划线一起查义的多词名词短语/专有名词/术语(phrases)；3) 该 block 的 target_words 列表中每一个词的完整词典级释义(words，一个都不能漏，包括短语内部的每个单词)。严格规则：1) phrases.t 必须逐字取自原文(2-6词)，如 "Porter\'s Five Forces"、"warehouse employees"、"order shipping"；不要把普通动词短语整句划在一起。2) words 必须 100% 覆盖 target_words 中的每一个词（s 填原文词形，w 填词原形）。3) phrases 和 words 的每一条都必须完整填写全部字段，严禁留空：ph 填音标(无斜杠)，pos 填词性，m 填2-3个最常用核心中文义项(；分隔，第1个最贴合本句)，p 填<=15字超直白口语大白话(禁止词典腔)，a 填2个不同中文说法数组(必填非空)，syn 填2个常用英文同义词或近义表达数组(必填非空，多词短语给近义短语如 warehouse staff、fulfillment workers)。4) 只返回严格合法单行JSON：{"blocks":[{"id":"...","zh":"整句纯中文自然译文","phrases":[{"t":"原短语","ph":"音标","pos":"n./短语","m":"义项1；义项2","p":"超直白大白话","a":["中文说法1","中文说法2"],"syn":["english synonym 1","english synonym 2"]}],"words":[{"s":"原文词","w":"原形","ph":"音标","pos":"n./v./adj.","m":"义项1；义项2","p":"超直白大白话","a":["中文说法1","中文说法2"],"syn":["synonym1","synonym2"]}]}]}';
+    '英语学习深度语境分析器。对每个输入英文 block 返回：1) 整句自然中文译文(zh)；2) 应合并划线一起查义的多词名词短语/专有名词/术语(phrases)；3) 该 block 的 target_words 列表中每一个词的完整词典级释义(words，一个都不能漏，包括短语内部的每个单词)。严格规则：1) phrases.t 必须逐字取自原文(2-6词)，如 "Porter\'s Five Forces"、"warehouse employees"、"order shipping"；不要把普通动词短语整句划在一起；不要把用 and/or 并列连接的两个独立概念合并成同一短语（如 "Leasing and Hire Purchase" 应拆开，只保留 "Hire Purchase"，仅 "Research and Development" 等固定成对术语除外）。2) words 必须 100% 覆盖 target_words 中的每一个词（s 填原文词形，w 填词原形）。3) phrases 和 words 的每一条都必须完整填写全部字段，严禁留空：ph 填音标(无斜杠)，pos 填词性，m 填2-3个最常用核心中文义项(；分隔，第1个最贴合本句)，p 填<=15字超直白口语大白话(禁止词典腔)，a 填2个不同中文说法数组(必填非空)，syn 填2个常用英文同义词或近义表达数组(必填非空，多词短语给近义短语如 warehouse staff、fulfillment workers)。4) 只返回严格合法单行JSON：{"blocks":[{"id":"...","zh":"整句纯中文自然译文","phrases":[{"t":"原短语","ph":"音标","pos":"n./短语","m":"义项1；义项2","p":"超直白大白话","a":["中文说法1","中文说法2"],"syn":["english synonym 1","english synonym 2"]}],"words":[{"s":"原文词","w":"原形","ph":"音标","pos":"n./v./adj.","m":"义项1；义项2","p":"超直白大白话","a":["中文说法1","中文说法2"],"syn":["synonym1","synonym2"]}]}]}';
   const enrichedBlocks = blocks.map((b) => ({
     id: b.id,
     text: b.text,

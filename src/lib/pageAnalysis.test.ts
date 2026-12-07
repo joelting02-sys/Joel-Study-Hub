@@ -13,12 +13,19 @@ import {
   extractLocalProperNounPhrases,
   getShortInlineGloss,
   isCompleteRichLookup,
+  isConjunctionMergedPhrase,
   patchPageBlockAnalysis,
   PersistentPageAnalysisCache,
   sanitizePageBlockAnalysis,
 } from './pageAnalysis.ts';
 import { PersistentTranslationCache } from './translationCache.ts';
-import { extractPhraseWords, segmentEnglishText, splitPhraseHighlightParts } from './textTokenize.ts';
+import {
+  extractCustomSelectionRange,
+  extractPhraseWords,
+  segmentEnglishText,
+  splitPhraseHighlightParts,
+  splitPhraseSelectableRuns,
+} from './textTokenize.ts';
 import { findVocabEntryForWord, normalizeWordKey } from './vocabLogic.ts';
 import { analyzePageTextWithApi, parsePageAnalysisPayload, saveTranslationConfig } from '../../server/translator.ts';
 import type { PageBlockAnalysis, VocabEntry } from '../types/studyhub.ts';
@@ -492,5 +499,66 @@ test('splitPhraseHighlightParts highlights saved learning sub-words inside phras
   // No matching saved words yields single unhighlighted run
   assert.deepEqual(splitPhraseHighlightParts('supply chain agility', checkHighlight), [
     { text: 'supply chain agility', highlighted: false },
+  ]);
+});
+
+test('isConjunctionMergedPhrase rejects and/or merged concepts while preserving fixed pairs', () => {
+  assert.equal(isConjunctionMergedPhrase('Leasing and Hire Purchase'), true);
+  assert.equal(isConjunctionMergedPhrase('Debt or Equity Financing'), true);
+  assert.equal(isConjunctionMergedPhrase('Research and Development'), false);
+  assert.equal(isConjunctionMergedPhrase('Supply and Demand'), false);
+  assert.equal(isConjunctionMergedPhrase('Hire Purchase'), false);
+
+  const sanitized = sanitizePageBlockAnalysis(
+    {
+      translation_zh: '融资租赁与租购之间有什么区别？',
+      phrases: [
+        { text: 'Leasing and Hire Purchase', meaning_zh: '租赁与租购' },
+        { text: 'Hire Purchase', meaning_zh: '租购；分期付款购买' },
+        { text: 'Research and Development', meaning_zh: '研发' },
+      ],
+      words: [],
+    },
+    'What is the difference between Leasing and Hire Purchase in Research and Development?',
+  );
+  assert.deepEqual(
+    sanitized.phrases.map((p) => p.text),
+    ['Hire Purchase', 'Research and Development'],
+  );
+});
+
+test('extractCustomSelectionRange and splitPhraseSelectableRuns support drag selection & saved sub-phrases', () => {
+  const sentence = 'Compare (Leasing) and Hire Purchase!';
+  // Forward drag across "Hire" (22..26) -> "Purchase" (27..35)
+  const forward = extractCustomSelectionRange(sentence, 22, 26, 27, 35);
+  assert.deepEqual(forward, { start: 22, end: 35, phrase: 'Hire Purchase' });
+
+  // Reverse drag across "Purchase!" (27..36) -> "(Leasing)" (8..17)
+  const reverse = extractCustomSelectionRange(sentence, 27, 36, 8, 17);
+  assert.deepEqual(reverse, { start: 8, end: 36, phrase: 'Leasing) and Hire Purchase' });
+
+  // Single-word selection strips surrounding punctuation
+  const single = extractCustomSelectionRange(sentence, 8, 17, 8, 17);
+  assert.deepEqual(single, { start: 8, end: 17, phrase: 'Leasing' });
+
+  // Overlong or punctuation-only returns null
+  assert.equal(extractCustomSelectionRange(sentence, 35, 36, 35, 36), null);
+  assert.equal(extractCustomSelectionRange('a '.repeat(80), 0, 10, 140, 150), null);
+
+  // Multi-word saved sub-phrase ("hire purchase") inside a phrase highlights both words while keeping atomic offsets
+  const runs = splitPhraseSelectableRuns(
+    'Leasing and Hire Purchase',
+    10,
+    (w) => w.toLowerCase() === 'leasing',
+    ['hire purchase'],
+  );
+  assert.deepEqual(runs, [
+    { text: 'Leasing', start: 10, end: 17, selectable: true, highlighted: true },
+    { text: ' ', start: 17, end: 18, selectable: false, highlighted: false },
+    { text: 'and', start: 18, end: 21, selectable: true, highlighted: false },
+    { text: ' ', start: 21, end: 22, selectable: false, highlighted: false },
+    { text: 'Hire', start: 22, end: 26, selectable: true, highlighted: true },
+    { text: ' ', start: 26, end: 27, selectable: false, highlighted: true },
+    { text: 'Purchase', start: 27, end: 35, selectable: true, highlighted: true },
   ]);
 });

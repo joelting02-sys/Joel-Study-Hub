@@ -308,30 +308,124 @@ export interface PhraseHighlightPart {
   highlighted: boolean;
 }
 
+export interface PhraseSelectableRun {
+  text: string;
+  start: number;
+  end: number;
+  selectable: boolean;
+  highlighted: boolean;
+}
+
+export interface CustomSelectionRange {
+  start: number;
+  end: number;
+  phrase: string;
+}
+
 /**
- * Split a matched phrase into inline runs so individually saved words inside the phrase
- * can show yellow highlight without disturbing the parent phrase underline.
+ * Compute a clean custom phrase selection spanning two word/token ranges in `text`.
+ * Strips leading/trailing punctuation and collapses internal whitespace.
+ */
+export function extractCustomSelectionRange(
+  text: string,
+  anchorStart: number,
+  anchorEnd: number,
+  currentStart: number,
+  currentEnd: number,
+): CustomSelectionRange | null {
+  if (!text) return null;
+  const start = Math.max(0, Math.min(anchorStart, currentStart));
+  const end = Math.min(text.length, Math.max(anchorEnd, currentEnd));
+  if (end <= start) return null;
+
+  const phrase = text
+    .slice(start, end)
+    .replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!phrase || !/[A-Za-z]/.test(phrase) || phrase.length > 120) {
+    return null;
+  }
+
+  return { start, end, phrase };
+}
+
+/**
+ * Split a matched phrase into atomic word and separator runs with exact absolute offsets
+ * (`baseStart + offset`), marking both individually saved words and saved multi-word
+ * sub-phrases (such as "hire purchase" inside "Leasing and Hire Purchase") as highlighted.
+ */
+export function splitPhraseSelectableRuns(
+  phraseText: string,
+  baseStart: number,
+  isWordHighlighted?: (cleanedWord: string) => boolean,
+  savedPhraseKeys?: string[],
+): PhraseSelectableRun[] {
+  if (!phraseText) return [];
+  const subSegments = segmentEnglishText(
+    phraseText,
+    undefined,
+    savedPhraseKeys && savedPhraseKeys.length > 0 ? savedPhraseKeys : undefined,
+  );
+  const runs: PhraseSelectableRun[] = [];
+
+  for (const sub of subSegments) {
+    if (sub.type === 'word') {
+      const cleaned = cleanToken(sub.text);
+      const highlighted = Boolean(cleaned && isWordHighlighted?.(cleaned));
+      runs.push({
+        text: sub.text,
+        start: baseStart + sub.start,
+        end: baseStart + sub.end,
+        selectable: true,
+        highlighted,
+      });
+    } else if (sub.type === 'phrase') {
+      // Split matched saved sub-phrase into atomic selectable words, all highlighted
+      const innerWords = segmentEnglishText(sub.text);
+      for (const inner of innerWords) {
+        runs.push({
+          text: inner.text,
+          start: baseStart + sub.start + inner.start,
+          end: baseStart + sub.start + inner.end,
+          selectable: inner.type === 'word',
+          highlighted: true,
+        });
+      }
+    } else {
+      runs.push({
+        text: sub.text,
+        start: baseStart + sub.start,
+        end: baseStart + sub.end,
+        selectable: false,
+        highlighted: false,
+      });
+    }
+  }
+
+  return runs;
+}
+
+/**
+ * Split a matched phrase into inline runs so individually saved words (and optionally
+ * saved multi-word sub-phrases) inside the phrase can show yellow highlight without
+ * disturbing the parent phrase underline.
  */
 export function splitPhraseHighlightParts(
   phraseText: string,
   isWordHighlighted: (cleanedWord: string) => boolean,
+  savedPhraseKeys?: string[],
 ): PhraseHighlightPart[] {
   if (!phraseText) return [];
-  const subSegments = segmentEnglishText(phraseText);
+  const runs = splitPhraseSelectableRuns(phraseText, 0, isWordHighlighted, savedPhraseKeys);
   const parts: PhraseHighlightPart[] = [];
-  for (const sub of subSegments) {
-    let highlighted = false;
-    if (sub.type === 'word') {
-      const cleaned = cleanToken(sub.text);
-      if (cleaned && isWordHighlighted(cleaned)) {
-        highlighted = true;
-      }
-    }
+  for (const run of runs) {
     const prev = parts[parts.length - 1];
-    if (!highlighted && prev && !prev.highlighted) {
-      prev.text += sub.text;
+    if (prev && prev.highlighted === run.highlighted) {
+      prev.text += run.text;
     } else {
-      parts.push({ text: sub.text, highlighted });
+      parts.push({ text: run.text, highlighted: run.highlighted });
     }
   }
   return parts;
