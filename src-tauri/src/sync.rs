@@ -1808,8 +1808,12 @@ mod tests {
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    static TEST_SERVER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn end_to_end_http_two_way_sync_and_overwrite_work() {
+        let _test_guard = TEST_SERVER_LOCK.lock().unwrap();
         let pc_tmp = tempdir().unwrap();
         let phone_tmp = tempdir().unwrap();
 
@@ -2032,6 +2036,7 @@ mod tests {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn stop_releases_listening_port_without_zombie_socket() {
+        let _test_guard = TEST_SERVER_LOCK.lock().unwrap();
         let tmp = tempdir().unwrap();
         let store = Arc::new(Mutex::new(StudyHubStorage::new_with_dir(
             tmp.path().join("StudyHub"),
@@ -2047,7 +2052,17 @@ mod tests {
 
         mgr.stop(None);
         assert!(!mgr.get_status().running);
-        assert!(std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_err());
+
+        // tiny_http's internal accept thread drops the TcpListener right after waking up
+        let mut released = false;
+        for _ in 0..20 {
+            if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_err() {
+                released = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(released, "SyncServerManager::stop must release OS listening port promptly");
 
         // Starting again cleanly binds without leaking a dead socket
         let info2 = mgr
