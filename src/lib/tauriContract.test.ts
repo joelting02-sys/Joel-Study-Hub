@@ -269,3 +269,17 @@ test('Drag-select lookup lifecycle guards against hover overwrite and mid-drag l
     'Window drag listener effect must not depend on onWordClick or teardown mid-drag sessions on parent re-renders',
   );
 });
+
+test('Android QR scanner and LAN sync contracts avoid crashing barcode plugin and enable cleartext HTTP', () => {
+  const cargoToml = fs.readFileSync(path.join(rootDir, 'src-tauri', 'Cargo.toml'), 'utf-8');
+  const syncRs = fs.readFileSync(path.join(rootDir, 'src-tauri', 'src', 'sync.rs'), 'utf-8');
+  const releaseYml = fs.readFileSync(
+    path.join(rootDir, '.github', 'workflows', 'release-windows.yml'),
+    'utf-8',
+  );
+
+  assert.doesNotMatch(cargoToml, /tauri-plugin-barcode-scanner/);
+  assert.match(syncRs, /\.no_proxy\(\)/);
+  assert.match(releaseYml, /\$\{usesCleartextTraffic\}/);
+  assert.match(releaseYml, /android\.media\.action\.IMAGE_CAPTURE/);
+});

@@ -212,31 +212,56 @@ jobs:
       - name: Initialize Tauri Android project
         run: npx --yes @tauri-apps/cli@2 android init --ci
 
-      - name: Patch AndroidManifest.xml and gradle.properties for LAN HTTP sync and Camera
+      - name: Patch AndroidManifest.xml and build.gradle.kts for LAN HTTP sync and Camera
         shell: bash
         run: |
           python3 - <<'PY'
           from pathlib import Path
           manifest = Path("src-tauri/gen/android/app/src/main/AndroidManifest.xml")
           text = manifest.read_text(encoding="utf-8")
+
+          header_inserts = []
           if "android.permission.CAMERA" not in text:
+              header_inserts.append('<uses-permission android:name="android.permission.CAMERA" />')
+          if "android.permission.ACCESS_NETWORK_STATE" not in text:
+              header_inserts.append('<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />')
+          if "android.hardware.camera" not in text:
+              header_inserts.append('<uses-feature android:name="android.hardware.camera" android:required="false" />')
+          if "android.hardware.camera.autofocus" not in text:
+              header_inserts.append('<uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />')
+          if "android.media.action.IMAGE_CAPTURE" not in text:
+              header_inserts.append('<queries>\n        <intent>\n            <action android:name="android.media.action.IMAGE_CAPTURE" />\n        </intent>\n    </queries>')
+          if header_inserts:
               text = text.replace(
                   "<application",
-                  '<uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <application',
+                  "\n    ".join(header_inserts) + "\n    <application",
                   1,
               )
-          if "android:usesCleartextTraffic" not in text:
+
+          if 'android:usesCleartextTraffic="${usesCleartextTraffic}"' in text:
+              text = text.replace(
+                  'android:usesCleartextTraffic="${usesCleartextTraffic}"',
+                  'android:usesCleartextTraffic="true"',
+              )
+          elif "android:usesCleartextTraffic" not in text:
               text = text.replace(
                   "<application",
                   '<application android:usesCleartextTraffic="true"',
                   1,
               )
-          manifest.write_text(text, encoding="utf-8")
 
-          props = Path("src-tauri/gen/android/gradle.properties")
-          pt = props.read_text(encoding="utf-8") if props.exists() else ""
-          if "android.proguard.failOnMissingFiles" not in pt:
-              props.write_text(pt.rstrip() + "\nandroid.proguard.failOnMissingFiles=false\n", encoding="utf-8")
+          manifest.write_text(text, encoding="utf-8")
+          print("=== Patched AndroidManifest.xml ===")
+          print(text)
+
+          gradle = Path("src-tauri/gen/android/app/build.gradle.kts")
+          if gradle.exists():
+              gtext = gradle.read_text(encoding="utf-8")
+              gtext = gtext.replace(
+                  'manifestPlaceholders["usesCleartextTraffic"] = "false"',
+                  'manifestPlaceholders["usesCleartextTraffic"] = "true"',
+              )
+              gradle.write_text(gtext, encoding="utf-8")
           PY
 
       - name: Build Tauri v2 Android APK (aarch64)

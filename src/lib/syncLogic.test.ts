@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import QRCode from 'qrcode';
+import { decodeQrFromImageData } from './qrScanner.ts';
 import {
   buildSyncUrlForIp,
   isMobileClient,
@@ -74,4 +76,34 @@ test('mergeSyncedPreferences applies desktop settings while preserving click loo
     false,
   );
   assert.equal(mergedDesktop.wordLookupTrigger, 'click');
+});
+
+test('QR encode and decodeQrFromImageData round-trip LAN sync URL accurately', () => {
+  const url = 'http://192.168.100.6:47821/sync?token=tok_xyz123';
+  const qr = QRCode.create(url, { errorCorrectionLevel: 'M' });
+  const size = qr.modules.size;
+  const quiet = 4;
+  const scale = 4;
+  const imgSize = (size + quiet * 2) * scale;
+  const rgba = new Uint8ClampedArray(imgSize * imgSize * 4);
+  rgba.fill(255);
+
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      if (!qr.modules.get(r, c)) continue;
+      for (let dy = 0; dy < scale; dy++) {
+        for (let dx = 0; dx < scale; dx++) {
+          const y = (r + quiet) * scale + dy;
+          const x = (c + quiet) * scale + dx;
+          const idx = (y * imgSize + x) * 4;
+          rgba[idx] = 0;
+          rgba[idx + 1] = 0;
+          rgba[idx + 2] = 0;
+          rgba[idx + 3] = 255;
+        }
+      }
+    }
+  }
+
+  assert.equal(decodeQrFromImageData(rgba, imgSize, imgSize), url);
 });

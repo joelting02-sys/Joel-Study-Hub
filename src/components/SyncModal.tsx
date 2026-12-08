@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   Camera,
   Check,
   CheckCircle2,
   Copy,
+  Image as ImageIcon,
   Laptop,
   Loader2,
   RefreshCw,
@@ -21,6 +22,7 @@ import type {
 } from '../types/studyhub';
 import { studyhubApi } from '../api/studyhubApi';
 import { extractErrorMessage } from '../lib/errors';
+import { decodeQrFromFile, decodeQrFromSource } from '../lib/qrScanner';
 import { buildSyncUrlForIp, parseSyncInput } from '../lib/syncLogic';
 
 const LAST_SYNC_HOST_KEY = 'studyhub_last_sync_host_v1';
@@ -63,6 +65,45 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   const [syncStage, setSyncStage] = useState('');
   const [clientError, setClientError] = useState('');
   const [clientReport, setClientReport] = useState<SyncExchangeReport | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraStarting, setCameraStarting] = useState(false);
+  const [decodingPhoto, setDecodingPhoto] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const scanTimerRef = useRef<number | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const albumInputRef = useRef<HTMLInputElement | null>(null);
+
+  const stopCamera = useCallback(() => {
+    if (scanTimerRef.current !== null) {
+      window.clearInterval(scanTimerRef.current);
+      scanTimerRef.current = null;
+    }
+    if (streamRef.current) {
+      for (const track of streamRef.current.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // ignore track stop error
+        }
+      }
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraOpen(false);
+    setCameraStarting(false);
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      stopCamera();
+    }
+    return () => {
+      stopCamera();
+    };
+  }, [open, stopCamera]);
 
   // Desktop: start LAN HTTP server while modal is open, stop immediately on close
   useEffect(() => {
@@ -162,6 +203,91 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, syncing, onClose]);
 
+  const runPeerSync = useCallback(
+    async (rawTarget: string, pairCodeInput?: string) => {
+      const parsed = parseSyncInput(rawTarget, pairCodeInput);
+      if ('error' in parsed) {
+        setClientError(parsed.error);
+        return;
+      }
+
+      setClientError('');
+      setClientReport(null);
+      setSyncing(true);
+      setSyncStage('正在连接电脑端…');
+      try {
+        try {
+          const hostOnly = parsed.url.replace(/^https?:\/\//, '');
+          localStorage.setItem(LAST_SYNC_HOST_KEY, hostOnly);
+          setManualHost(hostOnly);
+        } catch {
+          // ignore storage quota
+        }
+
+        const peer = await studyhubApi.probeSyncPeer({
+          url: parsed.url,
+          token: parsed.token,
+          pairCode: parsed.pairCode,
+        });
+        setSyncStage(
+          `已连接 ${peer.deviceName}（${peer.quizCount} 测验 · ${peer.flashcardCount} 闪卡 · ${peer.vocabCount} 生词），正在同步全部资料…`,
+        );
+
+        const report = await studyhubApi.syncWithPeer({
+          url: parsed.url,
+          token: parsed.token,
+          pairCode: parsed.pairCode,
+          mode: syncMode,
+          preferencesJson: preferences,
+        });
+        setClientReport(report);
+        onSyncSuccess(report);
+      } catch (err) {
+        setClientError(extractErrorMessage(err, '同步失败，请确认手机和电脑处于同一 Wi-Fi'));
+      } finally {
+        setSyncing(false);
+        setSyncStage('');
+      }
+    },
+    [syncMode, preferences, onSyncSuccess],
+  );
+
+  // Attach MediaStream after <video> mounts and poll frames until a QR code decodes
+  useEffect(() => {
+    if (!cameraOpen || !streamRef.current || !videoRef.current) return;
+    const video = videoRef.current;
+    video.srcObject = streamRef.current;
+    void video.play().catch(() => {});
+
+    let inFlight = false;
+    let active = true;
+    scanTimerRef.current = window.setInterval(() => {
+      if (!active || inFlight) return;
+      if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) return;
+      inFlight = true;
+      void decodeQrFromSource(video)
+        .then((decoded) => {
+          if (active && decoded) {
+            active = false;
+            stopCamera();
+            void runPeerSync(decoded);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+        });
+    }, 180);
+
+    return () => {
+      active = false;
+      if (scanTimerRef.current !== null) {
+        window.clearInterval(scanTimerRef.current);
+        scanTimerRef.current = null;
+      }
+    };
+  }, [cameraOpen, stopCamera, runPeerSync]);
+
   if (!open) return null;
 
   const copyText = (text: string, field: 'code' | 'addr') => {
@@ -171,76 +297,70 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     });
   };
 
-  const runPeerSync = async (rawTarget: string, pairCodeInput?: string) => {
-    const parsed = parseSyncInput(rawTarget, pairCodeInput);
-    if ('error' in parsed) {
-      setClientError(parsed.error);
+  const startLiveCameraScan = async () => {
+    setClientError('');
+    if (cameraOpen) {
+      stopCamera();
+      return;
+    }
+    const getUserMedia = navigator.mediaDevices?.getUserMedia?.bind(navigator.mediaDevices);
+    if (!getUserMedia) {
+      setClientError('当前系统 WebView 不支持实时相机预览，请点击下方「拍照识码」或手动输入配对码');
       return;
     }
 
-    setClientError('');
-    setClientReport(null);
-    setSyncing(true);
-    setSyncStage('正在连接电脑端…');
+    setCameraStarting(true);
     try {
+      let stream: MediaStream;
       try {
-        const hostOnly = parsed.url.replace(/^https?:\/\//, '');
-        localStorage.setItem(LAST_SYNC_HOST_KEY, hostOnly);
-        setManualHost(hostOnly);
-      } catch {
-        // ignore storage quota
+        stream = await getUserMedia({
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
+          audio: false,
+        });
+      } catch (err) {
+        const name = (err as { name?: string })?.name || '';
+        if (name === 'OverconstrainedError' || name === 'NotFoundError') {
+          stream = await getUserMedia({ video: true, audio: false });
+        } else {
+          throw err;
+        }
       }
-
-      const peer = await studyhubApi.probeSyncPeer({
-        url: parsed.url,
-        token: parsed.token,
-        pairCode: parsed.pairCode,
-      });
-      setSyncStage(
-        `已连接 ${peer.deviceName}（${peer.quizCount} 测验 · ${peer.flashcardCount} 闪卡 · ${peer.vocabCount} 生词），正在同步全部资料…`,
-      );
-
-      const report = await studyhubApi.syncWithPeer({
-        url: parsed.url,
-        token: parsed.token,
-        pairCode: parsed.pairCode,
-        mode: syncMode,
-        preferencesJson: preferences,
-      });
-      setClientReport(report);
-      onSyncSuccess(report);
+      streamRef.current = stream;
+      setCameraOpen(true);
     } catch (err) {
-      setClientError(extractErrorMessage(err, '同步失败，请确认手机和电脑处于同一 Wi-Fi'));
+      stopCamera();
+      const name = (err as { name?: string })?.name || '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        setClientError('未获得相机权限，请在系统设置中允许 StudyHub 使用相机，或点击下方「拍照识码」');
+      } else {
+        setClientError(
+          extractErrorMessage(err, '无法启动实时扫码，请点击下方「拍照识码」或手动输入地址与配对码'),
+        );
+      }
     } finally {
-      setSyncing(false);
-      setSyncStage('');
+      setCameraStarting(false);
     }
   };
 
-  const handleScanQr = async () => {
+  const handleQrFileSelected = async (file: File | undefined) => {
+    if (!file) return;
     setClientError('');
+    setDecodingPhoto(true);
     try {
-      const scanner = await import('@tauri-apps/plugin-barcode-scanner');
-      let perm = await scanner.checkPermissions();
-      if (perm !== 'granted') {
-        perm = await scanner.requestPermissions();
-      }
-      if (perm !== 'granted') {
-        setClientError('需要授予相机权限才能扫码，或请使用下方「手动输入地址与配对码」');
-        return;
-      }
-      const scanned = await scanner.scan({
-        windowed: false,
-        formats: [scanner.Format.QRCode],
-      });
-      if (scanned?.content) {
-        await runPeerSync(scanned.content);
+      const decoded = await decodeQrFromFile(file);
+      if (decoded) {
+        await runPeerSync(decoded);
+      } else {
+        setClientError('未在照片中识别到二维码，请拉近对准电脑二维码重拍，或直接输入下方地址与配对码');
       }
     } catch (err) {
-      const msg = extractErrorMessage(err, '扫码已取消或当前设备不支持相机扫码');
-      if (!msg.toLowerCase().includes('cancel')) {
-        setClientError(msg);
-      }
+      setClientError(extractErrorMessage(err, '识别二维码照片失败，请重试或手动输入配对码'));
+    } finally {
+      setDecodingPhoto(false);
     }
   };
 
@@ -398,11 +518,16 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                     </div>
                   </div>
                 ) : (
-                  <div className="flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs text-blue-800 dark:border-blue-800/60 dark:bg-blue-950/30 dark:text-blue-200">
-                    <Wifi className="h-4 w-4 shrink-0 animate-pulse" />
-                    <span>
-                      等待手机连接中… 请确保手机与电脑在同一 Wi-Fi（关闭本窗口后端口自动释放）。
-                    </span>
+                  <div className="space-y-1.5 rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs text-blue-800 dark:border-blue-800/60 dark:bg-blue-950/30 dark:text-blue-200">
+                    <div className="flex items-center gap-2">
+                      <Wifi className="h-4 w-4 shrink-0 animate-pulse" />
+                      <span>
+                        等待手机连接中… 请确保手机与电脑在同一 Wi-Fi（关闭本窗口后端口自动释放）。
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-blue-700/90 dark:text-blue-300/90">
+                      若路由器开启了 AP 隔离或连不同频段导致连不上，请先关闭手机 VPN，或改用手机开热点让电脑连接后再同步。
+                    </p>
                   </div>
                 )}
               </>
@@ -437,19 +562,108 @@ export const SyncModal: React.FC<SyncModalProps> = ({
               </button>
             </div>
 
-            <button
-              type="button"
-              disabled={syncing}
-              onClick={() => void handleScanQr()}
-              className="flex w-full items-center justify-center gap-2.5 rounded-xl bg-blue-600 px-4 py-3.5 text-base font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 disabled:opacity-60 dark:bg-blue-500 dark:hover:bg-blue-600"
-            >
-              {syncing ? (
-                <Loader2 className="h-5 w-5 animate-spin" />
-              ) : (
-                <Camera className="h-5 w-5" />
-              )}
-              <span>{syncing ? '正在同步…' : '打开相机扫码同步'}</span>
-            </button>
+            {cameraOpen ? (
+              <div className="space-y-2.5 rounded-2xl border border-blue-200 bg-slate-950 p-3 dark:border-blue-800/60">
+                <div className="relative overflow-hidden rounded-xl bg-black">
+                  <video
+                    ref={videoRef}
+                    playsInline
+                    muted
+                    autoPlay
+                    className="aspect-square w-full object-cover"
+                  />
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                    <div className="h-48 w-48 rounded-2xl border-2 border-blue-400/90 shadow-[0_0_0_9999px_rgba(2,6,23,0.45)]" />
+                  </div>
+                </div>
+                <p className="text-center text-xs text-slate-200">
+                  请将电脑屏幕上的二维码放入框内
+                </p>
+                <button
+                  type="button"
+                  onClick={stopCamera}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800"
+                >
+                  <X className="h-4 w-4" />
+                  <span>取消扫码</span>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={syncing || cameraStarting || decodingPhoto}
+                onClick={() => void startLiveCameraScan()}
+                className="flex w-full items-center justify-center gap-2.5 rounded-xl bg-blue-600 px-4 py-3.5 text-base font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 disabled:opacity-60 dark:bg-blue-500 dark:hover:bg-blue-600"
+              >
+                {syncing || cameraStarting ? (
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                ) : (
+                  <Camera className="h-5 w-5" />
+                )}
+                <span>
+                  {syncing
+                    ? '正在同步…'
+                    : cameraStarting
+                      ? '正在打开相机…'
+                      : '打开相机扫码同步'}
+                </span>
+              </button>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={syncing || decodingPhoto}
+                onClick={() => {
+                  stopCamera();
+                  photoInputRef.current?.click();
+                }}
+                className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                {decodingPhoto ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Camera className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                )}
+                <span>拍照识码</span>
+              </button>
+              <button
+                type="button"
+                disabled={syncing || decodingPhoto}
+                onClick={() => {
+                  stopCamera();
+                  albumInputRef.current?.click();
+                }}
+                className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <ImageIcon className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                <span>相册选图</span>
+              </button>
+            </div>
+
+            <input
+              ref={photoInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                void handleQrFileSelected(file);
+              }}
+            />
+            <input
+              ref={albumInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                void handleQrFileSelected(file);
+              }}
+            />
 
             {syncing && syncStage && (
               <div className="rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-800 dark:border-blue-800/60 dark:bg-blue-950/40 dark:text-blue-200">

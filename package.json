@@ -1,7 +1,7 @@
 {
   "name": "studyhub",
   "private": true,
-  "version": "1.6.1",
+  "version": "1.6.2",
   "description": "StudyHub — 个人英语与专业课本地桌面学习客户端（Tauri v2 + Rust）",
   "type": "module",
   "scripts": {
@@ -20,11 +20,11 @@
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "@tauri-apps/api": "^2.13.0",
-    "@tauri-apps/plugin-barcode-scanner": "^2.5.3",
     "@vitejs/plugin-react": "^6.1.1",
     "chokidar": "^6.0.0",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
+    "jsqr": "^1.4.0",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
     "qrcode": "^1.5.4",

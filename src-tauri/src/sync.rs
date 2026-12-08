@@ -658,8 +658,45 @@ pub fn parse_sync_target(
     Ok((base_url, auth_secret))
 }
 
+fn classify_connect_error_detail(detail: &str, is_timeout: bool, context: &str) -> String {
+    let lower = detail.to_ascii_lowercase();
+    if lower.contains("connection refused") || lower.contains("os error 111") {
+        return format!(
+            "电脑端拒绝连接（端口可能已变更或电脑端同步窗口已关闭，请核对电脑端当前地址与端口）: {detail}"
+        );
+    }
+    if is_timeout
+        || lower.contains("timed out")
+        || lower.contains("no route")
+        || lower.contains("os error 110")
+        || lower.contains("os error 113")
+        || lower.contains("host is unreachable")
+    {
+        return format!(
+            "连接电脑端超时（请排查：①先关闭手机 VPN/代理；②确认手机和电脑连同一 Wi-Fi 频段；③若路由器开启了 AP 隔离，可改用手机开热点让电脑连接后再同步）: {detail}"
+        );
+    }
+    format!("{context}（请确认同一 Wi-Fi、关闭手机 VPN/代理且电脑防火墙放行）: {detail}")
+}
+
+fn format_sync_connect_error(err: &reqwest::Error, context: &str) -> String {
+    use std::error::Error;
+    let mut parts = vec![err.to_string()];
+    let mut cur = err.source();
+    while let Some(src) = cur {
+        let s = src.to_string();
+        if !s.is_empty() && !parts.last().map(|p| p == &s).unwrap_or(false) {
+            parts.push(s);
+        }
+        cur = src.source();
+    }
+    let detail = parts.join(" -> ");
+    classify_connect_error_detail(&detail, err.is_timeout(), context)
+}
+
 fn build_sync_http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(timeout_secs))
         .connect_timeout(Duration::from_secs(6))
         .build()
@@ -678,7 +715,7 @@ pub async fn probe_sync_peer_impl(input: ProbeSyncPeerInput) -> Result<SyncPeerI
         .header("X-Sync-Token", &secret)
         .send()
         .await
-        .map_err(|e| format!("无法连接电脑端（请确认同一 Wi-Fi 且防火墙放行）: {e}"))?;
+        .map_err(|e| format_sync_connect_error(&e, "无法连接电脑端"))?;
     if resp.status().as_u16() == 401 {
         return Err("配对码或同步令牌不正确，请重新扫码或核对电脑端配对码".to_string());
     }
@@ -762,7 +799,7 @@ pub async fn sync_with_peer_impl(
         .body(req_gz)
         .send()
         .await
-        .map_err(|e| format!("同步传输失败（请保持电脑端同步窗口开启）: {e}"))?;
+        .map_err(|e| format_sync_connect_error(&e, "同步传输失败"))?;
 
     if resp.status().as_u16() == 401 {
         return Err("配对码或同步令牌已失效，请在电脑端重新打开扫码窗口".to_string());
@@ -845,6 +882,7 @@ mod desktop_server {
     use std::sync::atomic::{AtomicBool, Ordering};
     use tiny_http::{Header, Method, Response, Server, StatusCode};
 
+    const DEFAULT_SYNC_PORT: u16 = 47821;
     const RELEASE_LATEST_URL: &str =
         "https://github.com/joelting02-sys/Joel-Study-Hub/releases/latest";
 
@@ -1024,7 +1062,8 @@ mod desktop_server {
                 .unwrap_or_else(|| "127.0.0.1".to_string());
 
             let server = Arc::new(
-                Server::http("0.0.0.0:0")
+                Server::http(format!("0.0.0.0:{DEFAULT_SYNC_PORT}"))
+                    .or_else(|_| Server::http("0.0.0.0:0"))
                     .map_err(|e| format!("启动局域网同步服务失败: {e}"))?,
             );
             let port = server
@@ -1551,6 +1590,38 @@ mod tests {
 
         assert!(parse_sync_target("ftp://192.168.1.25:51234", None, Some("123456")).is_err());
         assert!(parse_sync_target("192.168.1.25:51234", None, None).is_err());
+    }
+
+    #[test]
+    fn classifies_sync_connect_errors_with_clear_chinese_diagnostics() {
+        let refused = classify_connect_error_detail(
+            "error sending request -> Connection refused (os error 111)",
+            false,
+            "无法连接电脑端",
+        );
+        assert!(refused.contains("电脑端拒绝连接"));
+
+        let timeout = classify_connect_error_detail(
+            "error sending request -> operation timed out",
+            true,
+            "无法连接电脑端",
+        );
+        assert!(timeout.contains("连接电脑端超时"));
+        assert!(timeout.contains("VPN"));
+
+        let no_route = classify_connect_error_detail(
+            "error sending request -> No route to host (os error 113)",
+            false,
+            "无法连接电脑端",
+        );
+        assert!(no_route.contains("连接电脑端超时"));
+
+        let generic = classify_connect_error_detail(
+            "error sending request -> cleartext HTTP traffic not permitted",
+            false,
+            "无法连接电脑端",
+        );
+        assert!(generic.contains("无法连接电脑端（请确认同一 Wi-Fi"));
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
