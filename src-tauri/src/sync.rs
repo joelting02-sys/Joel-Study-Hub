@@ -2259,6 +2259,7 @@ mod tests {
                 StartSyncServerInput {
                     include_translation_config: Some(true),
                     preferences_json: Some(json!({ "theme": "dark" })),
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -2474,6 +2475,7 @@ mod tests {
                 StartSyncServerInput {
                     include_translation_config: Some(false),
                     preferences_json: Some(json!({ "theme": "light" })),
+                    ..Default::default()
                 },
             )
             .unwrap();
