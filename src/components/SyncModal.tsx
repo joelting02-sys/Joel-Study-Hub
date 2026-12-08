@@ -5,12 +5,15 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
+  FileArchive,
   Image as ImageIcon,
   Laptop,
   Loader2,
   RefreshCw,
   ShieldCheck,
   Smartphone,
+  Upload,
   Wifi,
   X,
 } from 'lucide-react';
@@ -26,6 +29,25 @@ import { decodeQrFromFile, decodeQrFromSource } from '../lib/qrScanner';
 import { buildSyncUrlForIp, parseSyncInput } from '../lib/syncLogic';
 
 const LAST_SYNC_HOST_KEY = 'studyhub_last_sync_host_v1';
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunks: string[] = [];
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    const slice = bytes.subarray(i, i + 0x8000);
+    chunks.push(String.fromCharCode.apply(null, Array.from(slice)));
+  }
+  return btoa(chunks.join(''));
+}
+
+function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
 
 interface SyncModalProps {
   open: boolean;
@@ -74,6 +96,13 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const albumInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [syncTab, setSyncTab] = useState<'lan' | 'file'>('lan');
+  const [packageBusy, setPackageBusy] = useState(false);
+  const [packageExportMsg, setPackageExportMsg] = useState('');
+  const [packageError, setPackageError] = useState('');
+  const [packageReport, setPackageReport] = useState<SyncExchangeReport | null>(null);
+  const packageInputRef = useRef<HTMLInputElement | null>(null);
+
   const stopCamera = useCallback(() => {
     if (scanTimerRef.current !== null) {
       window.clearInterval(scanTimerRef.current);
@@ -97,17 +126,17 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!open) {
+    if (!open || syncTab !== 'lan') {
       stopCamera();
     }
     return () => {
       stopCamera();
     };
-  }, [open, stopCamera]);
+  }, [open, syncTab, stopCamera]);
 
-  // Desktop: start LAN HTTP server while modal is open, stop immediately on close
+  // Desktop: start LAN HTTP server while modal is open on LAN tab, stop immediately on close/switch
   useEffect(() => {
-    if (!open || isMobile) return;
+    if (!open || isMobile || syncTab !== 'lan') return;
     let cancelled = false;
     setServerLoading(true);
     setServerError('');
@@ -147,7 +176,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       setQrDataUrl('');
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, isMobile]);
+  }, [open, isMobile, syncTab]);
 
   // Sync updated preferences / config option to running desktop server
   useEffect(() => {
@@ -364,6 +393,104 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     }
   };
 
+  const handleRefreshLanServer = async () => {
+    if (isMobile || serverLoading) return;
+    setServerLoading(true);
+    setServerError('');
+    try {
+      await studyhubApi.stopSyncServer().catch(() => {});
+      const info = await studyhubApi.startSyncServer({
+        includeTranslationConfig,
+        preferencesJson: preferences,
+      });
+      setServerInfo(info);
+      setSelectedIp(info.primaryIp);
+    } catch (err) {
+      setServerError(extractErrorMessage(err, '刷新局域网 IP 失败'));
+    } finally {
+      setServerLoading(false);
+    }
+  };
+
+  const handleExportSyncPackage = async () => {
+    setPackageError('');
+    setPackageExportMsg('');
+    setPackageBusy(true);
+    try {
+      if (!isMobile) {
+        const res = await studyhubApi.exportSyncPackageFile({
+          includeTranslationConfig,
+          preferencesJson: preferences,
+        });
+        if (!res.canceled) {
+          const kb = Math.max(1, Math.round(res.sizeBytes / 1024));
+          setPackageExportMsg(
+            `已导出 ${res.path || res.filename}（${kb} KB，${res.summary}）。请将该文件发到手机微信/QQ 或用数据线拷贝到手机，在手机 StudyHub 点击「选择同步包导入」即可。`,
+          );
+        }
+      } else {
+        const res = await studyhubApi.exportSyncPackageBase64({
+          includeTranslationConfig,
+          preferencesJson: preferences,
+        });
+        const bytes = base64ToUint8Array(res.base64);
+        const kb = Math.max(1, Math.round(res.sizeBytes / 1024));
+        const file = new File([bytes.slice().buffer], res.filename, { type: 'application/gzip' });
+        const nav = navigator as Navigator & {
+          canShare?: (data?: ShareData) => boolean;
+        };
+        if (typeof nav.share === 'function' && nav.canShare?.({ files: [file] })) {
+          try {
+            await nav.share({
+              files: [file],
+              title: 'StudyHub 同步包',
+            });
+            setPackageExportMsg(`已分享 ${res.filename}（${kb} KB，${res.summary}）`);
+            return;
+          } catch (err) {
+            if ((err as { name?: string })?.name === 'AbortError') {
+              return;
+            }
+          }
+        }
+        const blobUrl = URL.createObjectURL(file);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = res.filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+        setPackageExportMsg(`已生成下载 ${res.filename}（${kb} KB，${res.summary}）`);
+      }
+    } catch (err) {
+      setPackageError(extractErrorMessage(err, '导出同步包失败'));
+    } finally {
+      setPackageBusy(false);
+    }
+  };
+
+  const handleImportSyncPackage = async (file: File | undefined) => {
+    if (!file) return;
+    setPackageError('');
+    setPackageReport(null);
+    setPackageBusy(true);
+    try {
+      const buf = await file.arrayBuffer();
+      const base64 = arrayBufferToBase64(buf);
+      const report = await studyhubApi.importSyncPackageBase64({
+        base64,
+        mode: syncMode,
+      });
+      setPackageReport(report);
+      onSyncSuccess(report);
+    } catch (err) {
+      setPackageError(extractErrorMessage(err, '导入同步包失败，请确认选择了 .studyhub.gz 文件'));
+    } finally {
+      setPackageBusy(false);
+    }
+  };
+
   return (
     <div
       role="dialog"
@@ -394,7 +521,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
           </div>
           <button
             type="button"
-            disabled={syncing}
+            disabled={syncing || packageBusy}
             onClick={onClose}
             aria-label="关闭同步窗口"
             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40 dark:hover:bg-slate-800 dark:hover:text-slate-200"
@@ -403,7 +530,151 @@ export const SyncModal: React.FC<SyncModalProps> = ({
           </button>
         </div>
 
-        {!isMobile ? (
+        <div className="mt-4 grid grid-cols-2 gap-2 rounded-xl bg-slate-100 p-1 dark:bg-slate-800/80">
+          <button
+            type="button"
+            disabled={syncing || packageBusy}
+            onClick={() => setSyncTab('lan')}
+            className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+              syncTab === 'lan'
+                ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-700 dark:text-blue-300'
+                : 'text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <Wifi className="h-3.5 w-3.5" />
+            <span>局域网扫码</span>
+          </button>
+          <button
+            type="button"
+            disabled={syncing || packageBusy}
+            onClick={() => setSyncTab('file')}
+            className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+              syncTab === 'file'
+                ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-700 dark:text-blue-300'
+                : 'text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <FileArchive className="h-3.5 w-3.5" />
+            <span>文件包同步（无视隔离）</span>
+          </button>
+        </div>
+
+        {syncTab === 'file' ? (
+          <div className="mt-5 space-y-4">
+            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-900/40">
+              <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                1. 导出本机同步包
+              </div>
+              <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                不依赖 Wi-Fi 局域网互通，生成单个 <span className="font-mono">.studyhub.gz</span> 压缩包（含全部测验、闪卡、词库与复习进度、成绩、离线词典、AI 缓存及设置），通过微信文件传输助手或数据线发送到另一台设备即可。
+              </p>
+              <label className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900">
+                <span className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
+                  <ShieldCheck className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>同时包含 AI 翻译接口配置与密钥</span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={includeTranslationConfig}
+                  onChange={(e) => setIncludeTranslationConfig(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                />
+              </label>
+              <button
+                type="button"
+                disabled={packageBusy}
+                onClick={() => void handleExportSyncPackage()}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:opacity-60 dark:bg-blue-500 dark:hover:bg-blue-600"
+              >
+                {packageBusy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Download className="h-4 w-4" />
+                )}
+                <span>{packageBusy ? '正在处理…' : '一键导出同步包 (.studyhub.gz)'}</span>
+              </button>
+              {packageExportMsg && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs leading-relaxed text-emerald-800 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+                  {packageExportMsg}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-900/40">
+              <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                2. 导入同步包到本机
+              </div>
+              <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-800/80">
+                <button
+                  type="button"
+                  disabled={packageBusy}
+                  onClick={() => setSyncMode('merge')}
+                  className={`rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+                    syncMode === 'merge'
+                      ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-700 dark:text-blue-300'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  双向智能合并（推荐）
+                </button>
+                <button
+                  type="button"
+                  disabled={packageBusy}
+                  onClick={() => setSyncMode('pull_only')}
+                  className={`rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+                    syncMode === 'pull_only'
+                      ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-700 dark:text-blue-300'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  以同步包为准覆盖本机
+                </button>
+              </div>
+              <button
+                type="button"
+                disabled={packageBusy}
+                onClick={() => packageInputRef.current?.click()}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+              >
+                {packageBusy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Upload className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                )}
+                <span>选择同步包导入 (.studyhub.gz)</span>
+              </button>
+              <input
+                ref={packageInputRef}
+                type="file"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  void handleImportSyncPackage(file);
+                }}
+              />
+            </div>
+
+            {packageError && (
+              <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:border-red-800/70 dark:bg-red-950/40 dark:text-red-300">
+                {packageError}
+              </div>
+            )}
+
+            {packageReport && (
+              <div className="space-y-1.5 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs text-emerald-900 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-100">
+                <div className="flex items-center gap-1.5 text-sm font-bold text-emerald-700 dark:text-emerald-300">
+                  <CheckCircle2 className="h-4 w-4" />
+                  <span>导入成功（来自 {packageReport.peerDevice}）</span>
+                </div>
+                <p>{packageReport.summary}</p>
+                <p className="text-[11px] text-emerald-700/90 dark:text-emerald-300/90">
+                  翻译缓存 {packageReport.translationCacheEntries} 条 · 页面预译 {packageReport.pageAnalysisEntries} 块 · 离线词典更新 {packageReport.dictFilesSynced} 个
+                </p>
+              </div>
+            )}
+          </div>
+        ) : !isMobile ? (
           <div className="mt-5 space-y-4">
             {serverLoading ? (
               <div className="flex flex-col items-center justify-center gap-3 py-12 text-sm text-slate-500 dark:text-slate-400">
@@ -519,14 +790,25 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                   </div>
                 ) : (
                   <div className="space-y-1.5 rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs text-blue-800 dark:border-blue-800/60 dark:bg-blue-950/30 dark:text-blue-200">
-                    <div className="flex items-center gap-2">
-                      <Wifi className="h-4 w-4 shrink-0 animate-pulse" />
-                      <span>
-                        等待手机连接中… 请确保手机与电脑在同一 Wi-Fi（关闭本窗口后端口自动释放）。
-                      </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Wifi className="h-4 w-4 shrink-0 animate-pulse" />
+                        <span>
+                          等待手机连接中… 请确保手机与电脑在同一 Wi-Fi（关闭本窗口后端口自动释放）。
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={serverLoading}
+                        onClick={() => void handleRefreshLanServer()}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-blue-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-50 dark:border-blue-700 dark:bg-slate-900 dark:text-blue-300"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        <span>刷新 IP</span>
+                      </button>
                     </div>
                     <p className="text-[11px] text-blue-700/90 dark:text-blue-300/90">
-                      若路由器开启了 AP 隔离或连不同频段导致连不上，请先关闭手机 VPN，或改用手机开热点让电脑连接后再同步。
+                      若路由器开启了 AP 隔离导致超时，请点击上方「文件包同步（无视隔离）」直接导出一个文件发给手机即可。
                     </p>
                   </div>
                 )}
@@ -672,8 +954,16 @@ export const SyncModal: React.FC<SyncModalProps> = ({
             )}
 
             {clientError && (
-              <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:border-red-800/70 dark:bg-red-950/40 dark:text-red-300">
-                {clientError}
+              <div className="space-y-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:border-red-800/70 dark:bg-red-950/40 dark:text-red-300">
+                <p>{clientError}</p>
+                <button
+                  type="button"
+                  onClick={() => setSyncTab('file')}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-red-700 dark:bg-red-500"
+                >
+                  <FileArchive className="h-3.5 w-3.5" />
+                  <span>路由器隔离连不上？改用「文件包同步」→</span>
+                </button>
               </div>
             )}
 

@@ -34,6 +34,10 @@ import type {
   VocabEntry,
   VocabFile,
   VocabStatus,
+  ExportSyncPackageInput,
+  ExportSyncPackageFileResult,
+  ExportSyncPackageBytesResult,
+  ImportSyncPackageInput,
 } from '../types/studyhub';
 import { lookupWord as localLookupWord } from '../lib/dictionary';
 
@@ -547,6 +551,31 @@ export const studyhubApi = {
       return invoke<SyncExchangeReport>('sync_with_peer', { input });
     }
     throw new Error('仅客户端支持局域网双向同步');
+  },
+
+  async exportSyncPackageFile(
+    input: ExportSyncPackageInput = {},
+  ): Promise<ExportSyncPackageFileResult> {
+    if (isTauriDesktop()) {
+      return invoke<ExportSyncPackageFileResult>('export_sync_package_file', { input });
+    }
+    throw new Error('仅桌面客户端支持直接保存同步包文件');
+  },
+
+  async exportSyncPackageBase64(
+    input: ExportSyncPackageInput = {},
+  ): Promise<ExportSyncPackageBytesResult> {
+    if (isTauriDesktop()) {
+      return invoke<ExportSyncPackageBytesResult>('export_sync_package_base64', { input });
+    }
+    throw new Error('仅客户端支持导出同步包');
+  },
+
+  async importSyncPackageBase64(input: ImportSyncPackageInput): Promise<SyncExchangeReport> {
+    if (isTauriDesktop()) {
+      return invoke<SyncExchangeReport>('import_sync_package_base64', { input });
+    }
+    throw new Error('仅客户端支持导入同步包');
   },
 
   subscribeSyncStatus(onStatus: (info: SyncServerInfo) => void): () => void {

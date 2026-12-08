@@ -685,3 +685,39 @@ pub struct SyncExchangeReport {
     pub preferences_json: Option<serde_json::Value>,
     pub summary: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSyncPackageInput {
+    #[serde(default)]
+    pub include_translation_config: Option<bool>,
+    #[serde(default)]
+    pub preferences_json: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSyncPackageFileResult {
+    pub canceled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub filename: String,
+    pub size_bytes: usize,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSyncPackageBytesResult {
+    pub filename: String,
+    pub base64: String,
+    pub size_bytes: usize,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportSyncPackageInput {
+    pub base64: String,
+    pub mode: String,
+}

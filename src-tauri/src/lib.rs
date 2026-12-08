@@ -9,13 +9,15 @@ pub mod vocab;
 
 use models::{
     ActionResult, AddVocabInput, AddVocabResponse, AnalyzePageInput, AnalyzePageResult,
-    AppUpdateState, ExportMarkdownResponse, FetchModelsInput, FetchModelsResult,
+    AppUpdateState, ExportMarkdownResponse, ExportSyncPackageBytesResult,
+    ExportSyncPackageFileResult, ExportSyncPackageInput, FetchModelsInput, FetchModelsResult,
     FlashcardsResponse, FolderStatus, ImportInboxResponse, ImportQuizResponse,
-    LookupOptionsInput, LookupResult, PickDataDirResponse, ProbeSyncPeerInput, QuizFile,
-    QuizResultFile, QuizzesResponse, ResultsResponse, SaveResultResponse,
-    SaveTranslationConfigInput, StartSyncServerInput, StorageChangeEvent, SyncExchangeReport,
-    SyncPeerInfo, SyncServerInfo, SyncWithPeerInput, TranslateWordInput, TranslationApiStatus,
-    TtsAudioInput, TtsAudioResult, UpdateVocabPatch, VocabFile, VocabInboxFile,
+    ImportSyncPackageInput, LookupOptionsInput, LookupResult, PickDataDirResponse,
+    ProbeSyncPeerInput, QuizFile, QuizResultFile, QuizzesResponse, ResultsResponse,
+    SaveResultResponse, SaveTranslationConfigInput, StartSyncServerInput, StorageChangeEvent,
+    SyncExchangeReport, SyncPeerInfo, SyncServerInfo, SyncWithPeerInput, TranslateWordInput,
+    TranslationApiStatus, TtsAudioInput, TtsAudioResult, UpdateVocabPatch, VocabFile,
+    VocabInboxFile,
 };
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -707,6 +709,121 @@ async fn sync_with_peer(
 }
 
 #[tauri::command]
+async fn export_sync_package_file(
+    app: AppHandle,
+    input: Option<ExportSyncPackageInput>,
+) -> Result<ExportSyncPackageFileResult, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, input);
+        return Err("手机端请使用导出分享功能".to_string());
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let input = input.unwrap_or_default();
+        let version = app.package_info().version.to_string();
+        let (filename, gz_bytes, summary) = {
+            let state = app.state::<AppState>();
+            let guard = state.storage.lock().unwrap();
+            sync::build_sync_package_gz(
+                &guard,
+                &version,
+                input.include_translation_config.unwrap_or(true),
+                input.preferences_json,
+            )?
+        };
+
+        let size_bytes = gz_bytes.len();
+        let default_dir = dirs::desktop_dir()
+            .or_else(dirs::download_dir)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let dialog_app = app.clone();
+        let dialog_filename = filename.clone();
+
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            dialog_app
+                .dialog()
+                .file()
+                .set_title("导出 StudyHub 同步包")
+                .set_file_name(&dialog_filename)
+                .set_directory(&default_dir)
+                .add_filter("StudyHub 同步包", &["gz"])
+                .blocking_save_file()
+        })
+        .await
+        .map_err(|e| format!("打开导出文件对话框失败: {e}"))?;
+
+        let Some(file_path) = picked else {
+            return Ok(ExportSyncPackageFileResult {
+                canceled: true,
+                path: None,
+                filename,
+                size_bytes,
+                summary,
+            });
+        };
+
+        let save_path = file_path
+            .into_path()
+            .map_err(|e| format!("解析导出文件路径失败: {e}"))?;
+        let tmp_path = save_path.with_extension("studyhub.gz.tmp");
+        std::fs::write(&tmp_path, &gz_bytes)
+            .map_err(|e| format!("写入同步包文件失败: {e}"))?;
+        if save_path.exists() {
+            let _ = std::fs::remove_file(&save_path);
+        }
+        std::fs::rename(&tmp_path, &save_path)
+            .map_err(|e| format!("保存同步包文件失败: {e}"))?;
+
+        Ok(ExportSyncPackageFileResult {
+            canceled: false,
+            path: Some(save_path.to_string_lossy().to_string()),
+            filename,
+            size_bytes,
+            summary,
+        })
+    }
+}
+
+#[tauri::command]
+fn export_sync_package_base64(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: Option<ExportSyncPackageInput>,
+) -> Result<ExportSyncPackageBytesResult, String> {
+    let input = input.unwrap_or_default();
+    let version = app.package_info().version.to_string();
+    let (filename, gz_bytes, summary) = {
+        let guard = state.storage.lock().unwrap();
+        sync::build_sync_package_gz(
+            &guard,
+            &version,
+            input.include_translation_config.unwrap_or(true),
+            input.preferences_json,
+        )?
+    };
+    let size_bytes = gz_bytes.len();
+    let base64 = tts::encode_base64(&gz_bytes);
+    Ok(ExportSyncPackageBytesResult {
+        filename,
+        base64,
+        size_bytes,
+        summary,
+    })
+}
+
+#[tauri::command]
+fn import_sync_package_base64(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: ImportSyncPackageInput,
+) -> Result<SyncExchangeReport, String> {
+    let raw = sync::decode_base64(&input.base64)?;
+    sync::import_sync_package_bytes(Some(&app), &state.storage, &raw, &input.mode)
+}
+
+#[tauri::command]
 fn get_translation_cache(state: State<'_, AppState>) -> serde_json::Value {
     state.storage.lock().unwrap().read_translation_cache()
 }
@@ -843,6 +960,9 @@ pub fn run() {
             update_sync_server_options,
             probe_sync_peer,
             sync_with_peer,
+            export_sync_package_file,
+            export_sync_package_base64,
+            import_sync_package_base64,
             get_translation_cache,
             save_translation_cache,
             get_quiz_progress,

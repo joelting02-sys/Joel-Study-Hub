@@ -451,3 +451,28 @@ export interface SyncExchangeReport {
   preferencesJson?: Partial<AppPreferences>;
   summary: string;
 }
+
+export interface ExportSyncPackageInput {
+  includeTranslationConfig?: boolean;
+  preferencesJson?: AppPreferences;
+}
+
+export interface ExportSyncPackageFileResult {
+  canceled: boolean;
+  path?: string;
+  filename: string;
+  sizeBytes: number;
+  summary: string;
+}
+
+export interface ExportSyncPackageBytesResult {
+  filename: string;
+  base64: string;
+  sizeBytes: number;
+  summary: string;
+}
+
+export interface ImportSyncPackageInput {
+  base64: string;
+  mode: SyncMode;
+}

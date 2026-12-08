@@ -106,6 +106,168 @@ pub fn gzip_decompress(bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+
+    let cleaned: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if cleaned.is_empty() {
+        return Ok(Vec::new());
+    }
+    if cleaned.len() % 4 != 0 {
+        return Err("无效的 Base64 数据长度".to_string());
+    }
+
+    let mut out = Vec::with_capacity(cleaned.len() / 4 * 3);
+    for (idx, chunk) in cleaned.chunks_exact(4).enumerate() {
+        let is_last = idx == cleaned.len() / 4 - 1;
+        let a = val(chunk[0]).ok_or_else(|| "Base64 包含非法字符".to_string())?;
+        let b = val(chunk[1]).ok_or_else(|| "Base64 包含非法字符".to_string())?;
+        let pad2 = chunk[2] == b'=';
+        let pad3 = chunk[3] == b'=';
+        if (pad2 && !pad3) || ((pad2 || pad3) && !is_last) {
+            return Err("无效的 Base64 填充".to_string());
+        }
+        let c = if pad2 {
+            0
+        } else {
+            val(chunk[2]).ok_or_else(|| "Base64 包含非法字符".to_string())?
+        };
+        let d = if pad3 {
+            0
+        } else {
+            val(chunk[3]).ok_or_else(|| "Base64 包含非法字符".to_string())?
+        };
+
+        out.push((a << 2) | (b >> 4));
+        if !pad2 {
+            out.push((b << 4) | (c >> 2));
+        }
+        if !pad3 {
+            out.push((c << 6) | d);
+        }
+    }
+    Ok(out)
+}
+
+pub fn build_sync_package_gz(
+    storage: &StudyHubStorage,
+    app_version: &str,
+    include_translation_config: bool,
+    preferences_json: Option<Value>,
+) -> Result<(String, Vec<u8>, String), String> {
+    let bundle = build_local_bundle(
+        storage,
+        app_version,
+        None,
+        include_translation_config,
+        preferences_json,
+    );
+    let summary = format!(
+        "含 {} 套测验、{} 套闪卡、{} 个生词、{} 条成绩{}",
+        bundle.quizzes.len(),
+        bundle.flashcards.len(),
+        bundle.vocab.words.len(),
+        bundle.results.len(),
+        if bundle.translation_config.is_some() {
+            "及 AI 翻译配置"
+        } else {
+            ""
+        }
+    );
+    let json_bytes =
+        serde_json::to_vec(&bundle).map_err(|e| format!("序列化同步包失败: {e}"))?;
+    let gz_bytes = gzip_compress(&json_bytes)?;
+    let filename = format!("StudyHub-Sync-{}.studyhub.gz", Utc::now().format("%Y%m%d-%H%M"));
+    Ok((filename, gz_bytes, summary))
+}
+
+pub fn import_sync_package_bytes(
+    app: Option<&AppHandle>,
+    storage: &Arc<Mutex<StudyHubStorage>>,
+    raw_bytes: &[u8],
+    mode_input: &str,
+) -> Result<SyncExchangeReport, String> {
+    const MAX_PACKAGE_BYTES: usize = 120 * 1024 * 1024;
+    if raw_bytes.is_empty() {
+        return Err("同步包文件为空".to_string());
+    }
+    if raw_bytes.len() > MAX_PACKAGE_BYTES {
+        return Err("同步包文件过大（超过 120 MB）".to_string());
+    }
+
+    let json_bytes = if raw_bytes.len() >= 2 && raw_bytes[0] == 0x1f && raw_bytes[1] == 0x8b {
+        gzip_decompress(raw_bytes)?
+    } else {
+        raw_bytes.to_vec()
+    };
+
+    let bundle: SyncBundle = serde_json::from_slice(&json_bytes).map_err(|_| {
+        "所选文件不是有效的 StudyHub 同步包（请确认选择的是 .studyhub.gz 文件）".to_string()
+    })?;
+
+    let mode = if mode_input.trim() == "pull_only" {
+        "pull_only".to_string()
+    } else {
+        "merge".to_string()
+    };
+
+    let stats = {
+        let mut guard = storage.lock().unwrap();
+        apply_sync_bundle(&mut guard, &bundle, &mode, true)?
+    };
+
+    let summary = format!(
+        "已同步 {} 套测验、{} 套闪卡、{} 个生词、{} 条成绩{}",
+        stats.quizzes_count,
+        stats.flashcards_count,
+        stats.vocab_count,
+        stats.results_count,
+        if stats.translation_config_synced {
+            "（含 AI 翻译配置）"
+        } else {
+            ""
+        }
+    );
+
+    if let Some(handle) = app {
+        let _ = handle.emit(
+            "studyhub:event",
+            StorageChangeEvent {
+                event_type: "sync_completed".to_string(),
+                message: Some(summary.clone()),
+                added_count: None,
+            },
+        );
+    }
+
+    Ok(SyncExchangeReport {
+        mode,
+        peer_device: bundle.device_name,
+        quizzes_count: stats.quizzes_count,
+        flashcards_count: stats.flashcards_count,
+        vocab_count: stats.vocab_count,
+        results_count: stats.results_count,
+        dict_files_synced: stats.dict_files_synced,
+        translation_cache_entries: stats.translation_cache_entries,
+        page_analysis_entries: stats.page_analysis_entries,
+        translation_config_synced: stats.translation_config_synced,
+        preferences_json: bundle.preferences,
+        summary,
+    })
+}
+
 fn device_display_name() -> String {
     if let Ok(name) = std::env::var("COMPUTERNAME") {
         let trimmed = name.trim();
@@ -902,6 +1064,11 @@ mod desktop_server {
             || (o[0] == 172 && (16..=31).contains(&o[1]))
     }
 
+    fn is_tailscale_cgnat_v4(ip: Ipv4Addr) -> bool {
+        let o = ip.octets();
+        o[0] == 100 && (64..=127).contains(&o[1])
+    }
+
     pub fn discover_lan_ips() -> Vec<NetworkInterfaceIp> {
         let default_ip = detect_default_route_ipv4();
         let mut seen = HashSet::new();
@@ -921,18 +1088,20 @@ mod desktop_server {
                 }
                 let is_default = default_ip == Some(v4);
                 let lower_name = name.to_lowercase();
+                let is_tailscale = lower_name.contains("tailscale") || is_tailscale_cgnat_v4(v4);
                 let is_virtual = lower_name.contains("vethernet")
                     || lower_name.contains("vmware")
                     || lower_name.contains("virtualbox")
                     || lower_name.contains("hyper-v")
                     || lower_name.contains("wsl")
                     || lower_name.contains("docker")
-                    || lower_name.contains("tailscale")
                     || lower_name.contains("zerotier")
                     || lower_name.contains("clash")
                     || lower_name.contains("tun");
                 let rank = if is_default {
                     0
+                } else if is_tailscale {
+                    1
                 } else if !is_virtual && is_private_lan_v4(v4) {
                     1
                 } else if is_private_lan_v4(v4) {
@@ -979,6 +1148,7 @@ mod desktop_server {
     struct ActiveSyncServer {
         server: Arc<Server>,
         stop_flag: Arc<AtomicBool>,
+        worker_handle: Option<std::thread::JoinHandle<()>>,
         info: SyncServerInfo,
         include_translation_config: bool,
         preferences_json: Option<Value>,
@@ -1023,9 +1193,20 @@ mod desktop_server {
                 let mut guard = self.active.lock().unwrap();
                 guard.take()
             };
-            if let Some(s) = taken {
+            if let Some(mut s) = taken {
+                let port = s.info.port;
                 s.stop_flag.store(true, Ordering::SeqCst);
                 s.server.unblock();
+                let worker = s.worker_handle.take();
+                drop(s);
+                if let Some(handle) = worker {
+                    let _ = handle.join();
+                }
+                // Wake tiny_http's internal accept() thread so it immediately releases the OS socket
+                let _ = std::net::TcpStream::connect_timeout(
+                    &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                    Duration::from_millis(120),
+                );
             }
             let info = SyncServerInfo::default();
             if let Some(handle) = app {
@@ -1097,27 +1278,13 @@ mod desktop_server {
             };
 
             let stop_flag = Arc::new(AtomicBool::new(false));
-            {
-                let mut guard = self.active.lock().unwrap();
-                *guard = Some(ActiveSyncServer {
-                    server: Arc::clone(&server),
-                    stop_flag: Arc::clone(&stop_flag),
-                    info: info.clone(),
-                    include_translation_config,
-                    preferences_json: input.preferences_json,
-                });
-            }
-
-            if let Some(handle) = &app {
-                let _ = handle.emit("studyhub:sync-status", &info);
-            }
-
             let manager_ref = Arc::clone(self);
             let server_ref = Arc::clone(&server);
             let stop_ref = Arc::clone(&stop_flag);
             let started_at = std::time::Instant::now();
+            let app_clone = app.clone();
 
-            std::thread::spawn(move || {
+            let worker_handle = std::thread::spawn(move || {
                 while !stop_ref.load(Ordering::SeqCst) {
                     if started_at.elapsed() > Duration::from_secs(30 * 60) {
                         break;
@@ -1129,7 +1296,7 @@ mod desktop_server {
                                 &manager_ref,
                                 &storage,
                                 &app_version,
-                                app.as_ref(),
+                                app_clone.as_ref(),
                             );
                         }
                         Ok(None) => continue,
@@ -1143,11 +1310,27 @@ mod desktop_server {
                     .unwrap_or(false)
                 {
                     *guard = None;
-                    if let Some(handle) = &app {
+                    if let Some(handle) = &app_clone {
                         let _ = handle.emit("studyhub:sync-status", SyncServerInfo::default());
                     }
                 }
             });
+
+            {
+                let mut guard = self.active.lock().unwrap();
+                *guard = Some(ActiveSyncServer {
+                    server: Arc::clone(&server),
+                    stop_flag: Arc::clone(&stop_flag),
+                    worker_handle: Some(worker_handle),
+                    info: info.clone(),
+                    include_translation_config,
+                    preferences_json: input.preferences_json,
+                });
+            }
+
+            if let Some(handle) = &app {
+                let _ = handle.emit("studyhub:sync-status", &info);
+            }
 
             Ok(info)
         }
@@ -1784,5 +1967,93 @@ mod tests {
 
         mgr.stop(None);
         assert!(!mgr.get_status().running);
+    }
+
+    #[test]
+    fn sync_package_base64_export_import_roundtrip() {
+        let pc_tmp = tempdir().unwrap();
+        let phone_tmp = tempdir().unwrap();
+
+        let mut pc_store = StudyHubStorage::new_with_dir(
+            pc_tmp.path().join("StudyHub"),
+            pc_tmp.path().join("config.json"),
+        );
+        let phone_store = StudyHubStorage::new_with_dir(
+            phone_tmp.path().join("StudyHub"),
+            phone_tmp.path().join("config.json"),
+        );
+
+        pc_store
+            .add_vocab(&crate::models::AddVocabInput {
+                word: "packet".to_string(),
+                meaning_zh: "数据包".to_string(),
+                phonetic: None,
+                pos: None,
+                context: None,
+                source: None,
+                subject: Some("ICT".to_string()),
+                ai_cache: None,
+            })
+            .unwrap();
+        import_translation_config_value(
+            pc_store.config_path(),
+            &json!({
+                "baseUrl": "https://api.example.com/v1",
+                "apiKey": "sk-pkg-test",
+                "model": "gpt-4o-mini"
+            }),
+        )
+        .unwrap();
+
+        let (filename, gz_bytes, summary) = build_sync_package_gz(
+            &pc_store,
+            "1.6.3",
+            true,
+            Some(json!({ "theme": "dark" })),
+        )
+        .unwrap();
+        assert!(filename.ends_with(".studyhub.gz"));
+        assert!(summary.contains("1 个生词"));
+
+        let b64 = crate::tts::encode_base64(&gz_bytes);
+        let decoded = decode_base64(&format!("  {b64}\n")).unwrap();
+        assert_eq!(decoded, gz_bytes);
+
+        let phone_arc = Arc::new(Mutex::new(phone_store));
+        let report = import_sync_package_bytes(None, &phone_arc, &decoded, "merge").unwrap();
+        assert_eq!(report.vocab_count, 1);
+        assert!(report.translation_config_synced);
+        assert_eq!(report.preferences_json.unwrap()["theme"], "dark");
+
+        // Invalid payload must return a friendly error
+        assert!(import_sync_package_bytes(None, &phone_arc, b"not-a-package", "merge").is_err());
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn stop_releases_listening_port_without_zombie_socket() {
+        let tmp = tempdir().unwrap();
+        let store = Arc::new(Mutex::new(StudyHubStorage::new_with_dir(
+            tmp.path().join("StudyHub"),
+            tmp.path().join("config.json"),
+        )));
+        let mgr = Arc::new(SyncServerManager::new());
+
+        let info = mgr
+            .start(None, Arc::clone(&store), "1.6.3".to_string(), StartSyncServerInput::default())
+            .unwrap();
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], info.port));
+        assert!(std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok());
+
+        mgr.stop(None);
+        assert!(!mgr.get_status().running);
+        assert!(std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_err());
+
+        // Starting again cleanly binds without leaking a dead socket
+        let info2 = mgr
+            .start(None, Arc::clone(&store), "1.6.3".to_string(), StartSyncServerInput::default())
+            .unwrap();
+        assert!(info2.running);
+        mgr.stop(None);
     }
 }

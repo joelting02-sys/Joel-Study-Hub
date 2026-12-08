@@ -280,6 +280,9 @@ test('Android QR scanner and LAN sync contracts avoid crashing barcode plugin an
 
   assert.doesNotMatch(cargoToml, /tauri-plugin-barcode-scanner/);
   assert.match(syncRs, /\.no_proxy\(\)/);
+  assert.match(syncRs, /build_sync_package_gz/);
+  assert.match(syncRs, /import_sync_package_bytes/);
+  assert.match(syncRs, /TcpStream::connect_timeout/);
   assert.match(releaseYml, /\$\{usesCleartextTraffic\}/);
   assert.match(releaseYml, /android\.media\.action\.IMAGE_CAPTURE/);
 });
