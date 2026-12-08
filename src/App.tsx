@@ -14,7 +14,6 @@ import {
   Layers,
   Library,
   Loader2,
-  Menu,
   Moon,
   MousePointerClick,
   RotateCw,
@@ -193,7 +192,6 @@ function loadPreferences(): AppPreferences {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('quiz');
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [isQuizSessionActive, setIsQuizSessionActive] = useState(false);
 
   const [preferences, setPreferences] = useState<AppPreferences>(loadPreferences);
@@ -1274,14 +1272,12 @@ export default function App() {
       setIsQuizSessionActive(false);
     }
     setActiveLookup(null);
-    setMobileNavOpen(false);
   };
 
   const lockQuizViewport =
     activeTab === 'quiz' &&
     isQuizSessionActive &&
     preferences.quizLayoutMode === 'fill' &&
-    !isCompactViewport &&
     !loading;
 
   const handleWordClickStable = useCallback(
@@ -1474,78 +1470,52 @@ export default function App() {
       <PageAnalysisContext.Provider value={pageAnalysisContextValue}>
         <div
           className={`flex bg-slate-50 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100 ${
-            lockQuizViewport ? 'h-screen overflow-hidden' : 'min-h-screen'
+            lockQuizViewport ? 'h-[100dvh] overflow-hidden lg:h-screen' : 'min-h-screen'
           }`}
         >
-      {/* 移动端顶部导航栏 */}
-      <header className="safe-top fixed inset-x-0 top-0 z-30 flex min-h-14 items-center justify-between border-b border-slate-200 bg-white px-4 lg:hidden dark:border-slate-800 dark:bg-[#0F172A]">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            aria-label="打开导航菜单"
-            onClick={() => setMobileNavOpen(true)}
-            className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            <Menu className="h-5 w-5" />
-          </button>
-          <span className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap dark:text-slate-50">
+      {/* 移动端顶部极简标题栏（进入测验作答时隐藏以留出全屏空间） */}
+      {!(activeTab === 'quiz' && isQuizSessionActive) && (
+        <header className="safe-top fixed inset-x-0 top-0 z-30 flex min-h-12 items-center justify-between border-b border-slate-200 bg-white/95 px-3 py-1.5 backdrop-blur-xs lg:hidden dark:border-slate-800 dark:bg-[#0F172A]/95">
+          <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap dark:text-slate-50">
             Joel Study Hub
           </span>
-        </div>
 
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => openSyncModal('lan')}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
-          >
-            {isMobileDevice ? <Camera className="h-3.5 w-3.5" /> : <Smartphone className="h-3.5 w-3.5" />}
-            <span>同步</span>
-          </button>
-          <button
-            type="button"
-            aria-label={preferences.theme === 'dark' ? '切换浅色模式' : '切换深色模式'}
-            onClick={() =>
-              updatePreferences({ theme: preferences.theme === 'dark' ? 'light' : 'dark' })
-            }
-            className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            {preferences.theme === 'dark' ? (
-              <Sun className="h-5 w-5" />
-            ) : (
-              <Moon className="h-5 w-5" />
-            )}
-          </button>
-        </div>
-      </header>
-
-      {/* 移动端侧栏遮罩 */}
-      {mobileNavOpen && (
-        <div
-          className="fixed inset-0 z-40 bg-slate-900/40 lg:hidden"
-          onClick={() => setMobileNavOpen(false)}
-        />
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => openSyncModal('lan')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
+            >
+              {isMobileDevice ? <Camera className="h-3.5 w-3.5" /> : <Smartphone className="h-3.5 w-3.5" />}
+              <span>同步</span>
+            </button>
+            <button
+              type="button"
+              aria-label={preferences.theme === 'dark' ? '切换浅色模式' : '切换深色模式'}
+              onClick={() =>
+                updatePreferences({ theme: preferences.theme === 'dark' ? 'light' : 'dark' })
+              }
+              className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              {preferences.theme === 'dark' ? (
+                <Sun className="h-4 w-4" />
+              ) : (
+                <Moon className="h-4 w-4" />
+              )}
+            </button>
+          </div>
+        </header>
       )}
 
-      {/* 左侧主导航栏 */}
+      {/* 桌面端左侧主导航栏（移动端仅保留底部导航，不再弹出左侧抽屉） */}
       <aside
         aria-label="主导航"
-        className={`fixed inset-y-0 left-0 z-50 flex w-60 shrink-0 flex-col border-r border-slate-200 bg-white transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 dark:border-slate-800 dark:bg-[#0F172A] ${
-          mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
+        className="hidden lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-60 lg:shrink-0 lg:flex-col lg:border-r lg:border-slate-200 lg:bg-white dark:lg:border-slate-800 dark:lg:bg-[#0F172A]"
       >
         <div className="flex h-16 items-center justify-between border-b border-slate-200 px-5 dark:border-slate-800">
           <span className="text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap dark:text-slate-50">
             Joel Study Hub
           </span>
-          <button
-            type="button"
-            aria-label="关闭导航菜单"
-            onClick={() => setMobileNavOpen(false)}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 lg:hidden dark:hover:bg-slate-800 dark:hover:text-slate-200"
-          >
-            <X className="h-5 w-5" />
-          </button>
         </div>
 
         <nav className="flex-1 space-y-1 p-3">
@@ -1591,10 +1561,7 @@ export default function App() {
         <div className="space-y-1 border-t border-slate-200 p-3 dark:border-slate-800">
           <button
             type="button"
-            onClick={() => {
-              setMobileNavOpen(false);
-              openSyncModal('lan');
-            }}
+            onClick={() => openSyncModal('lan')}
             className="flex w-full items-center justify-between rounded-lg px-3.5 py-2.5 text-sm font-medium text-blue-700 transition-colors hover:bg-blue-50 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-blue-300 dark:hover:bg-blue-950/50"
           >
             <span className="flex items-center gap-3">
@@ -1651,8 +1618,8 @@ export default function App() {
       <main
         className={`min-w-0 flex-1 ${
           lockQuizViewport
-            ? 'flex h-screen flex-col overflow-hidden px-4 pt-16 pb-3 sm:px-6 lg:px-6 lg:pt-4 lg:pb-4'
-            : 'px-4 pt-20 pb-24 sm:px-8 lg:px-10 lg:pt-8 lg:pb-16'
+            ? 'safe-top safe-bottom flex h-[100dvh] flex-col overflow-hidden px-2.5 pt-2 pb-2 sm:px-6 lg:h-screen lg:px-6 lg:pt-4 lg:pb-4'
+            : 'px-3 pt-15 pb-20 sm:px-6 sm:pt-18 lg:px-10 lg:pt-8 lg:pb-16'
         }`}
       >
         {isMobileDevice &&
@@ -1744,6 +1711,7 @@ export default function App() {
                 quizLayoutMode={preferences.quizLayoutMode}
                 quizShowPhraseUnderline={preferences.quizShowPhraseUnderline}
                 quizShowVocabHighlight={preferences.quizShowVocabHighlight}
+                isCompactViewport={isCompactViewport}
                 onActiveQuizSessionChange={setIsQuizSessionActive}
                 onUpdatePreferences={updatePreferences}
                 isPopoverOpen={Boolean(activeLookup) || isUpdateModalOpen}

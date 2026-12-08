@@ -1,6 +1,7 @@
 use crate::models::{
     NetworkInterfaceIp, ProbeSyncPeerInput, StartSyncServerInput, StorageChangeEvent,
-    SyncExchangeReport, SyncPeerInfo, SyncServerInfo, SyncWithPeerInput, VocabEntry, VocabFile,
+    SyncExchangeReport, SyncPeerHint, SyncPeerInfo, SyncServerInfo, SyncWithPeerInput, VocabEntry,
+    VocabFile,
 };
 use crate::storage::StudyHubStorage;
 use crate::translator::{export_translation_config_value, import_translation_config_value};
@@ -58,6 +59,8 @@ pub struct SyncBundle {
     pub translation_config: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferences: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_peer_hint: Option<SyncPeerHint>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -264,6 +267,7 @@ pub fn import_sync_package_bytes(
         page_analysis_entries: stats.page_analysis_entries,
         translation_config_synced: stats.translation_config_synced,
         preferences_json: bundle.preferences,
+        sync_peer_hint: bundle.sync_peer_hint,
         summary,
     })
 }
@@ -322,6 +326,90 @@ pub fn local_dict_hashes(storage: &StudyHubStorage) -> HashMap<String, String> {
     map
 }
 
+fn format_http_host_url(ip: &str, port: u16) -> String {
+    let trimmed = ip.trim();
+    if trimmed.contains(':') && !trimmed.starts_with('[') {
+        format!("http://[{trimmed}]:{port}")
+    } else {
+        format!("http://{trimmed}:{port}")
+    }
+}
+
+pub fn load_or_create_sync_credentials(config_path: &std::path::Path, rotate: bool) -> (String, String) {
+    let mut root: Value = std::fs::read_to_string(config_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| json!({}));
+
+    if !rotate {
+        if let Some(gw) = root.get("syncGateway").and_then(|v| v.as_object()) {
+            let tok = gw
+                .get("token")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            let code = gw
+                .get("pairCode")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            if !tok.is_empty() && code.len() == 6 && code.chars().all(|c| c.is_ascii_digit()) {
+                return (tok.to_string(), code.to_string());
+            }
+        }
+    }
+
+    let token = Uuid::new_v4().simple().to_string();
+    let raw_num = u32::from_le_bytes(
+        Uuid::new_v4().as_bytes()[0..4]
+            .try_into()
+            .unwrap_or([1, 2, 3, 4]),
+    );
+    let pair_code = format!("{:06}", raw_num % 1_000_000);
+
+    if let Some(obj) = root.as_object_mut() {
+        obj.insert(
+            "syncGateway".to_string(),
+            json!({
+                "token": token,
+                "pairCode": pair_code,
+                "updatedAt": Utc::now().to_rfc3339(),
+            }),
+        );
+        if let Ok(serialized) = serde_json::to_string_pretty(&root) {
+            let _ = crate::storage::atomic_write_file(config_path, &serialized);
+        }
+    }
+
+    (token, pair_code)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn build_desktop_peer_hint(config_path: &std::path::Path, port: u16) -> Option<SyncPeerHint> {
+    let (token, pair_code) = load_or_create_sync_credentials(config_path, false);
+    let ips = desktop_server::discover_lan_ips();
+    let candidate_urls: Vec<String> = ips
+        .iter()
+        .map(|item| format_http_host_url(&item.ip, port))
+        .collect();
+    let base_url = candidate_urls
+        .first()
+        .cloned()
+        .unwrap_or_else(|| format!("http://127.0.0.1:{port}"));
+    Some(SyncPeerHint {
+        base_url,
+        candidate_urls,
+        pair_code,
+        token,
+    })
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn build_desktop_peer_hint(_config_path: &std::path::Path, _port: u16) -> Option<SyncPeerHint> {
+    None
+}
+
 pub fn build_local_bundle(
     storage: &StudyHubStorage,
     app_version: &str,
@@ -342,6 +430,7 @@ pub fn build_local_bundle(
     } else {
         None
     };
+    let sync_peer_hint = build_desktop_peer_hint(storage.config_path(), 47821);
 
     SyncBundle {
         protocol_version: 1,
@@ -359,6 +448,7 @@ pub fn build_local_bundle(
         page_analysis_cache,
         translation_config,
         preferences,
+        sync_peer_hint,
     }
 }
 
@@ -929,6 +1019,7 @@ pub async fn sync_with_peer_impl(
                 page_analysis_cache: json!({ "version": 1, "entries": {} }),
                 translation_config: None,
                 preferences: input.preferences_json.clone(),
+                sync_peer_hint: None,
             }
         } else {
             build_local_bundle(
@@ -1031,6 +1122,7 @@ pub async fn sync_with_peer_impl(
         page_analysis_entries: stats.page_analysis_entries,
         translation_config_synced: stats.translation_config_synced,
         preferences_json: remote_bundle.preferences,
+        sync_peer_hint: remote_bundle.sync_peer_hint,
         summary,
     })
 }
@@ -1076,47 +1168,74 @@ mod desktop_server {
 
         if let Ok(ifas) = local_ip_address::list_afinet_netifas() {
             for (name, ip) in ifas {
-                let IpAddr::V4(v4) = ip else {
-                    continue;
-                };
-                if v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() {
-                    continue;
+                match ip {
+                    IpAddr::V4(v4) => {
+                        if v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() {
+                            continue;
+                        }
+                        let ip_str = v4.to_string();
+                        if !seen.insert(ip_str.clone()) {
+                            continue;
+                        }
+                        let is_default = default_ip == Some(v4);
+                        let lower_name = name.to_lowercase();
+                        let is_tailscale =
+                            lower_name.contains("tailscale") || is_tailscale_cgnat_v4(v4);
+                        let is_virtual = lower_name.contains("vethernet")
+                            || lower_name.contains("vmware")
+                            || lower_name.contains("virtualbox")
+                            || lower_name.contains("hyper-v")
+                            || lower_name.contains("wsl")
+                            || lower_name.contains("docker")
+                            || lower_name.contains("zerotier")
+                            || lower_name.contains("clash")
+                            || lower_name.contains("tun");
+                        let rank = if is_default {
+                            0
+                        } else if is_tailscale {
+                            1
+                        } else if !is_virtual && is_private_lan_v4(v4) {
+                            1
+                        } else if is_private_lan_v4(v4) {
+                            2
+                        } else {
+                            3
+                        };
+                        items.push((
+                            rank,
+                            NetworkInterfaceIp {
+                                name,
+                                ip: ip_str,
+                                recommended: is_default,
+                            },
+                        ));
+                    }
+                    IpAddr::V6(v6) => {
+                        let segs = v6.segments();
+                        let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
+                        let is_teredo = segs[0] == 0x2001 && segs[1] == 0x0000;
+                        if v6.is_loopback()
+                            || v6.is_unspecified()
+                            || v6.is_multicast()
+                            || is_link_local
+                            || is_teredo
+                        {
+                            continue;
+                        }
+                        let ip_str = v6.to_string();
+                        if !seen.insert(ip_str.clone()) {
+                            continue;
+                        }
+                        items.push((
+                            3,
+                            NetworkInterfaceIp {
+                                name: format!("{name} (IPv6)"),
+                                ip: ip_str,
+                                recommended: false,
+                            },
+                        ));
+                    }
                 }
-                let ip_str = v4.to_string();
-                if !seen.insert(ip_str.clone()) {
-                    continue;
-                }
-                let is_default = default_ip == Some(v4);
-                let lower_name = name.to_lowercase();
-                let is_tailscale = lower_name.contains("tailscale") || is_tailscale_cgnat_v4(v4);
-                let is_virtual = lower_name.contains("vethernet")
-                    || lower_name.contains("vmware")
-                    || lower_name.contains("virtualbox")
-                    || lower_name.contains("hyper-v")
-                    || lower_name.contains("wsl")
-                    || lower_name.contains("docker")
-                    || lower_name.contains("zerotier")
-                    || lower_name.contains("clash")
-                    || lower_name.contains("tun");
-                let rank = if is_default {
-                    0
-                } else if is_tailscale {
-                    1
-                } else if !is_virtual && is_private_lan_v4(v4) {
-                    1
-                } else if is_private_lan_v4(v4) {
-                    2
-                } else {
-                    3
-                };
-                items.push((
-                    rank,
-                    NetworkInterfaceIp {
-                        name,
-                        ip: ip_str,
-                        recommended: is_default,
-                    },
-                ));
             }
         }
 
@@ -1143,6 +1262,30 @@ mod desktop_server {
             }
         }
         out
+    }
+
+    fn bind_dual_stack_server(port: u16) -> Result<Server, String> {
+        let try_v6 = (|| -> Result<Server, String> {
+            let sock = socket2::Socket::new(
+                socket2::Domain::IPV6,
+                socket2::Type::STREAM,
+                Some(socket2::Protocol::TCP),
+            )
+            .map_err(|e| e.to_string())?;
+            sock.set_only_v6(false).map_err(|e| e.to_string())?;
+            let _ = sock.set_reuse_address(true);
+            let addr = std::net::SocketAddrV6::new(std::net::Ipv6Addr::UNSPECIFIED, port, 0, 0);
+            sock.bind(&socket2::SockAddr::from(addr))
+                .map_err(|e| e.to_string())?;
+            sock.listen(128).map_err(|e| e.to_string())?;
+            let listener: std::net::TcpListener = sock.into();
+            Server::from_listener(listener, None).map_err(|e| e.to_string())
+        })();
+
+        match try_v6 {
+            Ok(srv) => Ok(srv),
+            Err(_) => Server::http(format!("0.0.0.0:{port}")).map_err(|e| e.to_string()),
+        }
     }
 
     struct ActiveSyncServer {
@@ -1207,6 +1350,10 @@ mod desktop_server {
                     &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
                     Duration::from_millis(120),
                 );
+                let _ = std::net::TcpStream::connect_timeout(
+                    &std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port)),
+                    Duration::from_millis(120),
+                );
             }
             let info = SyncServerInfo::default();
             if let Some(handle) = app {
@@ -1222,7 +1369,10 @@ mod desktop_server {
             app_version: String,
             input: StartSyncServerInput,
         ) -> Result<SyncServerInfo, String> {
-            {
+            let rotate = input.rotate_credentials.unwrap_or(false);
+            if rotate {
+                self.stop(app.as_ref());
+            } else {
                 let mut guard = self.active.lock().unwrap();
                 if let Some(existing) = guard.as_mut() {
                     if let Some(inc) = input.include_translation_config {
@@ -1243,8 +1393,8 @@ mod desktop_server {
                 .unwrap_or_else(|| "127.0.0.1".to_string());
 
             let server = Arc::new(
-                Server::http(format!("0.0.0.0:{DEFAULT_SYNC_PORT}"))
-                    .or_else(|_| Server::http("0.0.0.0:0"))
+                bind_dual_stack_server(DEFAULT_SYNC_PORT)
+                    .or_else(|_| bind_dual_stack_server(0))
                     .map_err(|e| format!("启动局域网同步服务失败: {e}"))?,
             );
             let port = server
@@ -1253,15 +1403,12 @@ mod desktop_server {
                 .map(|a| a.port())
                 .ok_or_else(|| "无法获取同步服务端口".to_string())?;
 
-            let token = Uuid::new_v4().simple().to_string();
-            let raw_num = u32::from_le_bytes(
-                Uuid::new_v4().as_bytes()[0..4]
-                    .try_into()
-                    .unwrap_or([1, 2, 3, 4]),
-            );
-            let pair_code = format!("{:06}", raw_num % 1_000_000);
+            let (token, pair_code) = {
+                let guard = storage.lock().unwrap();
+                load_or_create_sync_credentials(guard.config_path(), rotate)
+            };
             let include_translation_config = input.include_translation_config.unwrap_or(true);
-            let sync_url = format!("http://{primary_ip}:{port}/sync?token={token}");
+            let sync_url = format!("{}/sync?token={token}", format_http_host_url(&primary_ip, port));
 
             let info = SyncServerInfo {
                 running: true,
@@ -1281,14 +1428,10 @@ mod desktop_server {
             let manager_ref = Arc::clone(self);
             let server_ref = Arc::clone(&server);
             let stop_ref = Arc::clone(&stop_flag);
-            let started_at = std::time::Instant::now();
             let app_clone = app.clone();
 
             let worker_handle = std::thread::spawn(move || {
                 while !stop_ref.load(Ordering::SeqCst) {
-                    if started_at.elapsed() > Duration::from_secs(30 * 60) {
-                        break;
-                    }
                     match server_ref.recv_timeout(Duration::from_millis(500)) {
                         Ok(Some(req)) => {
                             handle_http_request(
@@ -1355,7 +1498,15 @@ mod desktop_server {
     }
 
     fn is_authorized(req: &tiny_http::Request, token: &str, pair_code: &str) -> bool {
+        let bearer = header_value(req, "Authorization").and_then(|v| {
+            let trimmed = v.trim();
+            trimmed
+                .strip_prefix("Bearer ")
+                .or_else(|| trimmed.strip_prefix("bearer "))
+                .map(|s| s.trim().to_string())
+        });
         let candidate = header_value(req, "X-Sync-Token")
+            .or(bearer)
             .or_else(|| extract_query_param(req.url(), "token"))
             .or_else(|| extract_query_param(req.url(), "code"));
         match candidate {
@@ -1364,6 +1515,24 @@ mod desktop_server {
                 !trimmed.is_empty() && (trimmed == token || trimmed == pair_code)
             }
             None => false,
+        }
+    }
+
+    fn apply_cors_headers<R: std::io::Read>(resp: &mut Response<R>) {
+        if let Ok(h) = Header::from_bytes("Access-Control-Allow-Origin", "*") {
+            resp.add_header(h);
+        }
+        if let Ok(h) = Header::from_bytes("Access-Control-Allow-Methods", "GET, POST, OPTIONS") {
+            resp.add_header(h);
+        }
+        if let Ok(h) = Header::from_bytes(
+            "Access-Control-Allow-Headers",
+            "X-Sync-Token, Authorization, Content-Type, Content-Encoding, Accept-Encoding",
+        ) {
+            resp.add_header(h);
+        }
+        if let Ok(h) = Header::from_bytes("Access-Control-Allow-Private-Network", "true") {
+            resp.add_header(h);
         }
     }
 
@@ -1377,6 +1546,7 @@ mod desktop_server {
                 resp.add_header(h);
             }
         }
+        apply_cors_headers(&mut resp);
         resp
     }
 
@@ -1417,6 +1587,16 @@ mod desktop_server {
         app_version: &str,
         app: Option<&AppHandle>,
     ) {
+        if req.method() == &Method::Options {
+            let mut resp = Response::empty(StatusCode(204));
+            apply_cors_headers(&mut resp);
+            if let Ok(h) = Header::from_bytes("Access-Control-Max-Age", "86400") {
+                resp.add_header(h);
+            }
+            let _ = req.respond(resp);
+            return;
+        }
+
         let path = req.url().split('?').next().unwrap_or("/");
         let (token, pair_code, include_cfg, prefs, port, primary_ip) = {
             let guard = manager.active.lock().unwrap();
@@ -1491,6 +1671,7 @@ h1{{font-size:20px;margin:0 0 8px}}
             if let Ok(h) = Header::from_bytes("Content-Type", "text/html; charset=utf-8") {
                 resp.add_header(h);
             }
+            apply_cors_headers(&mut resp);
             let _ = req.respond(resp);
             return;
         }
@@ -1546,6 +1727,118 @@ h1{{font-size:20px;margin:0 0 8px}}
                     if let Ok(h) = Header::from_bytes("Cache-Control", "no-store") {
                         resp.add_header(h);
                     }
+                    apply_cors_headers(&mut resp);
+                    let _ = req.respond(resp);
+                }
+                Err(err) => {
+                    let _ = req.respond(json_response(
+                        500,
+                        json!({ "error": err }).to_string().into_bytes(),
+                        false,
+                    ));
+                }
+            }
+            return;
+        }
+
+        if req.method() == &Method::Post && path == "/api/sync/exchange-package" {
+            let mode = extract_query_param(req.url(), "mode")
+                .map(|m| if m.trim() == "pull_only" { "pull_only" } else { "merge" })
+                .unwrap_or("merge");
+            let mut raw_body = Vec::new();
+            if let Err(err) = req.as_reader().read_to_end(&mut raw_body) {
+                let _ = req.respond(json_response(
+                    400,
+                    json!({ "error": format!("读取请求体失败: {err}") }).to_string().into_bytes(),
+                    false,
+                ));
+                return;
+            }
+
+            let mut peer_name = "Android 手机".to_string();
+            let pkg = {
+                let mut guard = storage.lock().unwrap();
+                if mode != "pull_only" && !raw_body.is_empty() {
+                    let json_bytes = if raw_body.len() >= 2 && raw_body[0] == 0x1f && raw_body[1] == 0x8b {
+                        match gzip_decompress(&raw_body) {
+                            Ok(b) => b,
+                            Err(err) => {
+                                let _ = req.respond(json_response(
+                                    400,
+                                    json!({ "error": err }).to_string().into_bytes(),
+                                    false,
+                                ));
+                                return;
+                            }
+                        }
+                    } else {
+                        raw_body
+                    };
+                    let incoming_bundle: SyncBundle = match serde_json::from_slice(&json_bytes) {
+                        Ok(b) => b,
+                        Err(err) => {
+                            let _ = req.respond(json_response(
+                                400,
+                                json!({ "error": format!("无效的同步包格式: {err}") }).to_string().into_bytes(),
+                                false,
+                            ));
+                            return;
+                        }
+                    };
+                    peer_name = incoming_bundle.device_name.clone();
+                    if let Err(err) = apply_sync_bundle(&mut guard, &incoming_bundle, "merge", false) {
+                        let _ = req.respond(json_response(
+                            500,
+                            json!({ "error": err }).to_string().into_bytes(),
+                            false,
+                        ));
+                        return;
+                    }
+                }
+                build_sync_package_gz(&guard, app_version, include_cfg, prefs)
+            };
+
+            match pkg {
+                Ok((filename, gz_bytes, pkg_summary)) => {
+                    let summary = format!("已与 {peer_name} 完成同步（{pkg_summary}）");
+                    let updated_info = {
+                        let mut guard = manager.active.lock().unwrap();
+                        if let Some(active) = guard.as_mut() {
+                            active.info.synced_count += 1;
+                            active.info.last_client_sync_at = Some(Utc::now().to_rfc3339());
+                            active.info.last_summary = Some(summary.clone());
+                            Some(active.info.clone())
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(handle) = app {
+                        if let Some(info) = updated_info {
+                            let _ = handle.emit("studyhub:sync-status", &info);
+                        }
+                        let _ = handle.emit(
+                            "studyhub:event",
+                            StorageChangeEvent {
+                                event_type: "sync_completed".to_string(),
+                                message: Some(summary),
+                                added_count: None,
+                            },
+                        );
+                    }
+                    let mut resp = Response::from_data(gz_bytes).with_status_code(StatusCode(200));
+                    if let Ok(h) = Header::from_bytes("Content-Type", "application/gzip") {
+                        resp.add_header(h);
+                    }
+                    if let Ok(h) = Header::from_bytes(
+                        "Content-Disposition",
+                        format!("attachment; filename=\"{filename}\""),
+                    ) {
+                        resp.add_header(h);
+                    }
+                    if let Ok(h) = Header::from_bytes("Cache-Control", "no-store") {
+                        resp.add_header(h);
+                    }
+                    apply_cors_headers(&mut resp);
                     let _ = req.respond(resp);
                 }
                 Err(err) => {
@@ -2214,6 +2507,112 @@ mod tests {
             import_sync_package_bytes(None, &phone_arc, &pkg_bytes, "merge").unwrap();
         assert_eq!(report.vocab_count, 1);
 
+        mgr.stop(None);
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn exchange_package_cors_and_persistent_credentials() {
+        let _test_guard = TEST_SERVER_LOCK.lock().unwrap();
+        let pc_tmp = tempdir().unwrap();
+        let phone_tmp = tempdir().unwrap();
+
+        let mut pc_store = StudyHubStorage::new_with_dir(
+            pc_tmp.path().join("StudyHub"),
+            pc_tmp.path().join("config.json"),
+        );
+        pc_store
+            .add_vocab(&crate::models::AddVocabInput {
+                word: "gateway".to_string(),
+                meaning_zh: "网关".to_string(),
+                phonetic: None,
+                pos: None,
+                context: None,
+                source: None,
+                subject: Some("ICT".to_string()),
+                ai_cache: None,
+            })
+            .unwrap();
+        let mut phone_store = StudyHubStorage::new_with_dir(
+            phone_tmp.path().join("StudyHub"),
+            phone_tmp.path().join("config.json"),
+        );
+        phone_store
+            .add_vocab(&crate::models::AddVocabInput {
+                word: "handover".to_string(),
+                meaning_zh: "切换".to_string(),
+                phonetic: None,
+                pos: None,
+                context: None,
+                source: None,
+                subject: Some("ICT".to_string()),
+                ai_cache: None,
+            })
+            .unwrap();
+
+        let (_, mobile_gz, _) = build_sync_package_gz(&phone_store, "1.7.0", false, None).unwrap();
+        let pc_arc = Arc::new(Mutex::new(pc_store));
+        let phone_arc = Arc::new(Mutex::new(phone_store));
+
+        let mgr = Arc::new(SyncServerManager::new());
+        let info1 = mgr
+            .start(None, Arc::clone(&pc_arc), "1.7.0".to_string(), StartSyncServerInput::default())
+            .unwrap();
+
+        let (opt_status, cors_origin, resp_gz) = tauri::async_runtime::block_on(async {
+            let client = build_sync_http_client(10).unwrap();
+            let base = format!("http://127.0.0.1:{}", info1.port);
+            let opt = client
+                .request(reqwest::Method::OPTIONS, format!("{base}/api/sync/exchange-package"))
+                .send()
+                .await
+                .unwrap();
+            let origin = opt
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let post = client
+                .post(format!("{base}/api/sync/exchange-package?mode=merge"))
+                .header("Authorization", format!("Bearer {}", info1.pair_code))
+                .body(mobile_gz)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(post.status().as_u16(), 200);
+            let bytes = post.bytes().await.unwrap().to_vec();
+            (opt.status().as_u16(), origin, bytes)
+        });
+
+        assert_eq!(opt_status, 204);
+        assert_eq!(cors_origin, "*");
+
+        let report = import_sync_package_bytes(None, &phone_arc, &resp_gz, "merge").unwrap();
+        assert_eq!(report.vocab_count, 2);
+        assert!(report.sync_peer_hint.is_some());
+
+        // Restarting server without rotate preserves persistent token & pair_code
+        mgr.stop(None);
+        let info2 = mgr
+            .start(None, Arc::clone(&pc_arc), "1.7.0".to_string(), StartSyncServerInput::default())
+            .unwrap();
+        assert_eq!(info2.token, info1.token);
+        assert_eq!(info2.pair_code, info1.pair_code);
+
+        // Rotating creates new credentials
+        let info3 = mgr
+            .start(
+                None,
+                Arc::clone(&pc_arc),
+                "1.7.0".to_string(),
+                StartSyncServerInput {
+                    rotate_credentials: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_ne!(info3.token, info1.token);
         mgr.stop(None);
     }
 }

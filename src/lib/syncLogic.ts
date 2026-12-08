@@ -8,7 +8,38 @@ export function isMobileClient(platform?: string): boolean {
 export function buildSyncUrlForIp(ip: string, port: number, token: string): string {
   const cleanIp = ip.trim();
   const cleanToken = token.trim();
-  return `http://${cleanIp}:${port}/sync?token=${encodeURIComponent(cleanToken)}`;
+  const host = cleanIp.includes(':') && !cleanIp.startsWith('[') ? `[${cleanIp}]` : cleanIp;
+  return `http://${host}:${port}/sync?token=${encodeURIComponent(cleanToken)}`;
+}
+
+export function normalizeBaseUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
+    ? trimmed
+    : `http://${trimmed}`;
+  try {
+    const parsed = new URL(withScheme);
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return trimmed.replace(/\/+$/, '');
+  }
+}
+
+export function buildCandidateSyncTargets(
+  primaryUrl: string,
+  savedCandidates: string[],
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of [primaryUrl, ...savedCandidates]) {
+    const norm = normalizeBaseUrl(raw);
+    if (norm && !seen.has(norm)) {
+      seen.add(norm);
+      out.push(norm);
+    }
+  }
+  return out;
 }
 
 export function parseSyncInput(

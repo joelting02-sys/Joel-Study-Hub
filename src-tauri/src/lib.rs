@@ -914,11 +914,24 @@ pub fn run() {
             )));
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             let watcher = Mutex::new(None);
+            let version_for_sync = version.clone();
             let updater = Arc::new(UpdaterManager::new(version));
             let sync_server = Arc::new(SyncServerManager::new());
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             restart_watcher(app.handle(), &storage, &watcher);
+
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                let storage_for_sync = Arc::clone(&storage);
+                let server_for_sync = Arc::clone(&sync_server);
+                let _ = server_for_sync.start(
+                    Some(app.handle().clone()),
+                    storage_for_sync,
+                    version_for_sync,
+                    StartSyncServerInput::default(),
+                );
+            }
 
             app.manage(AppState {
                 storage,

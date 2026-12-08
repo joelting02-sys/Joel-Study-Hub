@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import QRCode from 'qrcode';
 import { decodeQrFromImageData } from './qrScanner.ts';
 import {
+  buildCandidateSyncTargets,
   buildSyncUrlForIp,
   isMobileClient,
   mergeSyncedPreferences,
@@ -38,11 +39,28 @@ test('isMobileClient recognizes android and ios only', () => {
   assert.equal(isMobileClient(undefined), false);
 });
 
-test('buildSyncUrlForIp formats LAN QR URL cleanly', () => {
+test('buildSyncUrlForIp formats LAN QR URL cleanly for IPv4 and IPv6', () => {
   assert.equal(
     buildSyncUrlForIp('192.168.1.50', 54321, 'tok_abc'),
     'http://192.168.1.50:54321/sync?token=tok_abc',
   );
+  assert.equal(
+    buildSyncUrlForIp('2001:db8::1', 47821, 'tok_v6'),
+    'http://[2001:db8::1]:47821/sync?token=tok_v6',
+  );
+});
+
+test('buildCandidateSyncTargets normalizes and deduplicates URLs preserving order', () => {
+  const targets = buildCandidateSyncTargets('http://192.168.100.6:47821/', [
+    '192.168.100.6:47821',
+    'http://[2001:db8::1]:47821',
+    'http://100.64.0.2:47821',
+  ]);
+  assert.deepEqual(targets, [
+    'http://192.168.100.6:47821',
+    'http://[2001:db8::1]:47821',
+    'http://100.64.0.2:47821',
+  ]);
 });
 
 test('parseSyncInput supports QR URLs and manual host:port + pairCode', () => {

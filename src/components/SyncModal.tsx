@@ -21,14 +21,23 @@ import type {
   AppPreferences,
   SyncExchangeReport,
   SyncMode,
+  SyncPeerHint,
+  SyncPeerInfo,
   SyncServerInfo,
 } from '../types/studyhub';
 import { studyhubApi } from '../api/studyhubApi';
 import { extractErrorMessage } from '../lib/errors';
 import { decodeQrFromFile, decodeQrFromSource } from '../lib/qrScanner';
-import { buildSyncUrlForIp, parseSyncInput } from '../lib/syncLogic';
+import {
+  buildCandidateSyncTargets,
+  buildSyncUrlForIp,
+  normalizeBaseUrl,
+  parseSyncInput,
+} from '../lib/syncLogic';
 
 const LAST_SYNC_HOST_KEY = 'studyhub_last_sync_host_v1';
+const LAST_SYNC_CODE_KEY = 'studyhub_last_sync_code_v1';
+const LAST_SYNC_CANDIDATES_KEY = 'studyhub_last_sync_candidates_v1';
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
@@ -84,7 +93,22 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       return '';
     }
   });
-  const [manualCode, setManualCode] = useState('');
+  const [manualCode, setManualCode] = useState(() => {
+    try {
+      return localStorage.getItem(LAST_SYNC_CODE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [savedCandidates, setSavedCandidates] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(LAST_SYNC_CANDIDATES_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
   const [syncing, setSyncing] = useState(false);
   const [syncStage, setSyncStage] = useState('');
   const [clientError, setClientError] = useState('');
@@ -144,7 +168,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     };
   }, [open, syncTab, stopCamera]);
 
-  // Desktop: keep LAN HTTP server running while modal is open so switching tabs never kills port 47821
+  // Desktop: always-on LAN gateway while app is running (like Magpie); closing modal keeps gateway alive
   useEffect(() => {
     if (!open || isMobile) return;
     let cancelled = false;
@@ -181,9 +205,6 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     return () => {
       cancelled = true;
       unlisten();
-      void studyhubApi.stopSyncServer().catch(() => {});
-      setServerInfo(null);
-      setQrDataUrl('');
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, isMobile]);
@@ -242,6 +263,102 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, syncing, onClose]);
 
+  const persistPeerConnectionInfo = useCallback(
+    (primaryUrl: string, pairOrToken?: string, hint?: SyncPeerHint | null) => {
+      const targetUrl = normalizeBaseUrl(hint?.baseUrl || primaryUrl);
+      const nextCode = (hint?.pairCode || pairOrToken || '').trim();
+      const candidates = buildCandidateSyncTargets(
+        targetUrl,
+        hint?.candidateUrls || savedCandidates,
+      );
+      try {
+        if (targetUrl) {
+          localStorage.setItem(LAST_SYNC_HOST_KEY, targetUrl);
+          setManualHost(targetUrl);
+        }
+        if (/^\d{6}$/.test(nextCode)) {
+          localStorage.setItem(LAST_SYNC_CODE_KEY, nextCode);
+          setManualCode(nextCode);
+        }
+        if (candidates.length > 0) {
+          localStorage.setItem(LAST_SYNC_CANDIDATES_KEY, JSON.stringify(candidates));
+          setSavedCandidates(candidates);
+        }
+      } catch {
+        // ignore storage quota
+      }
+    },
+    [savedCandidates],
+  );
+
+  const syncViaWebViewFetch = useCallback(
+    async (
+      targetUrl: string,
+      secret: string,
+      mode: SyncMode,
+      prefs: AppPreferences,
+    ): Promise<SyncExchangeReport> => {
+      const fetchWithTimeout = async (url: string, init: RequestInit, timeoutMs: number) => {
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          return await window.fetch(url, { ...init, signal: controller.signal });
+        } finally {
+          window.clearTimeout(timer);
+        }
+      };
+
+      const pingResp = await fetchWithTimeout(
+        `${targetUrl}/api/sync/ping?token=${encodeURIComponent(secret)}`,
+        { method: 'GET' },
+        8000,
+      );
+      if (pingResp.status === 401) {
+        throw new Error('AUTH_401: 配对码或同步令牌不正确，请重新扫码或核对电脑端配对码');
+      }
+      if (!pingResp.ok) {
+        throw new Error(`电脑端返回 HTTP ${pingResp.status}`);
+      }
+      const peer = (await pingResp.json()) as SyncPeerInfo;
+      setSyncStage(
+        `已通过系统网络栈连接 ${peer.deviceName}（${peer.quizCount} 测验 · ${peer.vocabCount} 生词），正在同步全部资料…`,
+      );
+
+      let reqBody: Blob | undefined;
+      if (mode !== 'pull_only') {
+        const exported = await studyhubApi.exportSyncPackageBase64({
+          includeTranslationConfig: false,
+          preferencesJson: prefs,
+        });
+        const bytes = base64ToUint8Array(exported.base64);
+        reqBody = new Blob([bytes.slice().buffer], { type: 'application/gzip' });
+      }
+
+      const exResp = await fetchWithTimeout(
+        `${targetUrl}/api/sync/exchange-package?token=${encodeURIComponent(secret)}&mode=${mode}`,
+        {
+          method: 'POST',
+          body: reqBody,
+        },
+        45000,
+      );
+      if (exResp.status === 401) {
+        throw new Error('AUTH_401: 配对码或同步令牌已失效，请重新扫码或核对电脑端配对码');
+      }
+      if (!exResp.ok) {
+        throw new Error(`同步传输失败 (HTTP ${exResp.status})`);
+      }
+
+      const buf = await exResp.arrayBuffer();
+      const base64 = arrayBufferToBase64(buf);
+      return await studyhubApi.importSyncPackageBase64({
+        base64,
+        mode,
+      });
+    },
+    [],
+  );
+
   const runPeerSync = useCallback(
     async (rawTarget: string, pairCodeInput?: string) => {
       const parsed = parseSyncInput(rawTarget, pairCodeInput);
@@ -250,45 +367,87 @@ export const SyncModal: React.FC<SyncModalProps> = ({
         return;
       }
 
+      const secret = parsed.token || parsed.pairCode || '';
+      const targets = buildCandidateSyncTargets(parsed.url, savedCandidates);
+
       setClientError('');
       setClientReport(null);
       setSyncing(true);
-      setSyncStage('正在连接电脑端…');
+      setSyncStage(`正在连接电脑端 (${targets[0] || parsed.url})…`);
+      let lastRustErr = '';
+      let lastFetchErr = '';
+
       try {
-        try {
-          const hostOnly = parsed.url.replace(/^https?:\/\//, '');
-          localStorage.setItem(LAST_SYNC_HOST_KEY, hostOnly);
-          setManualHost(hostOnly);
-        } catch {
-          // ignore storage quota
+        for (const targetUrl of targets) {
+          setSyncStage(`正在尝试连接 ${targetUrl}…`);
+          try {
+            const peer = await studyhubApi.probeSyncPeer({
+              url: targetUrl,
+              token: parsed.token,
+              pairCode: parsed.pairCode,
+            });
+            setSyncStage(
+              `已连接 ${peer.deviceName}（${peer.quizCount} 测验 · ${peer.flashcardCount} 闪卡 · ${peer.vocabCount} 生词），正在同步全部资料…`,
+            );
+
+            const report = await studyhubApi.syncWithPeer({
+              url: targetUrl,
+              token: parsed.token,
+              pairCode: parsed.pairCode,
+              mode: syncMode,
+              preferencesJson: preferences,
+            });
+            persistPeerConnectionInfo(targetUrl, parsed.pairCode, report.syncPeerHint);
+            setClientReport(report);
+            onSyncSuccess(report);
+            return;
+          } catch (rustErr) {
+            const rustMsg = extractErrorMessage(rustErr, '连接电脑端失败');
+            if (rustMsg.includes('配对码或同步令牌')) {
+              setClientError(rustMsg);
+              return;
+            }
+            lastRustErr = rustMsg;
+          }
+
+          // Fallback: Android WebView native network stack (fetch)
+          try {
+            const report = await syncViaWebViewFetch(
+              targetUrl,
+              secret,
+              syncMode,
+              preferences,
+            );
+            persistPeerConnectionInfo(targetUrl, parsed.pairCode, report.syncPeerHint);
+            setClientReport(report);
+            onSyncSuccess(report);
+            return;
+          } catch (fetchErr) {
+            const fetchMsg = extractErrorMessage(fetchErr, '系统网络请求失败');
+            if (fetchMsg.startsWith('AUTH_401:')) {
+              setClientError(fetchMsg.replace(/^AUTH_401:\s*/, ''));
+              return;
+            }
+            lastFetchErr = fetchMsg;
+          }
         }
 
-        const peer = await studyhubApi.probeSyncPeer({
-          url: parsed.url,
-          token: parsed.token,
-          pairCode: parsed.pairCode,
-        });
-        setSyncStage(
-          `已连接 ${peer.deviceName}（${peer.quizCount} 测验 · ${peer.flashcardCount} 闪卡 · ${peer.vocabCount} 生词），正在同步全部资料…`,
+        setClientError(
+          `无法连接电脑端：Rust 通道（${lastRustErr || '超时'}）；WebView 通道（${lastFetchErr || '失败'}）。请确认同一 Wi-Fi 且电脑端已运行 StudyHub，或改用下方「文件包同步」。`,
         );
-
-        const report = await studyhubApi.syncWithPeer({
-          url: parsed.url,
-          token: parsed.token,
-          pairCode: parsed.pairCode,
-          mode: syncMode,
-          preferencesJson: preferences,
-        });
-        setClientReport(report);
-        onSyncSuccess(report);
-      } catch (err) {
-        setClientError(extractErrorMessage(err, '同步失败，请确认手机和电脑处于同一 Wi-Fi'));
       } finally {
         setSyncing(false);
         setSyncStage('');
       }
     },
-    [syncMode, preferences, onSyncSuccess],
+    [
+      syncMode,
+      preferences,
+      savedCandidates,
+      persistPeerConnectionInfo,
+      syncViaWebViewFetch,
+      onSyncSuccess,
+    ],
   );
 
   // Attach MediaStream after <video> mounts and poll frames until a QR code decodes
@@ -422,6 +581,48 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     }
   };
 
+  const handleRotateSyncCredentials = async () => {
+    if (isMobile || serverLoading) return;
+    setServerLoading(true);
+    setServerError('');
+    try {
+      const info = await studyhubApi.startSyncServer({
+        includeTranslationConfig,
+        preferencesJson: preferences,
+        rotateCredentials: true,
+      });
+      setServerInfo(info);
+      setSelectedIp(info.primaryIp);
+    } catch (err) {
+      setServerError(extractErrorMessage(err, '重置配对密钥失败'));
+    } finally {
+      setServerLoading(false);
+    }
+  };
+
+  const handleToggleServerPaused = async () => {
+    if (isMobile || serverLoading) return;
+    setServerLoading(true);
+    setServerError('');
+    try {
+      if (serverInfo?.running) {
+        const stopped = await studyhubApi.stopSyncServer();
+        setServerInfo(stopped);
+      } else {
+        const started = await studyhubApi.startSyncServer({
+          includeTranslationConfig,
+          preferencesJson: preferences,
+        });
+        setServerInfo(started);
+        setSelectedIp(started.primaryIp);
+      }
+    } catch (err) {
+      setServerError(extractErrorMessage(err, '切换网关状态失败'));
+    } finally {
+      setServerLoading(false);
+    }
+  };
+
   const handleExportSyncPackage = async () => {
     setPackageError('');
     setPackageExportMsg('');
@@ -492,6 +693,13 @@ export const SyncModal: React.FC<SyncModalProps> = ({
         base64,
         mode: syncMode,
       });
+      if (report.syncPeerHint) {
+        persistPeerConnectionInfo(
+          report.syncPeerHint.baseUrl,
+          report.syncPeerHint.pairCode,
+          report.syncPeerHint,
+        );
+      }
       setPackageReport(report);
       onSyncSuccess(report);
     } catch (err) {
@@ -911,20 +1119,22 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                 {serverInfo.syncedCount > 0 && serverInfo.lastSummary ? (
                   <div className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-sm text-emerald-800 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-200">
                     <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                    <div>
+                    <div className="min-w-0 flex-1">
                       <div className="font-semibold">同步完成（累计 {serverInfo.syncedCount} 次）</div>
                       <div className="mt-0.5 text-xs">{serverInfo.lastSummary}</div>
                     </div>
                   </div>
-                ) : (
-                  <div className="space-y-1.5 rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs text-blue-800 dark:border-blue-800/60 dark:bg-blue-950/30 dark:text-blue-200">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <Wifi className="h-4 w-4 shrink-0 animate-pulse" />
-                        <span>
-                          等待手机连接中… 请确保手机与电脑在同一 Wi-Fi（关闭本窗口后端口自动释放）。
-                        </span>
-                      </div>
+                ) : null}
+
+                <div className="space-y-2 rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs text-blue-800 dark:border-blue-800/60 dark:bg-blue-950/30 dark:text-blue-200">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Wifi className="h-4 w-4 shrink-0 animate-pulse" />
+                      <span className="font-semibold">
+                        局域网同步网关已常驻运行（类似 Magpie）
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
                         disabled={serverLoading}
@@ -934,17 +1144,71 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                         <RefreshCw className="h-3 w-3" />
                         <span>刷新 IP</span>
                       </button>
+                      <button
+                        type="button"
+                        disabled={serverLoading}
+                        onClick={() => void handleRotateSyncCredentials()}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-blue-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-50 dark:border-blue-700 dark:bg-slate-900 dark:text-blue-300"
+                      >
+                        <span>重置密钥</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={serverLoading}
+                        onClick={() => void handleToggleServerPaused()}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                      >
+                        <span>暂停网关</span>
+                      </button>
                     </div>
-                    <p className="text-[11px] text-blue-700/90 dark:text-blue-300/90">
-                      提示：也可直接用手机浏览器扫上方二维码（或访问上方地址）测试 Wi-Fi 是否互通，并直接通过 Wi-Fi 下载 <span className="font-mono">.studyhub.gz</span> 同步包；或点击上方「文件包同步」离线导出/导入。
-                    </p>
                   </div>
-                )}
+                  <p className="text-[11px] text-blue-700/90 dark:text-blue-300/90">
+                    只要电脑端 StudyHub 开着，端口 <span className="font-mono">{serverInfo.port}</span> 和固定配对码就持续可用，手机端记住一次地址后可随时一键直连。
+                  </p>
+                </div>
               </>
-            ) : null}
+            ) : (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900/50 dark:text-slate-200">
+                <span>局域网同步网关已暂停</span>
+                <button
+                  type="button"
+                  disabled={serverLoading}
+                  onClick={() => void handleToggleServerPaused()}
+                  className="rounded-lg bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700 dark:bg-blue-500"
+                >
+                  开启网关
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="mt-5 space-y-4">
+            {manualHost.trim() && manualCode.trim() && (
+              <div className="space-y-2 rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 dark:border-blue-800/60 dark:bg-blue-950/30">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-blue-900 dark:text-blue-100">
+                    已记住电脑网关
+                  </span>
+                  <span className="truncate font-mono text-[11px] text-blue-700 dark:text-blue-300">
+                    {manualHost}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={syncing}
+                  onClick={() => void runPeerSync(manualHost, manualCode)}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:opacity-60 dark:bg-blue-500 dark:hover:bg-blue-600"
+                >
+                  {syncing ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-4 w-4" />
+                  )}
+                  <span>{syncing ? '正在同步…' : '一键 Wi-Fi 同步（免扫码）'}</span>
+                </button>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-100 p-1 dark:bg-slate-800/80">
               <button
                 type="button"

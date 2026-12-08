@@ -88,6 +88,7 @@ interface QuizViewProps {
   quizLayoutMode: QuizLayoutMode;
   quizShowPhraseUnderline: boolean;
   quizShowVocabHighlight: boolean;
+  isCompactViewport?: boolean;
   onActiveQuizSessionChange?: (active: boolean) => void;
   onUpdatePreferences: (patch: Partial<AppPreferences>) => void;
   isPopoverOpen: boolean;
@@ -100,9 +101,9 @@ const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
 const MAX_SINGLE_TICK_MS = 10_000;
 
 const READING_SIZE_CLASS: Record<FontScale, string> = {
-  normal: 'text-[17px] leading-[1.75]',
-  large: 'text-[19px] leading-[1.8]',
-  xlarge: 'text-[21px] leading-[1.85]',
+  normal: 'text-[14.5px] leading-[1.55] sm:text-[17px] sm:leading-[1.75]',
+  large: 'text-[16px] leading-[1.6] sm:text-[19px] sm:leading-[1.8]',
+  xlarge: 'text-[17.5px] leading-[1.65] sm:text-[21px] sm:leading-[1.85]',
 };
 
 export const QuizView: React.FC<QuizViewProps> = ({
@@ -118,6 +119,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
   quizLayoutMode,
   quizShowPhraseUnderline,
   quizShowVocabHighlight,
+  isCompactViewport: _isCompactViewport = false,
   onActiveQuizSessionChange,
   onUpdatePreferences,
   isPopoverOpen,
@@ -1698,45 +1700,60 @@ export const QuizView: React.FC<QuizViewProps> = ({
         : quizLayoutMode === 'wide'
           ? 'mx-auto max-w-6xl space-y-5'
           : isFillMode
-            ? 'relative flex h-full min-h-0 w-full flex-col gap-2.5 overflow-hidden'
+            ? 'relative flex h-full min-h-0 w-full flex-col gap-1.5 sm:gap-2.5 overflow-hidden'
             : 'mx-auto max-w-4xl space-y-5';
 
-    const fillCardPadding = ['p-5 sm:p-6', 'p-4 sm:p-5', 'p-3.5 sm:p-4', 'p-3'][fitLevel];
-    const fillBodyGap = ['mt-3 gap-3.5', 'mt-2.5 gap-2.5', 'mt-2 gap-2', 'mt-1.5 gap-1.5'][fitLevel];
+    const fillCardPadding = ['p-3 sm:p-5 md:p-6', 'p-2.5 sm:p-4 md:p-5', 'p-2 sm:p-3.5 md:p-4', 'p-2 sm:p-3'][fitLevel];
+    const fillBodyGap = [
+      'mt-1.5 gap-2 sm:mt-3 sm:gap-3.5',
+      'mt-1.5 gap-1.5 sm:mt-2.5 sm:gap-2.5',
+      'mt-1 gap-1.5 sm:mt-2 sm:gap-2',
+      'mt-1 gap-1 sm:mt-1.5 sm:gap-1.5',
+    ][fitLevel];
     const fillStemClass =
       fitLevel === 0
         ? fontScale === 'xlarge'
-          ? 'text-[19px] leading-[1.55]'
+          ? 'text-[15.5px] leading-[1.45] sm:text-[19px] sm:leading-[1.55]'
           : fontScale === 'large'
-            ? 'text-[18px] leading-[1.55]'
-            : 'text-[16.5px] leading-[1.55]'
+            ? 'text-[14.5px] leading-[1.45] sm:text-[18px] sm:leading-[1.55]'
+            : 'text-[14px] leading-[1.42] sm:text-[16.5px] sm:leading-[1.55]'
         : fitLevel === 1
-          ? 'text-[15.5px] leading-[1.48]'
+          ? 'text-[13.5px] leading-[1.4] sm:text-[15.5px] sm:leading-[1.48]'
           : fitLevel === 2
-            ? 'text-[14.5px] leading-[1.42]'
-            : 'text-[13.5px] leading-[1.35]';
-    const fillOptionsGridGap = ['gap-3', 'gap-2.5', 'gap-2', 'gap-1.5'][fitLevel];
-    const fillOptionRowPad = ['gap-3 p-3.5', 'gap-2.5 p-3', 'gap-2 p-2.5', 'gap-2 p-2'][fitLevel];
-    const fillLetterSize = ['h-8 w-8 text-sm', 'h-7 w-7 text-xs', 'h-7 w-7 text-xs', 'h-6 w-6 text-xs'][fitLevel];
-    const fillOptionTextClass = [
-      'text-[15.5px] leading-[1.48]',
-      'text-[14.5px] leading-[1.42]',
-      'text-[13.5px] leading-[1.36]',
-      'text-[12.5px] leading-[1.3]',
+            ? 'text-[12.5px] leading-[1.35] sm:text-[14.5px] sm:leading-[1.42]'
+            : 'text-[12px] leading-[1.32] sm:text-[13.5px] sm:leading-[1.35]';
+    const fillOptionsGridGap = ['gap-1.5 sm:gap-3', 'gap-1.5 sm:gap-2.5', 'gap-1 sm:gap-2', 'gap-1 sm:gap-1.5'][fitLevel];
+    const fillOptionRowPad = [
+      'gap-2 px-2.5 py-2 sm:gap-3 sm:p-3.5',
+      'gap-2 px-2.5 py-1.5 sm:gap-2.5 sm:p-3',
+      'gap-1.5 px-2 py-1.5 sm:gap-2 sm:p-2.5',
+      'gap-1.5 px-2 py-1 sm:gap-2 sm:p-2',
     ][fitLevel];
-    const fillFeedbackPad = ['p-3.5', 'p-3', 'p-2.5', 'p-2'][fitLevel];
+    const fillLetterSize = [
+      'h-6 w-6 text-xs sm:h-8 sm:w-8 sm:text-sm',
+      'h-6 w-6 text-[11px] sm:h-7 sm:w-7 sm:text-xs',
+      'h-5 w-5 text-[11px] sm:h-7 sm:w-7 sm:text-xs',
+      'h-5 w-5 text-[11px] sm:h-6 sm:w-6 sm:text-xs',
+    ][fitLevel];
+    const fillOptionTextClass = [
+      'text-[13px] leading-[1.36] sm:text-[15.5px] sm:leading-[1.48]',
+      'text-[12.5px] leading-[1.34] sm:text-[14.5px] sm:leading-[1.42]',
+      'text-[12px] leading-[1.3] sm:text-[13.5px] sm:leading-[1.36]',
+      'text-[11.5px] leading-[1.28] sm:text-[12.5px] sm:leading-[1.3]',
+    ][fitLevel];
+    const fillFeedbackPad = ['p-2.5 sm:p-3.5', 'p-2 sm:p-3', 'p-2 sm:p-2.5', 'p-2'][fitLevel];
     const fillFeedbackTextClass = [
-      'mt-1.5 text-sm leading-relaxed',
-      'mt-1.5 text-[13.5px] leading-snug',
-      'mt-1 text-[13px] leading-snug',
-      'mt-1 text-xs leading-snug',
+      'mt-1 text-xs leading-snug sm:mt-1.5 sm:text-sm sm:leading-relaxed',
+      'mt-1 text-xs leading-snug sm:mt-1.5 sm:text-[13.5px] sm:leading-snug',
+      'mt-1 text-[11.5px] leading-snug sm:text-[13px] sm:leading-snug',
+      'mt-1 text-[11.5px] leading-snug sm:text-xs sm:leading-snug',
     ][fitLevel];
 
     return (
       <div className={outerContainerClass}>
         {/* 顶部栏、实时战绩与进度条 */}
-        <div className={`relative shrink-0 ${isFillMode ? 'space-y-2' : 'space-y-3'}`}>
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className={`relative shrink-0 ${isFillMode ? 'space-y-1.5 sm:space-y-2' : 'space-y-2.5 sm:space-y-3'}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
             <button
               type="button"
               onClick={() => {
@@ -1760,10 +1777,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 setSelectedSubject(activeQuiz.subject || '未分类');
                 setActiveQuiz(null);
               }}
-              className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 transition-colors hover:text-slate-900 sm:gap-1.5 sm:text-sm dark:text-slate-400 dark:hover:text-slate-100"
             >
-              <ArrowLeft className="h-4 w-4" />
-              <span>
+              <ArrowLeft className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+              <span className="sm:hidden">返回</span>
+              <span className="hidden sm:inline">
                 {sessionMode === 'wrong_only'
                   ? '退出错题专练'
                   : hasSavedDraft
@@ -1772,15 +1790,16 @@ export const QuizView: React.FC<QuizViewProps> = ({
               </span>
             </button>
 
-            <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] sm:gap-2 sm:text-sm text-slate-600 dark:text-slate-300">
               {sessionMode === 'wrong_only' ? (
-                <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
-                  <Target className="h-3.5 w-3.5" />
-                  <span>错题专项练习 · 不计入正式成绩</span>
+                <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800 sm:px-2 sm:text-xs dark:bg-amber-950/60 dark:text-amber-300">
+                  <Target className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
+                  <span className="sm:hidden">错题专练</span>
+                  <span className="hidden sm:inline">错题专项练习 · 不计入正式成绩</span>
                 </span>
               ) : (
                 hasSavedDraft && (
-                  <span className="rounded-md bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-950/50 dark:text-blue-300">
+                  <span className="hidden rounded-md bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 sm:inline dark:bg-blue-950/50 dark:text-blue-300">
                     断点已自动保存
                   </span>
                 )
@@ -1789,7 +1808,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
               {/* 实时战绩 */}
               {sessionStats.answeredCount > 0 && (
                 <span
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 font-mono text-xs font-semibold tabular-nums ${
+                  className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums sm:gap-1.5 sm:px-2 sm:text-xs ${
                     sessionStats.wrongCount === 0
                       ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
                       : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'
@@ -1801,7 +1820,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                       · ✗ {sessionStats.wrongCount}
                     </span>
                   ) : (
-                    <span>· 满分保持中</span>
+                    <span className="hidden sm:inline">· 满分保持中</span>
                   )}
                 </span>
               )}
@@ -1977,7 +1996,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 )}
               </div>
 
-              <label className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800">
+              <label className="hidden items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 sm:inline-flex dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800">
                 <Maximize2 className="h-3.5 w-3.5 shrink-0" />
                 <select
                   aria-label="测验版面模式"
@@ -2117,11 +2136,14 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 : 'rounded-xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-[#131C31]'
             }
           >
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 text-[11px] text-slate-500 sm:gap-2 sm:text-xs dark:text-slate-400">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <span>
-                {currentQuestion.type === 'true_false' ? '判断题' : '单选题'} · {lookupHintText} ·{' '}
-                {answerHintText}
+                {currentQuestion.type === 'true_false' ? '判断题' : '单选题'}
+                <span className="hidden sm:inline">
+                  {' '}
+                  · {lookupHintText} · {answerHintText}
+                </span>
               </span>
               {isSkipped && (
                 <span className="rounded bg-amber-50 px-2 py-0.5 font-semibold text-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
@@ -2226,7 +2248,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
             ref={isFillMode ? fillBodyRef : undefined}
             className={
               isFillMode
-                ? `flex min-h-0 flex-1 flex-col overflow-hidden ${fillBodyGap}`
+                ? `flex min-h-0 flex-1 flex-col ${fitLevel === 3 ? 'overflow-y-auto' : 'overflow-hidden'} ${fillBodyGap}`
                 : ''
             }
           >
@@ -2573,20 +2595,20 @@ export const QuizView: React.FC<QuizViewProps> = ({
 
           {/* 底部控制栏 */}
           <div
-            className={`flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 dark:border-slate-800 ${
+            className={`flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 sm:gap-3 dark:border-slate-800 ${
               isFillMode
-                ? `mt-auto shrink-0 ${fitLevel >= 2 ? 'pt-2.5' : 'pt-3.5'}`
-                : 'mt-6 pt-5'
+                ? `mt-auto shrink-0 ${fitLevel >= 2 ? 'pt-2 sm:pt-2.5' : 'pt-2 sm:pt-3.5'}`
+                : 'mt-5 pt-4 sm:mt-6 sm:pt-5'
             }`}
           >
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 disabled={currentIndex === 0}
                 onClick={handlePrev}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap sm:gap-1.5 sm:px-3.5 sm:py-2 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
               >
-                <ArrowLeft className="h-4 w-4" />
+                <ArrowLeft className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 <span>上一题</span>
               </button>
 
@@ -2595,10 +2617,18 @@ export const QuizView: React.FC<QuizViewProps> = ({
                   type="button"
                   onClick={handleRevealHint}
                   disabled={isHintVisible}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap sm:gap-1.5 sm:px-4 sm:py-2 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
-                  <HelpCircle className="h-4 w-4" />
-                  <span>{isHintVisible ? '已显示提示' : '提示 (Hint)'}</span>
+                  <HelpCircle className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                  <span>
+                    {isHintVisible ? (
+                      '已显示提示'
+                    ) : (
+                      <>
+                        提示<span className="hidden sm:inline"> (Hint)</span>
+                      </>
+                    )}
+                  </span>
                 </button>
               )}
 
@@ -2606,22 +2636,25 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 <button
                   type="button"
                   onClick={handleSkip}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 whitespace-nowrap sm:gap-1.5 sm:px-4 sm:py-2 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
                 >
-                  <SkipForward className="h-4 w-4" />
-                  <span>{isSkipped ? '仍跳过 (S)' : '跳过 (S)'}</span>
+                  <SkipForward className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                  <span>
+                    {isSkipped ? '仍跳过' : '跳过'}
+                    <span className="hidden sm:inline"> (S)</span>
+                  </span>
                 </button>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               {sessionStats.allAnswered && currentIndex + 1 < totalQuestionsInSession && (
                 <button
                   type="button"
                   onClick={() => handleRequestFinish(answersMap)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 whitespace-nowrap dark:bg-emerald-500 dark:hover:bg-emerald-600"
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 whitespace-nowrap sm:gap-1.5 sm:px-4 sm:py-2.5 sm:text-sm dark:bg-emerald-500 dark:hover:bg-emerald-600"
                 >
-                  <CheckCircle2 className="h-4 w-4" />
+                  <CheckCircle2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                   <span>全部已答 · 交卷</span>
                 </button>
               )}
@@ -2630,12 +2663,12 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 <button
                   type="button"
                   onClick={handleNext}
-                  className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap sm:gap-2 sm:px-5 sm:py-2.5 sm:text-sm dark:bg-blue-500 dark:hover:bg-blue-600"
                 >
                   <span>
                     {currentIndex + 1 < totalQuestionsInSession ? '下一题' : '完成并查看成绩'}
                   </span>
-                  <ArrowRight className="h-4 w-4" />
+                  <ArrowRight className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 </button>
               ) : (
                 isSkipped &&
@@ -2643,10 +2676,10 @@ export const QuizView: React.FC<QuizViewProps> = ({
                   <button
                     type="button"
                     onClick={() => jumpToQuestion(currentIndex + 1)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap sm:gap-1.5 sm:px-4 sm:py-2 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
                   >
                     <span>下一题</span>
-                    <ArrowRight className="h-4 w-4" />
+                    <ArrowRight className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                   </button>
                 )
               )}
@@ -2666,11 +2699,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
   if (activeGroup) {
     return (
       <div className="mx-auto max-w-6xl">
-        <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:gap-6">
           {/* 左侧科目功能栏 */}
           <aside
             aria-label="科目切换栏"
-            className="w-full shrink-0 rounded-xl border border-slate-200 bg-white p-3.5 lg:sticky lg:top-8 lg:w-64 dark:border-slate-800 dark:bg-[#131C31]"
+            className="w-full shrink-0 rounded-xl border border-slate-200 bg-white p-2.5 lg:sticky lg:top-8 lg:w-64 lg:p-3.5 dark:border-slate-800 dark:bg-[#131C31]"
           >
             <button
               type="button"
@@ -2697,14 +2730,14 @@ export const QuizView: React.FC<QuizViewProps> = ({
                       type="button"
                       aria-current={isCurrent ? 'page' : undefined}
                       onClick={() => setSelectedSubject(group.subject)}
-                      className={`flex shrink-0 items-start justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors lg:w-full ${
+                      className={`flex shrink-0 items-start justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors lg:w-full lg:px-3 lg:py-2.5 ${
                         isCurrent
                           ? 'border-blue-300 bg-blue-50/90 text-blue-900 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-100'
                           : 'border-transparent text-slate-700 hover:bg-slate-100/80 dark:text-slate-300 dark:hover:bg-slate-800/60'
                       }`}
                     >
                       <div className="min-w-0">
-                        <p className="line-clamp-2 text-sm font-semibold leading-snug">
+                        <p className="line-clamp-2 text-xs font-semibold leading-snug lg:text-sm">
                           {group.subject}
                         </p>
                         <p className="mt-0.5 text-xs tabular-nums text-slate-500 dark:text-slate-400">
@@ -2733,7 +2766,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
           <div className="min-w-0 flex-1 space-y-5">
             <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
               <div>
-                <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+                <h1 className="text-lg font-bold tracking-tight text-slate-900 sm:text-2xl dark:text-slate-50">
                   {activeGroup.subject}
                 </h1>
                 <p className="mt-1 text-sm text-slate-500 tabular-nums dark:text-slate-400">

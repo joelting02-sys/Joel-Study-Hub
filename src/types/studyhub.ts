@@ -391,6 +391,14 @@ export interface NetworkInterfaceIp {
 export interface StartSyncServerInput {
   includeTranslationConfig?: boolean;
   preferencesJson?: AppPreferences;
+  rotateCredentials?: boolean;
+}
+
+export interface SyncPeerHint {
+  baseUrl: string;
+  candidateUrls: string[];
+  pairCode: string;
+  token: string;
 }
 
 export interface SyncServerInfo {
@@ -449,6 +457,7 @@ export interface SyncExchangeReport {
   pageAnalysisEntries: number;
   translationConfigSynced: boolean;
   preferencesJson?: Partial<AppPreferences>;
+  syncPeerHint?: SyncPeerHint | null;
   summary: string;
 }
 

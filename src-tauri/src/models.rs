@@ -609,6 +609,18 @@ pub struct StartSyncServerInput {
     pub include_translation_config: Option<bool>,
     #[serde(default)]
     pub preferences_json: Option<serde_json::Value>,
+    #[serde(default)]
+    pub rotate_credentials: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPeerHint {
+    pub base_url: String,
+    #[serde(default)]
+    pub candidate_urls: Vec<String>,
+    pub pair_code: String,
+    pub token: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -683,6 +695,8 @@ pub struct SyncExchangeReport {
     pub translation_config_synced: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preferences_json: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_peer_hint: Option<SyncPeerHint>,
     pub summary: String,
 }
 
