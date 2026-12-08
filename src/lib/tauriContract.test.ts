@@ -277,12 +277,18 @@ test('Android QR scanner and LAN sync contracts avoid crashing barcode plugin an
     path.join(rootDir, '.github', 'workflows', 'release-windows.yml'),
     'utf-8',
   );
+  const androidPatchPy = fs.readFileSync(
+    path.join(rootDir, 'scripts', 'patch-android-project.py'),
+    'utf-8',
+  );
 
   assert.doesNotMatch(cargoToml, /tauri-plugin-barcode-scanner/);
   assert.match(syncRs, /\.no_proxy\(\)/);
   assert.match(syncRs, /build_sync_package_gz/);
   assert.match(syncRs, /import_sync_package_bytes/);
   assert.match(syncRs, /TcpStream::connect_timeout/);
-  assert.match(releaseYml, /\$\{usesCleartextTraffic\}/);
-  assert.match(releaseYml, /android\.media\.action\.IMAGE_CAPTURE/);
+  assert.match(releaseYml, /scripts\/patch-android-project\.py/);
+  assert.match(androidPatchPy, /\$\{usesCleartextTraffic\}/);
+  assert.match(androidPatchPy, /android\.media\.action\.IMAGE_CAPTURE/);
+  assert.match(androidPatchPy, /onPermissionRequest/);
 });
