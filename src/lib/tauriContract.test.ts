@@ -305,6 +305,27 @@ test('Android QR scanner and LAN sync contracts avoid crashing barcode plugin an
     true,
     'PaneloPrimitives.tsx must exist',
   );
+  assert.equal(
+    fs.existsSync(path.join(rootDir, 'src', 'components', 'ui', 'StudyHubLogo.tsx')),
+    true,
+    'StudyHubLogo.tsx must exist',
+  );
+  assert.equal(
+    fs.existsSync(path.join(rootDir, 'public', 'logo.svg')),
+    true,
+    'public/logo.svg must exist',
+  );
+  assert.equal(
+    fs.existsSync(path.join(rootDir, 'assets', 'icon-manifest.json')),
+    true,
+    'assets/icon-manifest.json must exist',
+  );
+  const indexHtml = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf-8');
+  assert.match(indexHtml, /href="\/logo\.svg"/);
+  const appSrc = fs.readFileSync(path.join(rootDir, 'src', 'App.tsx'), 'utf-8');
+  assert.match(appSrc, /lockDesktopReviewViewport/);
+  assert.match(appSrc, /<StudyHubLogo/);
+  assert.match(releaseYml, /icon assets\/icon-manifest\.json/);
   assert.match(releaseYml, /--ks-pass "env:KEYSTORE_PW"/);
   assert.doesNotMatch(releaseYml, /--ks-pass "pass:\$\{KEYSTORE_PW\}"/);
 });

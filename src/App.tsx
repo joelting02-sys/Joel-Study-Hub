@@ -97,6 +97,7 @@ import { ReviewView } from './components/ReviewView';
 import { SettingsView } from './components/SettingsView';
 import { SyncModal } from './components/SyncModal';
 import { PaneloCommandPalette } from './components/ui/PaneloPrimitives';
+import { StudyHubLogo } from './components/ui/StudyHubLogo';
 
 type NavTab = 'quiz' | 'flashcards' | 'vocab' | 'review' | 'settings';
 
@@ -1324,6 +1325,7 @@ export default function App() {
     isQuizSessionActive &&
     preferences.quizLayoutMode === 'fill' &&
     !loading;
+  const lockDesktopReviewViewport = activeTab === 'review' && !loading;
 
   const handleWordClickStable = useCallback(
     (payload: WordClickPayload) => {
@@ -1519,7 +1521,11 @@ export default function App() {
       <PageAnalysisContext.Provider value={pageAnalysisContextValue}>
         <div
           className={`flex bg-[var(--panelo-bg)] text-[var(--panelo-fg)] ${
-            lockQuizViewport ? 'h-[100dvh] overflow-hidden lg:h-screen' : 'min-h-screen'
+            lockQuizViewport
+              ? 'h-[100dvh] overflow-hidden lg:h-screen'
+              : lockDesktopReviewViewport
+                ? 'min-h-screen md:h-screen md:overflow-hidden'
+                : 'min-h-screen'
           }`}
         >
       {/* 移动端顶部上下文标题栏（进入测验作答时隐藏以留出全屏空间） */}
@@ -1527,9 +1533,7 @@ export default function App() {
         <header className="fixed inset-x-0 top-0 z-30 border-b border-[var(--panelo-hairline)] bg-[var(--panelo-card)]/95 pt-[env(safe-area-inset-top,0px)] backdrop-blur-md lg:hidden">
           <div className="flex h-12 items-center justify-between px-3.5">
             <div className="flex min-w-0 items-center gap-2">
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[var(--panelo-cta-bg)] text-[11px] font-bold text-[var(--panelo-cta-fg)] shadow-xs">
-                S
-              </span>
+              <StudyHubLogo size={24} />
               <span className="truncate text-[15px] font-semibold tracking-[-0.01em] text-[var(--panelo-fg)]">
                 {activeNavMeta.label}
               </span>
@@ -1586,15 +1590,17 @@ export default function App() {
         }`}
       >
         <div
-          className={`flex h-14 items-center px-3 ${
-            sidebarCollapsed ? 'justify-center' : 'justify-between'
+          className={`flex px-3 ${
+            sidebarCollapsed
+              ? 'flex-col items-center gap-1.5 py-2.5'
+              : 'h-14 items-center justify-between'
           }`}
         >
-          {!sidebarCollapsed && (
+          {sidebarCollapsed ? (
+            <StudyHubLogo size={26} />
+          ) : (
             <div className="flex min-w-0 items-center gap-2.5 pl-1">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--panelo-cta-bg)] text-xs font-bold text-[var(--panelo-cta-fg)] shadow-xs">
-                S
-              </span>
+              <StudyHubLogo size={28} />
               <span className="truncate text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--panelo-fg)]">
                 Joel Study Hub
               </span>
@@ -1814,7 +1820,9 @@ export default function App() {
         className={`min-w-0 flex-1 ${
           lockQuizViewport
             ? 'flex h-[100dvh] flex-col overflow-hidden px-3 pt-[calc(env(safe-area-inset-top,0px)+0.5rem)] pb-[calc(env(safe-area-inset-bottom,0px)+0.5rem)] sm:px-6 sm:pt-4 sm:pb-4 lg:my-2 lg:me-2 lg:h-[calc(100vh-16px)] lg:rounded-[16px] lg:bg-[var(--panelo-card)] lg:px-6 lg:pt-4 lg:pb-4 lg:shadow-[var(--panelo-shadow-sheet)]'
-            : 'px-3.5 pt-[calc(env(safe-area-inset-top,0px)+3.5rem)] pb-[calc(env(safe-area-inset-bottom,0px)+4.75rem)] sm:px-6 sm:pt-16 lg:my-2 lg:me-2 lg:flex lg:min-h-[calc(100vh-16px)] lg:flex-col lg:rounded-[16px] lg:bg-[var(--panelo-card)] lg:p-0 lg:shadow-[var(--panelo-shadow-sheet)]'
+            : lockDesktopReviewViewport
+              ? 'px-3.5 pt-[calc(env(safe-area-inset-top,0px)+3.5rem)] pb-[calc(env(safe-area-inset-bottom,0px)+4.75rem)] sm:px-6 sm:pt-16 md:flex md:h-screen md:flex-col md:overflow-hidden lg:my-2 lg:me-2 lg:h-[calc(100vh-16px)] lg:rounded-[16px] lg:bg-[var(--panelo-card)] lg:p-0 lg:shadow-[var(--panelo-shadow-sheet)]'
+              : 'px-3.5 pt-[calc(env(safe-area-inset-top,0px)+3.5rem)] pb-[calc(env(safe-area-inset-bottom,0px)+4.75rem)] sm:px-6 sm:pt-16 lg:my-2 lg:me-2 lg:flex lg:min-h-[calc(100vh-16px)] lg:flex-col lg:rounded-[16px] lg:bg-[var(--panelo-card)] lg:p-0 lg:shadow-[var(--panelo-shadow-sheet)]'
         }`}
       >
         {/* 桌面端 52px 轻量化工作顶栏（非专注刷题时显示） */}
@@ -1861,7 +1869,9 @@ export default function App() {
           className={
             lockQuizViewport
               ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
-              : 'lg:flex-1 lg:px-8 lg:py-6'
+              : lockDesktopReviewViewport
+                ? 'md:flex md:min-h-0 md:flex-1 md:flex-col md:overflow-hidden lg:px-7 lg:py-4'
+                : 'lg:flex-1 lg:px-8 lg:py-6'
           }
         >
         {isMobileDevice &&
@@ -1898,7 +1908,7 @@ export default function App() {
           <div
             role="status"
             className={`mx-auto flex max-w-5xl shrink-0 items-center justify-between rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm text-blue-800 dark:border-blue-800/60 dark:bg-blue-950/50 dark:text-blue-200 ${
-              lockQuizViewport ? 'mb-2.5' : 'mb-6'
+              lockQuizViewport || lockDesktopReviewViewport ? 'mb-2.5' : 'mb-6'
             }`}
           >
             <span>{liveBanner}</span>
@@ -1917,7 +1927,7 @@ export default function App() {
           <div
             role="alert"
             className={`mx-auto flex max-w-5xl shrink-0 items-center justify-between gap-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-800/70 dark:bg-red-950/40 dark:text-red-200 ${
-              lockQuizViewport ? 'mb-2.5' : 'mb-6'
+              lockQuizViewport || lockDesktopReviewViewport ? 'mb-2.5' : 'mb-6'
             }`}
           >
             <span>{loadError}</span>

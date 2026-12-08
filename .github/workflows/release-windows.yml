@@ -212,6 +212,9 @@ jobs:
       - name: Initialize Tauri Android project
         run: npx --yes @tauri-apps/cli@2 android init --ci
 
+      - name: Generate Android launcher icons from brand manifest
+        run: npx --yes @tauri-apps/cli@2 icon assets/icon-manifest.json
+
       - name: Patch AndroidManifest.xml, build.gradle.kts and MainActivity.kt for LAN HTTP sync and Camera
         shell: bash
         run: python3 scripts/patch-android-project.py

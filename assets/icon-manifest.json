@@ -1,0 +1,6 @@
+{
+  "default": "icon-master.svg",
+  "bg_color": "#141418",
+  "android_fg": "icon-android-fg.svg",
+  "android_fg_scale": 100
+}

@@ -48,9 +48,9 @@ interface ReviewViewProps {
 }
 
 const READING_SIZE_CLASS: Record<FontScale, string> = {
-  normal: 'text-[17px] leading-[1.75]',
-  large: 'text-[19px] leading-[1.8]',
-  xlarge: 'text-[21px] leading-[1.85]',
+  normal: 'text-[16px] leading-[1.65]',
+  large: 'text-[18px] leading-[1.7]',
+  xlarge: 'text-[20px] leading-[1.75]',
 };
 
 function formatLearnedDate(iso: string | null): string {
@@ -199,43 +199,48 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   };
 
   const headerSection = (
-    <div className="space-y-4 border-b border-[var(--panelo-hairline)] pb-4 sm:pb-5">
-      <div className="flex flex-wrap items-end justify-between gap-3 sm:gap-4">
-        <div>
-          <h1 className="text-xl font-bold tracking-[-0.02em] text-[var(--panelo-fg)] sm:text-2xl">
+    <div className="shrink-0 space-y-3 border-b border-[var(--panelo-hairline)] pb-3 md:flex md:flex-row md:items-center md:justify-between md:gap-4 md:space-y-0 md:pb-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 md:justify-start md:gap-4">
+        <div className="flex items-center gap-2.5">
+          <h1 className="text-xl font-bold tracking-[-0.02em] text-[var(--panelo-fg)] md:text-lg">
             每日复习
           </h1>
-          <p className="mt-1 text-xs text-[var(--panelo-fg-muted)] sm:text-sm">
-            艾宾浩斯遗忘曲线 4 轮间隔：第 1 → 3 → 7 → 15 天；最后一天点「会了」即记入「已学会」
-          </p>
+          <span className="hidden rounded-full bg-[var(--panelo-subtle)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--panelo-fg-muted)] xl:inline-flex">
+            艾宾浩斯 1→3→7→15 天
+          </span>
         </div>
-        <div className="text-xs font-medium tabular-nums text-[var(--panelo-fg-secondary)] sm:text-sm">
-          今日待复习 {dueWords.length} 词 · 本次完成 {completedCount} 词
-          {graduatedCount > 0 ? `（含会了 ${graduatedCount} 词）` : ''}
-        </div>
+        <p className="w-full text-xs text-[var(--panelo-fg-muted)] md:hidden">
+          艾宾浩斯遗忘曲线 4 轮间隔：第 1 → 3 → 7 → 15 天；最后一天点「会了」即记入「已学会」
+        </p>
+
+        {/* 复习页内置「待复习 / 已学会」Panelo 下划线切换 */}
+        <PaneloUnderlineTabs
+          ariaLabel="复习视图切换"
+          layoutId="review-subtab-indicator"
+          activeId={subTab}
+          onChange={setSubTab}
+          className="w-full md:w-auto md:border-b-0"
+          items={[
+            { id: 'due', label: '今日待复习', count: dueWords.length },
+            { id: 'learned', label: '已学会', count: learnedWords.length, icon: CheckCircle2 },
+          ]}
+        />
       </div>
 
-      {/* 复习页内置「待复习 / 已学会」Panelo 滑动下划线切换 */}
-      <PaneloUnderlineTabs
-        ariaLabel="复习视图切换"
-        layoutId="review-subtab-indicator"
-        activeId={subTab}
-        onChange={setSubTab}
-        items={[
-          { id: 'due', label: '今日待复习', count: dueWords.length },
-          { id: 'learned', label: '已学会', count: learnedWords.length, icon: CheckCircle2 },
-        ]}
-      />
+      <div className="text-xs font-medium tabular-nums text-[var(--panelo-fg-secondary)]">
+        今日待复习 {dueWords.length} 词 · 本次完成 {completedCount} 词
+        {graduatedCount > 0 ? `（含会了 ${graduatedCount} 词）` : ''}
+      </div>
     </div>
   );
 
   if (subTab === 'learned') {
     return (
-      <div className="mx-auto max-w-3xl space-y-5 sm:space-y-6">
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 md:h-full md:min-h-0 md:gap-3.5">
         {headerSection}
 
         {learnedWords.length === 0 ? (
-          <div className="panelo-card p-10 text-center sm:p-12">
+          <div className="panelo-card flex flex-col items-center justify-center p-10 text-center md:flex-1">
             <p className="text-lg font-semibold text-[var(--panelo-fg)]">
               还没有记录「已学会」的单词
             </p>
@@ -253,7 +258,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
         ) : (
           <div
             data-testid="review-learned-list"
-            className="panelo-card divide-y divide-[var(--panelo-hairline)] overflow-hidden"
+            className="panelo-card divide-y divide-[var(--panelo-hairline)] overflow-hidden md:min-h-0 md:flex-1 md:overflow-y-auto"
           >
             {learnedWords.map((item) => (
               <div
@@ -372,16 +377,16 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
 
   if (!currentCard) {
     return (
-      <div className="mx-auto max-w-3xl space-y-6">
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 md:h-full md:min-h-0 md:gap-3.5">
         {headerSection}
 
-        <div className="rounded-xl border border-slate-200 bg-white p-12 text-center dark:border-slate-800 dark:bg-[#131C31]">
-          <p className="text-xl font-semibold text-slate-900 dark:text-slate-50">
+        <div className="panelo-card flex flex-col items-center justify-center p-10 text-center md:flex-1">
+          <p className="text-xl font-semibold text-[var(--panelo-fg)]">
             {completedCount > 0
               ? `太棒了！今日 ${completedCount} 个到期单词已全部复习完成`
               : '今日没有到期的复习单词'}
           </p>
-          <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
+          <p className="mt-2 text-sm text-[var(--panelo-fg-muted)]">
             已标记为「已学会」的单词不会再出现在复习队列中
           </p>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
@@ -389,7 +394,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSubTab('learned')}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-5 py-2.5 text-sm font-semibold text-emerald-700 transition-colors hover:bg-emerald-100 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-900/40"
+                className="inline-flex items-center gap-1.5 rounded-[10px] border border-emerald-200 bg-emerald-50 px-5 py-2.5 text-sm font-semibold text-emerald-700 transition-colors hover:bg-emerald-100 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-900/40"
               >
                 <CheckCircle2 className="h-4 w-4" />
                 <span>查看已学会记录 ({learnedWords.length})</span>
@@ -398,7 +403,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
             <button
               type="button"
               onClick={onNavigateVocab}
-              className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600"
+              className="panelo-cta rounded-[10px] px-5 py-2.5 text-sm font-semibold"
             >
               前往单词库查看全部词汇
             </button>
@@ -412,15 +417,15 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   const stageInfo = getReviewStageInfo(currentCard.review.interval_days);
 
   return (
-    <div className="mx-auto max-w-3xl space-y-5 sm:space-y-6">
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 md:h-full md:min-h-0 md:gap-3.5">
       {headerSection}
 
       <div
         data-testid="review-card"
-        className="panelo-card p-5 sm:p-8"
+        className="panelo-card flex flex-col p-5 sm:p-6 md:min-h-0 md:flex-1 md:overflow-hidden md:px-7 md:py-4 lg:px-8 lg:py-5"
       >
-        {/* 元数据与艾宾浩斯 4 段式进度 */}
-        <div className="space-y-2.5">
+        {/* 顶部：元数据与艾宾浩斯 4 段式进度 */}
+        <div className="shrink-0 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--panelo-fg-muted)]">
             <span>
               {currentCard.subject} · {currentCard.source}
@@ -461,177 +466,163 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
           </div>
         </div>
 
-        {/* 正面：英文单词 + 小播放键 + 音标 + 原句 */}
-        <div className="mt-8 text-center">
-          <div className="inline-flex items-center justify-center gap-2.5">
-            {revealed ? (
-              <StudyWordButton
-                word={currentCard.word}
-                dataStudyWord={currentCard.word}
-                className="study-word cursor-pointer text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-50"
-                onTrigger={(rect, trigger) =>
-                  onWordClick({
-                    surface: currentCard.word,
-                    sentence: currentCard.context,
-                    anchorRect: rect,
-                    source: currentCard.source || '每日复习',
-                    subject: currentCard.subject,
-                    trigger,
-                  })
-                }
+        {/* 中部：单词 + 原句 + 中文释义（桌面端垂直居中，极小屏时仅内部滚动） */}
+        <div className="flex min-h-0 flex-1 flex-col justify-center py-5 md:overflow-y-auto md:py-2.5 lg:py-3">
+          <div className="text-center">
+            <div className="inline-flex items-center justify-center gap-2.5">
+              {revealed ? (
+                <StudyWordButton
+                  word={currentCard.word}
+                  dataStudyWord={currentCard.word}
+                  className="study-word cursor-pointer text-3xl font-bold tracking-tight text-[var(--panelo-fg)]"
+                  onTrigger={(rect, trigger) =>
+                    onWordClick({
+                      surface: currentCard.word,
+                      sentence: currentCard.context,
+                      anchorRect: rect,
+                      source: currentCard.source || '每日复习',
+                      subject: currentCard.subject,
+                      trigger,
+                    })
+                  }
+                />
+              ) : (
+                <h2 className="text-3xl font-bold tracking-tight text-[var(--panelo-fg)]">
+                  {currentCard.word}
+                </h2>
+              )}
+              <WordSpeakButton
+                text={currentCard.word}
+                accent={speechAccent}
+                rate={speechRate}
+                engine={speechEngine}
+                size="sm"
+                title={`点我朗读 ${currentCard.word} (快捷键 R)`}
               />
-            ) : (
-              <h2 className="text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
-                {currentCard.word}
-              </h2>
+            </div>
+            {(formatPhoneticDisplay(currentCard.phonetic) || currentCard.pos) && (
+              <p className="mt-1.5 font-mono text-sm text-[var(--panelo-fg-muted)]">
+                {formatPhoneticDisplay(currentCard.phonetic)}
+                {formatPhoneticDisplay(currentCard.phonetic) && currentCard.pos ? ' · ' : ''}
+                {currentCard.pos}
+              </p>
             )}
-            <WordSpeakButton
-              text={currentCard.word}
-              accent={speechAccent}
-              rate={speechRate}
-              engine={speechEngine}
-              size="sm"
-              title={`点我朗读 ${currentCard.word} (快捷键 R)`}
-            />
           </div>
-          {(formatPhoneticDisplay(currentCard.phonetic) || currentCard.pos) && (
-            <p className="mt-2 font-mono text-sm text-slate-500 dark:text-slate-400">
-              {formatPhoneticDisplay(currentCard.phonetic)}
-              {formatPhoneticDisplay(currentCard.phonetic) && currentCard.pos ? ' · ' : ''}
-              {currentCard.pos}
-            </p>
-          )}
-        </div>
 
-        {currentCard.context && (
-          <div className="mt-8 space-y-2.5">
-            <div className="flex items-start justify-between gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-5 dark:border-slate-800 dark:bg-slate-900/50">
-              <div
-                data-study-selectable="true"
-                data-study-source={currentCard.source}
-                data-study-subject={currentCard.subject}
-                className={`min-w-0 flex-1 text-slate-700 dark:text-slate-200 ${READING_SIZE_CLASS[fontScale]}`}
-              >
-                {(() => {
-                  const escaped = currentCard.word
-                    .trim()
-                    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                  const parts = escaped
-                    ? currentCard.context.split(
-                        new RegExp(`(${escaped}(?:s|es|ed|ing|'s|’s|')?)`, 'gi'),
-                      )
-                    : [currentCard.context];
-                  return parts.map((part, idx) =>
-                    idx % 2 === 1 ? (
-                      <mark
-                        key={idx}
-                        className="rounded bg-blue-100 px-1 py-0.5 font-semibold text-blue-900 dark:bg-blue-900/60 dark:text-blue-200"
-                      >
-                        {revealed ? (
-                          <StudyWordButton
-                            word={part}
-                            dataStudyWord={currentCard.word}
-                            className="study-word inline cursor-pointer text-left font-inherit align-baseline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-                            onTrigger={(rect, trigger) =>
-                              onWordClick({
-                                surface: currentCard.word,
-                                sentence: currentCard.context,
-                                anchorRect: rect,
-                                source: currentCard.source || '每日复习',
-                                subject: currentCard.subject,
-                                trigger,
-                              })
-                            }
-                          />
-                        ) : (
-                          part
-                        )}
-                      </mark>
+          {currentCard.context && (
+            <div className="mt-5 space-y-2 lg:mt-4">
+              <div className="flex items-start justify-between gap-2.5 rounded-xl border border-[var(--panelo-border)] bg-[var(--panelo-bg)]/75 px-4 py-3.5 lg:px-5 lg:py-3.5">
+                <div
+                  data-study-selectable="true"
+                  data-study-source={currentCard.source}
+                  data-study-subject={currentCard.subject}
+                  className={`min-w-0 flex-1 text-[var(--panelo-fg-secondary)] ${READING_SIZE_CLASS[fontScale]}`}
+                >
+                  {(() => {
+                    const escaped = currentCard.word
+                      .trim()
+                      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                    const parts = escaped
+                      ? currentCard.context.split(
+                          new RegExp(`(${escaped}(?:s|es|ed|ing|'s|’s|')?)`, 'gi'),
+                        )
+                      : [currentCard.context];
+                    return parts.map((part, idx) =>
+                      idx % 2 === 1 ? (
+                        <mark
+                          key={idx}
+                          className="rounded bg-blue-100 px-1 py-0.5 font-semibold text-blue-900 dark:bg-blue-900/60 dark:text-blue-200"
+                        >
+                          {revealed ? (
+                            <StudyWordButton
+                              word={part}
+                              dataStudyWord={currentCard.word}
+                              className="study-word inline cursor-pointer text-left font-inherit align-baseline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                              onTrigger={(rect, trigger) =>
+                                onWordClick({
+                                  surface: currentCard.word,
+                                  sentence: currentCard.context,
+                                  anchorRect: rect,
+                                  source: currentCard.source || '每日复习',
+                                  subject: currentCard.subject,
+                                  trigger,
+                                })
+                              }
+                            />
+                          ) : (
+                            part
+                          )}
+                        </mark>
+                      ) : (
+                        <InteractiveText
+                          key={idx}
+                          text={part}
+                          contextText={currentCard.context}
+                          source={currentCard.source}
+                          subject={currentCard.subject}
+                          vocabLookupMap={vocabLookupMap}
+                          onWordClick={onWordClick}
+                        />
+                      ),
+                    );
+                  })()}
+                </div>
+
+                {canAutoPreAnalyze && (
+                  <button
+                    type="button"
+                    data-testid="review-context-translate-btn"
+                    aria-pressed={showContextTranslation}
+                    title={showContextTranslation ? '收起本句中文翻译' : '点击查看本句中文翻译'}
+                    onClick={() => {
+                      const next = !showContextTranslation;
+                      setShowContextTranslation(next);
+                      if (
+                        next &&
+                        !getBlockAnalysis(currentCard.context)?.translation_zh &&
+                        !isAnalyzingText(currentCard.context)
+                      ) {
+                        void requestPageAnalysis([currentCard.context], {
+                          subject: currentCard.subject,
+                          force: true,
+                        });
+                      }
+                    }}
+                    className={`mt-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border text-[11px] font-semibold transition-colors ${
+                      showContextTranslation
+                        ? 'border-blue-400 bg-blue-50 text-blue-700 dark:border-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
+                        : 'border-[var(--panelo-border)] bg-[var(--panelo-card)] text-[var(--panelo-fg-muted)] hover:border-blue-300 hover:text-blue-600 dark:hover:border-blue-600 dark:hover:text-blue-300'
+                    }`}
+                  >
+                    {showContextTranslation && isAnalyzingText(currentCard.context) ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
                     ) : (
-                      <InteractiveText
-                        key={idx}
-                        text={part}
-                        contextText={currentCard.context}
-                        source={currentCard.source}
-                        subject={currentCard.subject}
-                        vocabLookupMap={vocabLookupMap}
-                        onWordClick={onWordClick}
-                      />
-                    ),
-                  );
-                })()}
+                      '中'
+                    )}
+                  </button>
+                )}
               </div>
 
-              {canAutoPreAnalyze && (
-                <button
-                  type="button"
-                  data-testid="review-context-translate-btn"
-                  aria-pressed={showContextTranslation}
-                  title={showContextTranslation ? '收起本句中文翻译' : '点击查看本句中文翻译'}
-                  onClick={() => {
-                    const next = !showContextTranslation;
-                    setShowContextTranslation(next);
-                    if (
-                      next &&
-                      !getBlockAnalysis(currentCard.context)?.translation_zh &&
-                      !isAnalyzingText(currentCard.context)
-                    ) {
-                      void requestPageAnalysis([currentCard.context], {
-                        subject: currentCard.subject,
-                        force: true,
-                      });
-                    }
-                  }}
-                  className={`mt-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border text-[11px] font-semibold transition-colors ${
-                    showContextTranslation
-                      ? 'border-blue-400 bg-blue-50 text-blue-700 dark:border-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
-                      : 'border-slate-200 bg-white text-slate-500 hover:border-blue-300 hover:text-blue-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:border-blue-600 dark:hover:text-blue-300'
-                  }`}
-                >
-                  {showContextTranslation && isAnalyzingText(currentCard.context) ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    '中'
-                  )}
-                </button>
+              {showContextTranslation && (
+                <div className="rounded-lg border border-blue-100 bg-blue-50/60 px-3.5 py-2 text-[13px] leading-snug text-slate-700 dark:border-blue-900/50 dark:bg-blue-950/25 dark:text-slate-200">
+                  <span className="mr-1.5 text-xs font-semibold text-blue-700 dark:text-blue-300">
+                    本句译文：
+                  </span>
+                  <span>
+                    {getBlockAnalysis(currentCard.context)?.translation_zh ||
+                      (isAnalyzingText(currentCard.context) ? '正在翻译本句…' : '暂无译文')}
+                  </span>
+                </div>
               )}
             </div>
+          )}
 
-            {showContextTranslation && (
-              <div className="rounded-lg border border-blue-100 bg-blue-50/60 px-3.5 py-2.5 text-sm leading-relaxed text-slate-700 dark:border-blue-900/50 dark:bg-blue-950/25 dark:text-slate-200">
-                <span className="mr-1.5 text-xs font-semibold text-blue-700 dark:text-blue-300">
-                  本句译文：
-                </span>
-                <span>
-                  {getBlockAnalysis(currentCard.context)?.translation_zh ||
-                    (isAnalyzingText(currentCard.context) ? '正在翻译本句…' : '暂无译文')}
-                </span>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* 背面或翻面按钮 */}
-        {!revealed ? (
-          <div className="mt-7 flex flex-wrap justify-center gap-3 sm:mt-8">
-            <button
-              type="button"
-              onClick={() => setRevealed(true)}
-              className="panelo-cta inline-flex items-center gap-2 rounded-[10px] px-6 py-3 text-sm font-semibold sm:text-base"
-            >
-              <Eye className="h-4 w-4 sm:h-5 sm:w-5" />
-              <span>
-                显示中文释义<span className="hidden sm:inline">（Space）</span>
-              </span>
-            </button>
-          </div>
-        ) : (
-          <div className="mt-8 space-y-6 border-t border-slate-200 pt-6 dark:border-slate-800">
-            <div className="text-center">
-              <p className="text-xs text-slate-500 dark:text-slate-400">中文释义</p>
+          {revealed && (
+            <div className="mt-5 border-t border-[var(--panelo-hairline)] pt-4 text-center lg:mt-4 lg:pt-3.5">
+              <p className="text-[11px] font-medium text-[var(--panelo-fg-muted)]">中文释义</p>
               <p
                 data-testid="review-meaning-zh"
-                className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-50"
+                className="mt-1.5 text-xl font-bold text-[var(--panelo-fg)] sm:text-2xl"
               >
                 {currentCard.meaning_zh || '（暂无中文释义）'}
               </p>
@@ -639,8 +630,8 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                 const synonyms = getDisplaySynonyms(currentCard);
                 if (synonyms.length === 0) return null;
                 return (
-                  <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
-                    <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                  <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
+                    <span className="text-[11px] font-medium text-[var(--panelo-fg-muted)]">
                       同义：
                     </span>
                     {synonyms.map((syn) => (
@@ -648,7 +639,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                         key={syn}
                         word={syn}
                         dataStudyWord={syn}
-                        className="study-word inline-flex cursor-pointer items-center rounded-md border border-slate-200/90 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] font-medium text-blue-700 transition-colors hover:border-blue-300 hover:bg-blue-50 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-blue-300 dark:hover:border-blue-600 dark:hover:bg-blue-950/50"
+                        className="study-word inline-flex cursor-pointer items-center rounded-md border border-[var(--panelo-border)] bg-[var(--panelo-subtle)] px-1.5 py-0.5 font-mono text-[11px] font-medium text-blue-700 transition-colors hover:border-blue-300 hover:bg-blue-50 dark:text-blue-300 dark:hover:border-blue-600 dark:hover:bg-blue-950/50"
                         onTrigger={(rect, trigger) =>
                           onWordClick({
                             surface: syn,
@@ -665,78 +656,91 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                 );
               })()}
             </div>
+          )}
+        </div>
 
-            {stageInfo.isFinalStage ? (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => void handleAnswer(false)}
-                  className="inline-flex items-center justify-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700 transition-colors hover:bg-red-100 disabled:opacity-50 dark:border-red-800/70 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-900/40"
-                >
-                  <RotateCcw className="h-4 w-4" />
-                  <span>忘了（回到第 1 天）</span>
-                </button>
+        {/* 底部固定操作栏 */}
+        <div className="mt-5 shrink-0 border-t border-[var(--panelo-hairline)] pt-4 md:mt-3 md:pt-3 lg:pt-3.5">
+          {!revealed ? (
+            <div className="flex flex-wrap justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => setRevealed(true)}
+                className="panelo-cta inline-flex items-center gap-2 rounded-[10px] px-6 py-2.5 text-sm font-semibold"
+              >
+                <Eye className="h-4 w-4 sm:h-4.5 sm:w-4.5" />
+                <span>
+                  显示中文释义<span className="hidden sm:inline">（Space）</span>
+                </span>
+              </button>
+            </div>
+          ) : stageInfo.isFinalStage ? (
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleAnswer(false)}
+                className="inline-flex items-center justify-center gap-2 rounded-[10px] border border-red-200 bg-red-50 px-4 py-2.5 text-sm font-semibold text-red-700 transition-colors hover:bg-red-100 disabled:opacity-50 dark:border-red-800/70 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-900/40"
+              >
+                <RotateCcw className="h-4 w-4" />
+                <span>忘了（回到第 1 天）</span>
+              </button>
 
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => void handleAnswer(true)}
-                  className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  <Check className="h-4 w-4" />
-                  <span>再按 15 天复习</span>
-                </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleAnswer(true)}
+                className="inline-flex items-center justify-center gap-2 rounded-[10px] border border-[var(--panelo-border)] bg-[var(--panelo-card)] px-4 py-2.5 text-sm font-semibold text-[var(--panelo-fg-secondary)] transition-colors hover:bg-[var(--panelo-subtle)] disabled:opacity-50"
+              >
+                <Check className="h-4 w-4" />
+                <span>再按 15 天复习</span>
+              </button>
 
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => void handleGraduateLearned()}
-                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:hover:bg-emerald-600"
-                >
-                  <Award className="h-4 w-4" />
-                  <span>会了（记入已学会）</span>
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={() => void handleAnswer(false)}
-                    className="inline-flex items-center justify-center gap-2 rounded-lg border border-red-200 bg-red-50 px-5 py-3 text-base font-semibold text-red-700 transition-colors hover:bg-red-100 disabled:opacity-50 dark:border-red-800/70 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-900/40"
-                  >
-                    <RotateCcw className="h-4 w-4" />
-                    <span>忘了（明天再复习）</span>
-                  </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleGraduateLearned()}
+                className="inline-flex items-center justify-center gap-2 rounded-[10px] bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:hover:bg-emerald-600"
+              >
+                <Award className="h-4 w-4" />
+                <span>会了（记入已学会）</span>
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_auto]">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleAnswer(false)}
+                className="inline-flex items-center justify-center gap-2 rounded-[10px] border border-red-200 bg-red-50 px-4 py-2.5 text-sm font-semibold text-red-700 transition-colors hover:bg-red-100 disabled:opacity-50 dark:border-red-800/70 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-900/40"
+              >
+                <RotateCcw className="h-4 w-4" />
+                <span>忘了（明天再复习）</span>
+              </button>
 
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={() => void handleAnswer(true)}
-                    className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-5 py-3 text-base font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:hover:bg-emerald-600"
-                  >
-                    <Check className="h-4 w-4" />
-                    <span>记得（第 {nextRemembered.interval_days} 天后再复习）</span>
-                  </button>
-                </div>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleAnswer(true)}
+                className="inline-flex items-center justify-center gap-2 rounded-[10px] bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:hover:bg-emerald-600"
+              >
+                <Check className="h-4 w-4" />
+                <span>记得（第 {nextRemembered.interval_days} 天后再复习）</span>
+              </button>
 
-                <div className="flex justify-center">
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={() => void handleGraduateLearned()}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2 text-xs font-semibold text-slate-600 transition-colors hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-emerald-700 dark:hover:bg-emerald-950/40 dark:hover:text-emerald-300"
-                  >
-                    <Award className="h-3.5 w-3.5" />
-                    <span>已彻底会了，提前记入「已学会」</span>
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
+              <button
+                type="button"
+                disabled={submitting}
+                title="已彻底会了，提前记入「已学会」"
+                onClick={() => void handleGraduateLearned()}
+                className="inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-[var(--panelo-border)] bg-[var(--panelo-subtle)] px-4 py-2.5 text-sm font-semibold text-[var(--panelo-fg-secondary)] transition-colors hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-50 sm:col-span-2 lg:col-span-1 dark:hover:border-emerald-700 dark:hover:bg-emerald-950/40 dark:hover:text-emerald-300"
+              >
+                <Award className="h-4 w-4 shrink-0" />
+                <span>提前记入「已学会」</span>
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
