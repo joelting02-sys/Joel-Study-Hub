@@ -275,13 +275,20 @@ export default function App() {
 
   useEffect(() => cancelHoverClose, [cancelHoverClose]);
 
-  // 同步深色模式到 <html> 与固定发音人声
+  // 同步深色模式到 <html>、安卓状态栏与固定发音人声
   useEffect(() => {
     const root = document.documentElement;
     if (preferences.theme === 'dark') {
       root.classList.add('dark');
     } else {
       root.classList.remove('dark');
+    }
+    try {
+      (
+        window as unknown as { StudyHubAndroidBridge?: { setTheme?: (dark: boolean) => void } }
+      ).StudyHubAndroidBridge?.setTheme?.(preferences.theme === 'dark');
+    } catch {
+      // 非安卓端忽略
     }
     setDefaultSpeechVoiceName(preferences.speechVoiceName);
     setDefaultSpeechNeuralVoice(preferences.speechNeuralVoice);
@@ -1475,34 +1482,36 @@ export default function App() {
         >
       {/* 移动端顶部极简标题栏（进入测验作答时隐藏以留出全屏空间） */}
       {!(activeTab === 'quiz' && isQuizSessionActive) && (
-        <header className="safe-top fixed inset-x-0 top-0 z-30 flex min-h-12 items-center justify-between border-b border-slate-200 bg-white/95 px-3 py-1.5 backdrop-blur-xs lg:hidden dark:border-slate-800 dark:bg-[#0F172A]/95">
-          <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap dark:text-slate-50">
-            Joel Study Hub
-          </span>
+        <header className="fixed inset-x-0 top-0 z-30 border-b border-slate-200/90 bg-white/95 pt-[env(safe-area-inset-top,0px)] backdrop-blur-xs lg:hidden dark:border-slate-800 dark:bg-[#0F172A]/95">
+          <div className="flex h-12 items-center justify-between px-4">
+            <span className="text-[15px] font-bold tracking-tight text-slate-900 whitespace-nowrap dark:text-slate-50">
+              Joel Study Hub
+            </span>
 
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => openSyncModal('lan')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
-            >
-              {isMobileDevice ? <Camera className="h-3.5 w-3.5" /> : <Smartphone className="h-3.5 w-3.5" />}
-              <span>同步</span>
-            </button>
-            <button
-              type="button"
-              aria-label={preferences.theme === 'dark' ? '切换浅色模式' : '切换深色模式'}
-              onClick={() =>
-                updatePreferences({ theme: preferences.theme === 'dark' ? 'light' : 'dark' })
-              }
-              className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-            >
-              {preferences.theme === 'dark' ? (
-                <Sun className="h-4 w-4" />
-              ) : (
-                <Moon className="h-4 w-4" />
-              )}
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => openSyncModal('lan')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
+              >
+                {isMobileDevice ? <Camera className="h-3.5 w-3.5" /> : <Smartphone className="h-3.5 w-3.5" />}
+                <span>同步</span>
+              </button>
+              <button
+                type="button"
+                aria-label={preferences.theme === 'dark' ? '切换浅色模式' : '切换深色模式'}
+                onClick={() =>
+                  updatePreferences({ theme: preferences.theme === 'dark' ? 'light' : 'dark' })
+                }
+                className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                {preferences.theme === 'dark' ? (
+                  <Sun className="h-4 w-4" />
+                ) : (
+                  <Moon className="h-4 w-4" />
+                )}
+              </button>
+            </div>
           </div>
         </header>
       )}
@@ -1618,8 +1627,8 @@ export default function App() {
       <main
         className={`min-w-0 flex-1 ${
           lockQuizViewport
-            ? 'safe-top safe-bottom flex h-[100dvh] flex-col overflow-hidden px-2.5 pt-2 pb-2 sm:px-6 lg:h-screen lg:px-6 lg:pt-4 lg:pb-4'
-            : 'px-3 pt-15 pb-20 sm:px-6 sm:pt-18 lg:px-10 lg:pt-8 lg:pb-16'
+            ? 'flex h-[100dvh] flex-col overflow-hidden px-3 pt-[calc(env(safe-area-inset-top,0px)+0.5rem)] pb-[calc(env(safe-area-inset-bottom,0px)+0.5rem)] sm:px-6 sm:pt-4 sm:pb-4 lg:h-screen lg:px-6 lg:pt-4 lg:pb-4'
+            : 'px-3.5 pt-[calc(env(safe-area-inset-top,0px)+3.75rem)] pb-[calc(env(safe-area-inset-bottom,0px)+4.75rem)] sm:px-6 sm:pt-18 lg:px-10 lg:pt-8 lg:pb-16'
         }`}
       >
         {isMobileDevice &&
@@ -2040,28 +2049,30 @@ export default function App() {
       {!(activeTab === 'quiz' && isQuizSessionActive) && (
         <nav
           aria-label="移动端底部导航"
-          className="safe-bottom fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-slate-200 bg-white/95 px-1 pt-1.5 backdrop-blur-xs lg:hidden dark:border-slate-800 dark:bg-[#0F172A]/95"
+          className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200/90 bg-white/95 px-2 pt-1.5 pb-[calc(env(safe-area-inset-bottom,0px)+0.375rem)] backdrop-blur-xs lg:hidden dark:border-slate-800 dark:bg-[#0F172A]/95"
         >
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                aria-current={isActive ? 'page' : undefined}
-                onClick={() => selectNav(item.id)}
-                className={`flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium transition-colors ${
-                  isActive
-                    ? 'text-blue-600 dark:text-blue-400'
-                    : 'text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
-              </button>
-            );
-          })}
+          <div className="flex items-center justify-around gap-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={isActive ? 'page' : undefined}
+                  onClick={() => selectNav(item.id)}
+                  className={`flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium transition-colors ${
+                    isActive
+                      ? 'bg-blue-50/90 font-semibold text-blue-600 dark:bg-blue-950/60 dark:text-blue-400'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </nav>
       )}
 

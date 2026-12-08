@@ -77,13 +77,17 @@ def patch_main_activity() -> None:
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Message
 import android.view.View
 import android.webkit.ConsoleMessage
 import android.webkit.GeolocationPermissions
+import android.webkit.JavascriptInterface
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
@@ -92,13 +96,61 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {{
     private var pendingCameraPermissionRequest: PermissionRequest? = null
     private val cameraPermissionReqCode = 2048
 
+    private inner class StudyHubThemeBridge {{
+        @JavascriptInterface
+        fun setTheme(isDark: Boolean) {{
+            runOnUiThread {{
+                applySystemBarStyle(isDark)
+            }}
+        }}
+    }}
+
+    override fun onCreate(savedInstanceState: Bundle?) {{
+        super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val isNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        applySystemBarStyle(isNight)
+
+        val rootView = findViewById<View>(android.R.id.content)
+        if (rootView != null) {{
+            ViewCompat.setOnApplyWindowInsetsListener(rootView) {{ view, windowInsets ->
+                val insets = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars()
+                        or WindowInsetsCompat.Type.displayCutout()
+                        or WindowInsetsCompat.Type.ime()
+                )
+                view.setPadding(insets.left, insets.top, insets.right, insets.bottom)
+                WindowInsetsCompat.CONSUMED
+            }}
+            ViewCompat.requestApplyInsets(rootView)
+        }}
+    }}
+
+    @Suppress("DEPRECATION")
+    private fun applySystemBarStyle(isDark: Boolean) {{
+        val bgColor = Color.parseColor(if (isDark) "#0F172A" else "#F8FAFC")
+        window.decorView.setBackgroundColor(bgColor)
+        findViewById<View>(android.R.id.content)?.setBackgroundColor(bgColor)
+        if (Build.VERSION.SDK_INT < 35) {{
+            window.statusBarColor = bgColor
+            window.navigationBarColor = bgColor
+        }}
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = !isDark
+        controller.isAppearanceLightNavigationBars = !isDark
+    }}
+
     override fun onWebViewCreate(webView: WebView) {{
         super.onWebViewCreate(webView)
+        webView.addJavascriptInterface(StudyHubThemeBridge(), "StudyHubAndroidBridge")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
             val baseClient = webView.webChromeClient
             webView.webChromeClient = object : WebChromeClient() {{
@@ -233,7 +285,22 @@ class MainActivity : TauriActivity() {{
     print(patched_kt)
 
 
+def patch_proguard() -> None:
+    proguard = Path("src-tauri/gen/android/app/proguard-rules.pro")
+    rule = "-keepclassmembers class * {\n    @android.webkit.JavascriptInterface <methods>;\n}\n"
+    if proguard.exists():
+        ptext = proguard.read_text(encoding="utf-8")
+        if "@android.webkit.JavascriptInterface" not in ptext:
+            if ptext and not ptext.endswith("\n"):
+                ptext += "\n"
+            proguard.write_text(ptext + "\n" + rule, encoding="utf-8")
+    else:
+        proguard.parent.mkdir(parents=True, exist_ok=True)
+        proguard.write_text(rule, encoding="utf-8")
+
+
 if __name__ == "__main__":
     patch_manifest()
     patch_gradle()
     patch_main_activity()
+    patch_proguard()
