@@ -136,7 +136,7 @@ class MainActivity : TauriActivity() {{
 
     @Suppress("DEPRECATION")
     private fun applySystemBarStyle(isDark: Boolean) {{
-        val bgColor = Color.parseColor(if (isDark) "#0F172A" else "#F8FAFC")
+        val bgColor = Color.parseColor(if (isDark) "#0C0C0E" else "#F7F7F8")
         window.decorView.setBackgroundColor(bgColor)
         findViewById<View>(android.R.id.content)?.setBackgroundColor(bgColor)
         if (Build.VERSION.SDK_INT < 35) {{

@@ -324,10 +324,15 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
       }
       className={
         isBottomSheet
-          ? 'fixed z-50 max-h-[64vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl shadow-slate-900/20 dark:border-slate-700 dark:bg-[#131C31] dark:shadow-black/50'
-          : 'fixed z-50 max-w-[calc(100vw-24px)] rounded-xl border border-slate-200 bg-white p-4 shadow-xl shadow-slate-900/10 dark:border-slate-700 dark:bg-[#131C31] dark:shadow-black/40'
+          ? 'fixed z-50 max-h-[64vh] overflow-y-auto rounded-[20px] bg-[var(--panelo-popover)] p-4 shadow-[var(--panelo-shadow-popover)] ring-1 ring-[var(--panelo-border)]'
+          : 'fixed z-50 max-w-[calc(100vw-24px)] rounded-[14px] bg-[var(--panelo-popover)] p-4 shadow-[var(--panelo-shadow-popover)] ring-1 ring-[var(--panelo-border)]'
       }
     >
+      {isBottomSheet && (
+        <div className="mb-2 flex justify-center">
+          <span className="h-1 w-9 rounded-full bg-zinc-300 dark:bg-zinc-700" />
+        </div>
+      )}
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           {loading || !result ? (
@@ -705,7 +710,7 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
                       type="button"
                       onClick={() => void handleSyncMeaning()}
                       disabled={updatingMeaning || togglingStatus}
-                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+                      className="panelo-cta inline-flex flex-1 items-center justify-center gap-1.5 rounded-[10px] px-3 py-2 text-sm font-semibold disabled:opacity-60 whitespace-nowrap"
                     >
                       <Check className="h-4 w-4" />
                       <span>{updatingMeaning ? '更新中…' : '更新词库释义'}</span>
@@ -768,7 +773,7 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
                 type="button"
                 onClick={() => void handleSave()}
                 disabled={saving || translatingApi}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+                className="panelo-cta inline-flex flex-1 items-center justify-center gap-1.5 rounded-[10px] px-3 py-2 text-sm font-semibold disabled:opacity-60 whitespace-nowrap"
               >
                 <Plus className="h-4 w-4" />
                 <span>{saving ? '保存中…' : '加入单词库'}</span>

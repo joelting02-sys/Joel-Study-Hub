@@ -145,7 +145,7 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
         e.preventDefault();
       }}
       onClick={(e) => e.stopPropagation()}
-      className="fixed z-50 flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-1 shadow-lg shadow-slate-900/15 dark:border-slate-700 dark:bg-[#131C31] dark:shadow-black/50"
+      className="fixed z-50 flex items-center gap-0.5 rounded-full bg-[#18181b] px-1.5 py-1 text-[#fafafa] shadow-[var(--panelo-shadow-popover)] ring-1 ring-white/15 dark:bg-[#222326]"
     >
       <button
         type="button"
@@ -156,12 +156,12 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
             engine: speechEngine,
           });
         }}
-        className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold text-slate-700 transition-colors hover:bg-blue-50 hover:text-blue-700 dark:text-slate-200 dark:hover:bg-blue-950/60 dark:hover:text-blue-300"
+        className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-zinc-200 transition-colors hover:bg-white/10 hover:text-white"
       >
         <Play className="h-3 w-3 fill-current" />
         <span>读</span>
       </button>
-      <span className="h-3.5 w-px bg-slate-200 dark:bg-slate-700" aria-hidden="true" />
+      <span className="h-3.5 w-px bg-white/15" aria-hidden="true" />
       <button
         type="button"
         onClick={() => {
@@ -178,7 +178,7 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
           window.getSelection()?.removeAllRanges();
           onTranslateSelection(payload);
         }}
-        className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold text-blue-600 transition-colors hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/60"
+        className="inline-flex items-center gap-1 rounded-full bg-[#4062e0] px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-[#3252cc] dark:bg-[#7498ff] dark:text-[#0a0a0a]"
       >
         <Languages className="h-3.5 w-3.5" />
         <span>译</span>

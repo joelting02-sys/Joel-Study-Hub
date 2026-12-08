@@ -31,6 +31,7 @@ import {
   type WordClickPayload,
 } from './InteractiveText';
 import { WordSpeakButton } from './WordSpeakButton';
+import { PaneloUnderlineTabs } from './ui/PaneloPrimitives';
 
 interface ReviewViewProps {
   words: VocabEntry[];
@@ -198,76 +199,53 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   };
 
   const headerSection = (
-    <div className="space-y-4 border-b border-slate-200 pb-5 dark:border-slate-800">
-      <div className="flex flex-wrap items-end justify-between gap-4">
+    <div className="space-y-4 border-b border-[var(--panelo-hairline)] pb-4 sm:pb-5">
+      <div className="flex flex-wrap items-end justify-between gap-3 sm:gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+          <h1 className="text-xl font-bold tracking-[-0.02em] text-[var(--panelo-fg)] sm:text-2xl">
             每日复习
           </h1>
-          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+          <p className="mt-1 text-xs text-[var(--panelo-fg-muted)] sm:text-sm">
             艾宾浩斯遗忘曲线 4 轮间隔：第 1 → 3 → 7 → 15 天；最后一天点「会了」即记入「已学会」
           </p>
         </div>
-        <div className="text-sm font-medium tabular-nums text-slate-600 dark:text-slate-300">
+        <div className="text-xs font-medium tabular-nums text-[var(--panelo-fg-secondary)] sm:text-sm">
           今日待复习 {dueWords.length} 词 · 本次完成 {completedCount} 词
           {graduatedCount > 0 ? `（含会了 ${graduatedCount} 词）` : ''}
         </div>
       </div>
 
-      {/* 复习页内置「待复习 / 已学会」切换按钮 */}
-      <div
-        role="tablist"
-        aria-label="复习视图切换"
-        className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1 w-fit dark:bg-slate-800/80"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === 'due'}
-          onClick={() => setSubTab('due')}
-          className={`rounded-md px-4 py-1.5 text-sm font-semibold tabular-nums transition-colors whitespace-nowrap ${
-            subTab === 'due'
-              ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-50'
-              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-          }`}
-        >
-          今日待复习 ({dueWords.length})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === 'learned'}
-          onClick={() => setSubTab('learned')}
-          className={`inline-flex items-center gap-1.5 rounded-md px-4 py-1.5 text-sm font-semibold tabular-nums transition-colors whitespace-nowrap ${
-            subTab === 'learned'
-              ? 'bg-white text-emerald-700 shadow-xs dark:bg-slate-900 dark:text-emerald-400'
-              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-          }`}
-        >
-          <CheckCircle2 className="h-4 w-4" />
-          <span>已学会 ({learnedWords.length})</span>
-        </button>
-      </div>
+      {/* 复习页内置「待复习 / 已学会」Panelo 滑动下划线切换 */}
+      <PaneloUnderlineTabs
+        ariaLabel="复习视图切换"
+        layoutId="review-subtab-indicator"
+        activeId={subTab}
+        onChange={setSubTab}
+        items={[
+          { id: 'due', label: '今日待复习', count: dueWords.length },
+          { id: 'learned', label: '已学会', count: learnedWords.length, icon: CheckCircle2 },
+        ]}
+      />
     </div>
   );
 
   if (subTab === 'learned') {
     return (
-      <div className="mx-auto max-w-3xl space-y-6">
+      <div className="mx-auto max-w-3xl space-y-5 sm:space-y-6">
         {headerSection}
 
         {learnedWords.length === 0 ? (
-          <div className="rounded-xl border border-slate-200 bg-white p-12 text-center dark:border-slate-800 dark:bg-[#131C31]">
-            <p className="text-lg font-semibold text-slate-900 dark:text-slate-50">
+          <div className="panelo-card p-10 text-center sm:p-12">
+            <p className="text-lg font-semibold text-[var(--panelo-fg)]">
               还没有记录「已学会」的单词
             </p>
-            <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
+            <p className="mt-2 text-sm text-[var(--panelo-fg-muted)]">
               在复习时点「会了」或「已会了」，就会自动收录到这里
             </p>
             <button
               type="button"
               onClick={() => setSubTab('due')}
-              className="mt-5 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600"
+              className="panelo-cta mt-5 rounded-[10px] px-5 py-2.5 text-sm font-semibold"
             >
               返回今日复习
             </button>
@@ -275,7 +253,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
         ) : (
           <div
             data-testid="review-learned-list"
-            className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-[#131C31]"
+            className="panelo-card divide-y divide-[var(--panelo-hairline)] overflow-hidden"
           >
             {learnedWords.map((item) => (
               <div
@@ -434,32 +412,52 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   const stageInfo = getReviewStageInfo(currentCard.review.interval_days);
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6">
+    <div className="mx-auto max-w-3xl space-y-5 sm:space-y-6">
       {headerSection}
 
       <div
         data-testid="review-card"
-        className="rounded-xl border border-slate-200 bg-white p-8 dark:border-slate-800 dark:bg-[#131C31]"
+        className="panelo-card p-5 sm:p-8"
       >
-        {/* 元数据与艾宾浩斯进度 */}
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-          <span>
-            {currentCard.subject} · {currentCard.source}
-          </span>
-          <div className="flex flex-wrap items-center gap-2">
-            <span
-              className={`rounded-full px-2.5 py-0.5 font-semibold tabular-nums ${
-                stageInfo.isFinalStage
-                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                  : 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
-              }`}
-            >
-              第 {stageInfo.stage}/{stageInfo.totalStages} 轮 ·{' '}
-              {stageInfo.isFinalStage
-                ? `第 ${currentCard.review.interval_days} 天（最后一轮）`
-                : `当前间隔 ${currentCard.review.interval_days} 天`}
+        {/* 元数据与艾宾浩斯 4 段式进度 */}
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--panelo-fg-muted)]">
+            <span>
+              {currentCard.subject} · {currentCard.source}
             </span>
-            <span className="tabular-nums">已查询 {currentCard.lookup_count} 次</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`rounded-full px-2.5 py-0.5 font-semibold tabular-nums ${
+                  stageInfo.isFinalStage
+                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-[var(--panelo-accent-soft)] text-[var(--panelo-accent-fg)]'
+                }`}
+              >
+                第 {stageInfo.stage}/{stageInfo.totalStages} 轮 ·{' '}
+                {stageInfo.isFinalStage
+                  ? `第 ${currentCard.review.interval_days} 天（最后一轮）`
+                  : `当前间隔 ${currentCard.review.interval_days} 天`}
+              </span>
+              <span className="tabular-nums">已查询 {currentCard.lookup_count} 次</span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-4 gap-1.5" aria-label="艾宾浩斯 4 轮记忆进度">
+            {Array.from({ length: stageInfo.totalStages }, (_, idx) => {
+              const filled = idx < stageInfo.stage;
+              return (
+                <div
+                  key={idx}
+                  className={`h-1.5 rounded-full transition-colors ${
+                    filled
+                      ? stageInfo.isFinalStage
+                        ? 'bg-emerald-500 dark:bg-emerald-400'
+                        : 'bg-[#4062e0] dark:bg-[#7498ff]'
+                      : 'panelo-hatch'
+                  }`}
+                />
+              );
+            })}
           </div>
         </div>
 
@@ -615,14 +613,16 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
 
         {/* 背面或翻面按钮 */}
         {!revealed ? (
-          <div className="mt-8 flex flex-wrap justify-center gap-3">
+          <div className="mt-7 flex flex-wrap justify-center gap-3 sm:mt-8">
             <button
               type="button"
               onClick={() => setRevealed(true)}
-              className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-6 py-3 text-base font-semibold text-white transition-colors hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600"
+              className="panelo-cta inline-flex items-center gap-2 rounded-[10px] px-6 py-3 text-sm font-semibold sm:text-base"
             >
-              <Eye className="h-5 w-5" />
-              <span>显示中文释义（Space）</span>
+              <Eye className="h-4 w-4 sm:h-5 sm:w-5" />
+              <span>
+                显示中文释义<span className="hidden sm:inline">（Space）</span>
+              </span>
             </button>
           </div>
         ) : (

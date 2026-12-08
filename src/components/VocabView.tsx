@@ -34,6 +34,7 @@ import { formatPhoneticDisplay } from '../lib/lookupHelpers';
 import { vocabAiCacheFromLookup } from '../lib/translationCache';
 import { InteractiveText, StudyWordButton, type WordClickPayload } from './InteractiveText';
 import { WordSpeakButton } from './WordSpeakButton';
+import { PaneloUnderlineTabs, getSubjectTone } from './ui/PaneloPrimitives';
 
 interface VocabViewProps {
   words: VocabEntry[];
@@ -368,26 +369,26 @@ export const VocabView: React.FC<VocabViewProps> = ({
   };
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
-      <div className="border-b border-slate-200 pb-5 dark:border-slate-800">
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+    <div className="mx-auto max-w-6xl space-y-5 sm:space-y-6">
+      <div className="border-b border-[var(--panelo-hairline)] pb-4 sm:pb-5">
+        <h1 className="text-xl font-bold tracking-[-0.02em] text-[var(--panelo-fg)] sm:text-2xl">
           单词库
         </h1>
-        <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+        <p className="mt-1 text-xs text-[var(--panelo-fg-muted)] sm:text-sm">
           鼠标指到或点击任意英文单词或原句词即可调用词典 / 翻译接口查义，修改实时写入 vocab.json
         </p>
       </div>
 
       {/* 快速查词 / 翻译模型一键入库 */}
-      <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-[#131C31]">
+      <section className="panelo-card space-y-3 p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Languages className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            <Languages className="h-4 w-4 text-[#4062e0] dark:text-[#7498ff]" />
+            <h2 className="text-sm font-semibold text-[var(--panelo-fg)]">
               快速查词翻译并加入单词库
             </h2>
           </div>
-          <span className="text-xs text-slate-500 dark:text-slate-400">
+          <span className="text-xs text-[var(--panelo-fg-muted)]">
             {translationConfigured
               ? '已接入外部翻译模型 API（未收录词自动调用）'
               : '当前使用离线词典（可在「设置」接入你的翻译模型 API）'}
@@ -404,7 +405,7 @@ export const VocabView: React.FC<VocabViewProps> = ({
               if (quickSavedNotice) setQuickSavedNotice('');
             }}
             placeholder="输入英文单词或词组，例如 amortization"
-            className="flex-1 rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            className="flex-1 rounded-[10px] border border-[var(--panelo-border)] bg-[var(--panelo-bg)] px-3.5 py-2 text-sm text-[var(--panelo-fg)] placeholder:text-[var(--panelo-fg-muted)] focus:border-[#4062e0] focus:bg-[var(--panelo-card)] focus:outline-none"
           />
           <input
             type="text"
@@ -412,12 +413,12 @@ export const VocabView: React.FC<VocabViewProps> = ({
             value={quickContext}
             onChange={(e) => setQuickContext(e.target.value)}
             placeholder="可选：粘贴所在英文原句（留空时由大模型自动生成例句）"
-            className="flex-1 rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            className="flex-1 rounded-[10px] border border-[var(--panelo-border)] bg-[var(--panelo-bg)] px-3.5 py-2 text-sm text-[var(--panelo-fg)] placeholder:text-[var(--panelo-fg-muted)] focus:border-[#4062e0] focus:bg-[var(--panelo-card)] focus:outline-none"
           />
           <button
             type="submit"
             disabled={quickLoading || !quickWord.trim() || Boolean(existingInputMatch)}
-            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+            className="panelo-cta inline-flex items-center justify-center gap-1.5 rounded-[10px] px-4 py-2 text-sm font-semibold disabled:opacity-50 whitespace-nowrap"
           >
             {quickLoading ? (
               <>
@@ -637,50 +638,28 @@ export const VocabView: React.FC<VocabViewProps> = ({
       )}
 
       {/* 分页 + 搜索 + 科目筛选 + 排序 */}
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div
-          role="tablist"
-          aria-label="单词状态分类"
-          className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1 w-fit dark:bg-slate-800/80"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'learning'}
-            onClick={() => setActiveTab('learning')}
-            className={`rounded-md px-4 py-1.5 text-sm font-semibold tabular-nums transition-colors whitespace-nowrap ${
-              activeTab === 'learning'
-                ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-50'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-            }`}
-          >
-            学习中 ({learningCount})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'learned'}
-            onClick={() => setActiveTab('learned')}
-            className={`rounded-md px-4 py-1.5 text-sm font-semibold tabular-nums transition-colors whitespace-nowrap ${
-              activeTab === 'learned'
-                ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-50'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-            }`}
-          >
-            已学会 ({learnedCount})
-          </button>
-        </div>
+      <div className="flex flex-col gap-3.5 lg:flex-row lg:items-end lg:justify-between">
+        <PaneloUnderlineTabs
+          ariaLabel="单词状态分类"
+          layoutId="vocab-status-tabs"
+          activeId={activeTab}
+          onChange={setActiveTab}
+          items={[
+            { id: 'learning', label: '学习中', count: learningCount },
+            { id: 'learned', label: '已学会', count: learnedCount },
+          ]}
+        />
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="relative flex-1 sm:w-64 sm:flex-none">
-            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--panelo-fg-muted)]" />
             <input
               type="search"
               aria-label="搜索单词或中文释义"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="搜索单词、中文或原句…"
-              className="w-full rounded-lg border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              className="w-full rounded-[10px] border border-[var(--panelo-border)] bg-[var(--panelo-card)] py-2 pr-3 pl-9 text-sm text-[var(--panelo-fg)] placeholder:text-[var(--panelo-fg-muted)] focus:border-[#4062e0] focus:outline-none"
             />
           </div>
 
@@ -689,7 +668,7 @@ export const VocabView: React.FC<VocabViewProps> = ({
               aria-label="按科目筛选"
               value={subject}
               onChange={(e) => setSubject(e.target.value as 'ALL' | SubjectCode)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              className="rounded-[10px] border border-[var(--panelo-border)] bg-[var(--panelo-card)] px-3 py-2 text-sm text-[var(--panelo-fg)] focus:border-[#4062e0] focus:outline-none"
             >
               <option value="ALL">全部科目</option>
               {availableSubjects.map((s) => (
@@ -704,7 +683,7 @@ export const VocabView: React.FC<VocabViewProps> = ({
             aria-label="排序方式"
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as 'added_desc' | 'lookup_desc')}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            className="rounded-[10px] border border-[var(--panelo-border)] bg-[var(--panelo-card)] px-3 py-2 text-sm text-[var(--panelo-fg)] focus:border-[#4062e0] focus:outline-none"
           >
             <option value="added_desc">按加入日期最新</option>
             <option value="lookup_desc">按查询次数最多</option>
@@ -714,18 +693,18 @@ export const VocabView: React.FC<VocabViewProps> = ({
 
       {/* 单词列表 */}
       {visibleWords.length === 0 ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-12 text-center dark:border-slate-800 dark:bg-[#131C31]">
-          <p className="text-base font-medium text-slate-800 dark:text-slate-200">
+        <div className="panelo-card p-10 text-center sm:p-12">
+          <p className="text-base font-medium text-[var(--panelo-fg)]">
             {activeTab === 'learning' ? '暂无「学习中」的单词' : '暂无「已学会」的单词'}
           </p>
-          <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
+          <p className="mt-1.5 text-sm text-[var(--panelo-fg-muted)]">
             在测验中点击英文单词、使用上方快速查词，或由本地 Agent 写入 <span className="font-mono">vocab_inbox/</span> 即可加入单词库
           </p>
         </div>
       ) : (
         <div
           data-testid="vocab-list"
-          className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-[#131C31]"
+          className="panelo-card divide-y divide-[var(--panelo-hairline)] overflow-hidden"
         >
           {visibleWords.map((item) => {
             const addedDate = item.added_at.slice(0, 10);

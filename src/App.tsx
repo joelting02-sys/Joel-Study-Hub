@@ -16,7 +16,10 @@ import {
   Loader2,
   Moon,
   MousePointerClick,
+  PanelLeftClose,
+  PanelLeftOpen,
   RotateCw,
+  Search,
   Settings,
   Smartphone,
   Sun,
@@ -93,11 +96,13 @@ import { VocabView } from './components/VocabView';
 import { ReviewView } from './components/ReviewView';
 import { SettingsView } from './components/SettingsView';
 import { SyncModal } from './components/SyncModal';
+import { PaneloCommandPalette } from './components/ui/PaneloPrimitives';
 
 type NavTab = 'quiz' | 'flashcards' | 'vocab' | 'review' | 'settings';
 
 const PREFS_STORAGE_KEY = 'studyhub_preferences_v1';
 const QUIZ_PROGRESS_STORAGE_KEY = 'studyhub_quiz_progress_v1';
+const SIDEBAR_COLLAPSED_KEY = 'studyhub_sidebar_collapsed_v1';
 
 function normalizeQuizProgressFile(raw: unknown): QuizProgressFile {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
@@ -213,6 +218,27 @@ export default function App() {
   const [updateRestartError, setUpdateRestartError] = useState('');
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   const [syncModalTab, setSyncModalTab] = useState<'lan' | 'file'>('lan');
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const [commandQuizRequest, setCommandQuizRequest] = useState<{ quizId: string; seq: number } | null>(null);
+  const [commandDeckRequest, setCommandDeckRequest] = useState<{ deckId: string; seq: number } | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? '1' : '0');
+      } catch {
+        // 忽略存储异常
+      }
+      return next;
+    });
+  }, []);
   const openSyncModal = useCallback((tab: 'lan' | 'file' = 'lan') => {
     setSyncModalTab(tab);
     setIsSyncModalOpen(true);
@@ -298,6 +324,18 @@ export default function App() {
       // 忽略存储配额异常
     }
   }, [preferences]);
+
+  // 全局 Ctrl+K / Cmd+K 快捷命令面板
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const updatePreferences = useCallback((patch: Partial<AppPreferences>) => {
     setPreferences((prev) => ({ ...prev, ...patch }));
@@ -1472,30 +1510,54 @@ export default function App() {
     ],
   );
 
+  const activeNavMeta = navItems.find((item) => item.id === activeTab) ?? navItems[0];
+  const isModalOrPopoverBlocking =
+    Boolean(activeLookup) || isUpdateModalOpen || isCommandPaletteOpen;
+
   return (
     <WordLookupBehaviorContext.Provider value={wordLookupBehavior}>
       <PageAnalysisContext.Provider value={pageAnalysisContextValue}>
         <div
-          className={`flex bg-slate-50 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100 ${
+          className={`flex bg-[var(--panelo-bg)] text-[var(--panelo-fg)] ${
             lockQuizViewport ? 'h-[100dvh] overflow-hidden lg:h-screen' : 'min-h-screen'
           }`}
         >
-      {/* 移动端顶部极简标题栏（进入测验作答时隐藏以留出全屏空间） */}
+      {/* 移动端顶部上下文标题栏（进入测验作答时隐藏以留出全屏空间） */}
       {!(activeTab === 'quiz' && isQuizSessionActive) && (
-        <header className="fixed inset-x-0 top-0 z-30 border-b border-slate-200/90 bg-white/95 pt-[env(safe-area-inset-top,0px)] backdrop-blur-xs lg:hidden dark:border-slate-800 dark:bg-[#0F172A]/95">
-          <div className="flex h-12 items-center justify-between px-4">
-            <span className="text-[15px] font-bold tracking-tight text-slate-900 whitespace-nowrap dark:text-slate-50">
-              Joel Study Hub
-            </span>
+        <header className="fixed inset-x-0 top-0 z-30 border-b border-[var(--panelo-hairline)] bg-[var(--panelo-card)]/95 pt-[env(safe-area-inset-top,0px)] backdrop-blur-md lg:hidden">
+          <div className="flex h-12 items-center justify-between px-3.5">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[var(--panelo-cta-bg)] text-[11px] font-bold text-[var(--panelo-cta-fg)] shadow-xs">
+                S
+              </span>
+              <span className="truncate text-[15px] font-semibold tracking-[-0.01em] text-[var(--panelo-fg)]">
+                {activeNavMeta.label}
+              </span>
+            </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => openSyncModal('lan')}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
+                aria-label="搜索测验、闪卡与操作"
+                onClick={() => setIsCommandPaletteOpen(true)}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-[10px] text-[var(--panelo-fg-muted)] transition-colors hover:bg-[var(--panelo-subtle)] hover:text-[var(--panelo-fg)]"
               >
-                {isMobileDevice ? <Camera className="h-3.5 w-3.5" /> : <Smartphone className="h-3.5 w-3.5" />}
-                <span>同步</span>
+                <Search className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="打开同步"
+                onClick={() => openSyncModal('lan')}
+                className="relative inline-flex h-8 w-8 items-center justify-center rounded-[10px] text-[var(--panelo-fg-muted)] transition-colors hover:bg-[var(--panelo-subtle)] hover:text-[var(--panelo-fg)]"
+              >
+                {isMobileDevice ? <Camera className="h-4 w-4" /> : <Smartphone className="h-4 w-4" />}
+                {isMobileDevice &&
+                  !loading &&
+                  quizzes.length === 0 &&
+                  flashcards.length === 0 &&
+                  words.length === 0 && (
+                    <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[#4062e0] dark:bg-[#7498ff]" />
+                  )}
               </button>
               <button
                 type="button"
@@ -1503,7 +1565,7 @@ export default function App() {
                 onClick={() =>
                   updatePreferences({ theme: preferences.theme === 'dark' ? 'light' : 'dark' })
                 }
-                className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-[10px] text-[var(--panelo-fg-muted)] transition-colors hover:bg-[var(--panelo-subtle)] hover:text-[var(--panelo-fg)]"
               >
                 {preferences.theme === 'dark' ? (
                   <Sun className="h-4 w-4" />
@@ -1516,71 +1578,168 @@ export default function App() {
         </header>
       )}
 
-      {/* 桌面端左侧主导航栏（移动端仅保留底部导航，不再弹出左侧抽屉） */}
+      {/* 桌面端左侧可折叠主导航栏（移动端仅保留底部导航，不再弹出左侧抽屉） */}
       <aside
         aria-label="主导航"
-        className="hidden lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-60 lg:shrink-0 lg:flex-col lg:border-r lg:border-slate-200 lg:bg-white dark:lg:border-slate-800 dark:lg:bg-[#0F172A]"
+        className={`hidden lg:sticky lg:top-0 lg:flex lg:h-screen lg:shrink-0 lg:flex-col lg:transition-[width] lg:duration-300 lg:ease-[cubic-bezier(0.77,0,0.175,1)] ${
+          sidebarCollapsed ? 'lg:w-[68px]' : 'lg:w-[228px]'
+        }`}
       >
-        <div className="flex h-16 items-center justify-between border-b border-slate-200 px-5 dark:border-slate-800">
-          <span className="text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap dark:text-slate-50">
-            Joel Study Hub
-          </span>
-        </div>
-
-        <nav className="flex-1 space-y-1 p-3">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                aria-current={isActive ? 'page' : undefined}
-                onClick={() => selectNav(item.id)}
-                className={`flex w-full items-center justify-between rounded-lg px-3.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
-                  isActive
-                    ? 'bg-blue-50 font-semibold text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
-                }`}
-              >
-                <span className="flex items-center gap-3">
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span>{item.label}</span>
-                </span>
-                {typeof item.count === 'number' && item.count > 0 && (
-                  <span className="font-mono text-xs tabular-nums text-slate-400 dark:text-slate-500">
-                    {item.count}
-                  </span>
-                )}
-                {item.id === 'settings' &&
-                  (updateState?.phase === 'available' ||
-                    updateState?.phase === 'downloaded' ||
-                    updateState?.phase === 'installing') && (
-                    <span
-                      aria-label="发现新版本"
-                      className="h-2 w-2 rounded-full bg-blue-600 dark:bg-blue-400"
-                    />
-                  )}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* 底部查词方式、扫码同步与主题切换 */}
-        <div className="space-y-1 border-t border-slate-200 p-3 dark:border-slate-800">
+        <div
+          className={`flex h-14 items-center px-3 ${
+            sidebarCollapsed ? 'justify-center' : 'justify-between'
+          }`}
+        >
+          {!sidebarCollapsed && (
+            <div className="flex min-w-0 items-center gap-2.5 pl-1">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--panelo-cta-bg)] text-xs font-bold text-[var(--panelo-cta-fg)] shadow-xs">
+                S
+              </span>
+              <span className="truncate text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--panelo-fg)]">
+                Joel Study Hub
+              </span>
+            </div>
+          )}
           <button
             type="button"
-            onClick={() => openSyncModal('lan')}
-            className="flex w-full items-center justify-between rounded-lg px-3.5 py-2.5 text-sm font-medium text-blue-700 transition-colors hover:bg-blue-50 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-blue-300 dark:hover:bg-blue-950/50"
+            title={sidebarCollapsed ? '展开导航栏' : '收起导航栏'}
+            aria-label={sidebarCollapsed ? '展开导航栏' : '收起导航栏'}
+            onClick={toggleSidebarCollapsed}
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--panelo-fg-muted)] transition-colors hover:bg-[var(--panelo-subtle)] hover:text-[var(--panelo-fg)]"
           >
-            <span className="flex items-center gap-3">
+            {sidebarCollapsed ? (
+              <PanelLeftOpen className="h-4 w-4" />
+            ) : (
+              <PanelLeftClose className="h-4 w-4" />
+            )}
+          </button>
+        </div>
+
+        <nav className="flex-1 space-y-4 overflow-y-auto px-2.5 py-2">
+          <div>
+            {!sidebarCollapsed && (
+              <p className="px-2.5 pb-1.5 text-[11px] font-medium tracking-wide text-[var(--panelo-fg-muted)]">
+                学习空间
+              </p>
+            )}
+            <div className="space-y-0.5">
+              {navItems
+                .filter((item) => item.id !== 'settings')
+                .map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      title={sidebarCollapsed ? item.label : undefined}
+                      aria-current={isActive ? 'page' : undefined}
+                      onClick={() => selectNav(item.id)}
+                      className={`flex w-full items-center rounded-[10px] py-2 text-[13.5px] font-medium transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4062e0] ${
+                        sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-2.5'
+                      } ${
+                        isActive
+                          ? 'bg-[var(--panelo-card)] font-semibold text-[var(--panelo-fg)] shadow-[var(--panelo-shadow-card)]'
+                          : 'text-[var(--panelo-fg-muted)] hover:bg-[var(--panelo-subtle)] hover:text-[var(--panelo-fg)]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Icon
+                          className={`h-4 w-4 shrink-0 ${
+                            isActive ? 'text-[#4062e0] dark:text-[#7498ff]' : ''
+                          }`}
+                        />
+                        {!sidebarCollapsed && <span>{item.label}</span>}
+                      </span>
+                      {!sidebarCollapsed && typeof item.count === 'number' && item.count > 0 && (
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] tabular-nums ${
+                            isActive
+                              ? 'bg-[var(--panelo-subtle)] text-[var(--panelo-fg)]'
+                              : 'text-[var(--panelo-fg-muted)]'
+                          }`}
+                        >
+                          {item.count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+
+          <div>
+            {!sidebarCollapsed && (
+              <p className="px-2.5 pb-1.5 text-[11px] font-medium tracking-wide text-[var(--panelo-fg-muted)]">
+                系统
+              </p>
+            )}
+            <div className="space-y-0.5">
+              {navItems
+                .filter((item) => item.id === 'settings')
+                .map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      title={sidebarCollapsed ? item.label : undefined}
+                      aria-current={isActive ? 'page' : undefined}
+                      onClick={() => selectNav(item.id)}
+                      className={`flex w-full items-center rounded-[10px] py-2 text-[13.5px] font-medium transition-all whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4062e0] ${
+                        sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-2.5'
+                      } ${
+                        isActive
+                          ? 'bg-[var(--panelo-card)] font-semibold text-[var(--panelo-fg)] shadow-[var(--panelo-shadow-card)]'
+                          : 'text-[var(--panelo-fg-muted)] hover:bg-[var(--panelo-subtle)] hover:text-[var(--panelo-fg)]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Icon
+                          className={`h-4 w-4 shrink-0 ${
+                            isActive ? 'text-[#4062e0] dark:text-[#7498ff]' : ''
+                          }`}
+                        />
+                        {!sidebarCollapsed && <span>{item.label}</span>}
+                      </span>
+                      {!sidebarCollapsed &&
+                        (updateState?.phase === 'available' ||
+                          updateState?.phase === 'downloaded' ||
+                          updateState?.phase === 'installing') && (
+                          <span
+                            aria-label="发现新版本"
+                            className="h-2 w-2 rounded-full bg-[#4062e0] dark:bg-[#7498ff]"
+                          />
+                        )}
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+        </nav>
+
+        {/* 底部查词方式、扫码同步与 Panelo 双态主题切换 */}
+        <div className="space-y-1 border-t border-[var(--panelo-hairline)] p-2.5">
+          <button
+            type="button"
+            title={sidebarCollapsed ? '手机扫码同步' : undefined}
+            onClick={() => openSyncModal('lan')}
+            className={`flex w-full items-center rounded-[10px] py-2 text-[13px] font-medium text-[var(--panelo-fg-secondary)] transition-colors hover:bg-[var(--panelo-subtle)] hover:text-[var(--panelo-fg)] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4062e0] ${
+              sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-2.5'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
               {isMobileDevice ? (
-                <Camera className="h-4 w-4 shrink-0" />
+                <Camera className="h-4 w-4 shrink-0 text-[#4062e0] dark:text-[#7498ff]" />
               ) : (
-                <Smartphone className="h-4 w-4 shrink-0" />
+                <Smartphone className="h-4 w-4 shrink-0 text-[#4062e0] dark:text-[#7498ff]" />
               )}
-              <span>{isMobileDevice ? '扫码同步电脑' : '手机扫码同步'}</span>
+              {!sidebarCollapsed && <span>{isMobileDevice ? '扫码同步电脑' : '手机扫码同步'}</span>}
             </span>
+            {!sidebarCollapsed && !isMobileDevice && (
+              <span className="inline-flex h-2 w-2 rounded-full bg-emerald-500" title="局域网同步网关常驻运行中" />
+            )}
           </button>
 
           <button
@@ -1592,45 +1751,119 @@ export default function App() {
                   preferences.wordLookupTrigger === 'hover' ? 'click' : 'hover',
               })
             }
-            className="flex w-full items-center justify-between rounded-lg px-3.5 py-2.5 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-slate-50"
+            className={`flex w-full items-center rounded-[10px] py-2 text-[13px] font-medium text-[var(--panelo-fg-muted)] transition-colors hover:bg-[var(--panelo-subtle)] hover:text-[var(--panelo-fg)] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4062e0] ${
+              sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-2.5'
+            }`}
           >
-            <span className="flex items-center gap-3">
+            <span className="flex items-center gap-2.5">
               <MousePointerClick className="h-4 w-4 shrink-0" />
-              <span>
-                {preferences.wordLookupTrigger === 'hover'
-                  ? '查词：指到即译'
-                  : '查词：点击显示'}
-              </span>
+              {!sidebarCollapsed && (
+                <span>
+                  {preferences.wordLookupTrigger === 'hover'
+                    ? '查词：指到即译'
+                    : '查词：点击显示'}
+                </span>
+              )}
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={() =>
-              updatePreferences({ theme: preferences.theme === 'dark' ? 'light' : 'dark' })
-            }
-            className="flex w-full items-center justify-between rounded-lg px-3.5 py-2.5 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-slate-50"
-          >
-            <span className="flex items-center gap-3">
-              {preferences.theme === 'dark' ? (
-                <Sun className="h-4 w-4 shrink-0" />
-              ) : (
-                <Moon className="h-4 w-4 shrink-0" />
-              )}
-              <span>{preferences.theme === 'dark' ? '切换浅色模式' : '切换深色模式'}</span>
-            </span>
-          </button>
+          {sidebarCollapsed ? (
+            <button
+              type="button"
+              aria-label={preferences.theme === 'dark' ? '切换浅色模式' : '切换深色模式'}
+              onClick={() =>
+                updatePreferences({ theme: preferences.theme === 'dark' ? 'light' : 'dark' })
+              }
+              className="flex w-full items-center justify-center rounded-[10px] py-2 text-[var(--panelo-fg-muted)] transition-colors hover:bg-[var(--panelo-subtle)] hover:text-[var(--panelo-fg)]"
+            >
+              {preferences.theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+          ) : (
+            <div className="flex items-center justify-between rounded-[10px] bg-[var(--panelo-subtle)] p-1 ring-1 ring-[var(--panelo-hairline)]">
+              <button
+                type="button"
+                onClick={() => updatePreferences({ theme: 'light' })}
+                className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-[7px] py-1 text-xs font-medium transition-all ${
+                  preferences.theme === 'light'
+                    ? 'bg-[var(--panelo-card)] text-[var(--panelo-fg)] shadow-xs'
+                    : 'text-[var(--panelo-fg-muted)] hover:text-[var(--panelo-fg)]'
+                }`}
+              >
+                <Sun className="h-3.5 w-3.5" />
+                <span>浅色</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => updatePreferences({ theme: 'dark' })}
+                className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-[7px] py-1 text-xs font-medium transition-all ${
+                  preferences.theme === 'dark'
+                    ? 'bg-[var(--panelo-card)] text-[var(--panelo-fg)] shadow-xs'
+                    : 'text-[var(--panelo-fg-muted)] hover:text-[var(--panelo-fg)]'
+                }`}
+              >
+                <Moon className="h-3.5 w-3.5" />
+                <span>深色</span>
+              </button>
+            </div>
+          )}
         </div>
       </aside>
 
-      {/* 右侧主内容区 */}
+      {/* 右侧主内容区（桌面端作为 Panelo 圆角悬浮工作表） */}
       <main
         className={`min-w-0 flex-1 ${
           lockQuizViewport
-            ? 'flex h-[100dvh] flex-col overflow-hidden px-3 pt-[calc(env(safe-area-inset-top,0px)+0.5rem)] pb-[calc(env(safe-area-inset-bottom,0px)+0.5rem)] sm:px-6 sm:pt-4 sm:pb-4 lg:h-screen lg:px-6 lg:pt-4 lg:pb-4'
-            : 'px-3.5 pt-[calc(env(safe-area-inset-top,0px)+3.75rem)] pb-[calc(env(safe-area-inset-bottom,0px)+4.75rem)] sm:px-6 sm:pt-18 lg:px-10 lg:pt-8 lg:pb-16'
+            ? 'flex h-[100dvh] flex-col overflow-hidden px-3 pt-[calc(env(safe-area-inset-top,0px)+0.5rem)] pb-[calc(env(safe-area-inset-bottom,0px)+0.5rem)] sm:px-6 sm:pt-4 sm:pb-4 lg:my-2 lg:me-2 lg:h-[calc(100vh-16px)] lg:rounded-[16px] lg:bg-[var(--panelo-card)] lg:px-6 lg:pt-4 lg:pb-4 lg:shadow-[var(--panelo-shadow-sheet)]'
+            : 'px-3.5 pt-[calc(env(safe-area-inset-top,0px)+3.5rem)] pb-[calc(env(safe-area-inset-bottom,0px)+4.75rem)] sm:px-6 sm:pt-16 lg:my-2 lg:me-2 lg:flex lg:min-h-[calc(100vh-16px)] lg:flex-col lg:rounded-[16px] lg:bg-[var(--panelo-card)] lg:p-0 lg:shadow-[var(--panelo-shadow-sheet)]'
         }`}
       >
+        {/* 桌面端 52px 轻量化工作顶栏（非专注刷题时显示） */}
+        {!lockQuizViewport && (
+          <div className="hidden h-[52px] shrink-0 items-center justify-between border-b border-[var(--panelo-hairline)] px-6 lg:flex">
+            <div className="flex items-center gap-2 text-[13px]">
+              <span className="font-medium text-[var(--panelo-fg-muted)]">Joel Study Hub</span>
+              <span className="text-[var(--panelo-fg-muted)]">/</span>
+              <span className="font-semibold text-[var(--panelo-fg)]">{activeNavMeta.label}</span>
+              {typeof activeNavMeta.count === 'number' && activeNavMeta.count > 0 && (
+                <span className="rounded-md bg-[var(--panelo-subtle)] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[var(--panelo-fg-muted)]">
+                  {activeNavMeta.count}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsCommandPaletteOpen(true)}
+                className="inline-flex h-8 w-64 items-center justify-between rounded-[10px] bg-[var(--panelo-subtle)] px-2.5 text-xs text-[var(--panelo-fg-muted)] ring-1 ring-[var(--panelo-hairline)] transition-colors hover:text-[var(--panelo-fg)]"
+              >
+                <span className="flex items-center gap-1.5 truncate">
+                  <Search className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">搜索测验、闪卡或跳转…</span>
+                </span>
+                <kbd className="rounded bg-[var(--panelo-card)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--panelo-fg-muted)] ring-1 ring-[var(--panelo-border)]">
+                  Ctrl K
+                </kbd>
+              </button>
+              <button
+                type="button"
+                onClick={() => openSyncModal('lan')}
+                className="panelo-btn-secondary inline-flex h-8 items-center gap-1.5 rounded-[10px] px-2.5 text-xs font-medium"
+              >
+                <Smartphone className="h-3.5 w-3.5 text-[#4062e0] dark:text-[#7498ff]" />
+                <span>同步</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div
+          className={
+            lockQuizViewport
+              ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
+              : 'lg:flex-1 lg:px-8 lg:py-6'
+          }
+        >
         {isMobileDevice &&
           !loading &&
           quizzes.length === 0 &&
@@ -1723,7 +1956,8 @@ export default function App() {
                 isCompactViewport={isCompactViewport}
                 onActiveQuizSessionChange={setIsQuizSessionActive}
                 onUpdatePreferences={updatePreferences}
-                isPopoverOpen={Boolean(activeLookup) || isUpdateModalOpen}
+                isPopoverOpen={isModalOrPopoverBlocking}
+                externalLaunchQuiz={commandQuizRequest}
                 onWordClick={handleWordClickStable}
                 onSaveResult={handleSaveResult}
                 onUpdateQuizProgress={handleUpdateQuizProgress}
@@ -1735,7 +1969,8 @@ export default function App() {
                 decks={flashcards}
                 vocabLookupMap={vocabLookupMap}
                 fontScale={preferences.fontScale}
-                isPopoverOpen={Boolean(activeLookup) || isUpdateModalOpen}
+                isPopoverOpen={isModalOrPopoverBlocking}
+                externalLaunchDeck={commandDeckRequest}
                 onWordClick={handleWordClickStable}
               />
             )}
@@ -1767,7 +2002,7 @@ export default function App() {
                 speechAccent={preferences.speechAccent}
                 speechRate={preferences.speechRate}
                 speechEngine={preferences.speechEngine}
-                isPopoverOpen={Boolean(activeLookup) || isUpdateModalOpen}
+                isPopoverOpen={isModalOrPopoverBlocking}
                 onRecordReview={handleRecordReview}
                 onMarkWordStatus={(id, status) => handleUpdateWord(id, { status })}
                 onWordClick={handleWordClickStable}
@@ -1817,6 +2052,7 @@ export default function App() {
             )}
           </>
         )}
+        </div>
       </main>
 
       {/* 全局划词朗读/翻译浮动工具条 */}
@@ -2049,7 +2285,7 @@ export default function App() {
       {!(activeTab === 'quiz' && isQuizSessionActive) && (
         <nav
           aria-label="移动端底部导航"
-          className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200/90 bg-white/95 px-2 pt-1.5 pb-[calc(env(safe-area-inset-bottom,0px)+0.375rem)] backdrop-blur-xs lg:hidden dark:border-slate-800 dark:bg-[#0F172A]/95"
+          className="fixed inset-x-0 bottom-0 z-30 border-t border-[var(--panelo-hairline)] bg-[var(--panelo-card)]/95 px-2 pt-1.5 pb-[calc(env(safe-area-inset-bottom,0px)+0.375rem)] backdrop-blur-md lg:hidden"
         >
           <div className="flex items-center justify-around gap-1">
             {navItems.map((item) => {
@@ -2061,13 +2297,22 @@ export default function App() {
                   type="button"
                   aria-current={isActive ? 'page' : undefined}
                   onClick={() => selectNav(item.id)}
-                  className={`flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium transition-colors ${
+                  className={`relative flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-[10px] py-1.5 text-[11px] transition-colors ${
                     isActive
-                      ? 'bg-blue-50/90 font-semibold text-blue-600 dark:bg-blue-950/60 dark:text-blue-400'
-                      : 'text-slate-500 dark:text-slate-400'
+                      ? 'bg-[var(--panelo-subtle)] font-semibold text-[var(--panelo-fg)]'
+                      : 'font-medium text-[var(--panelo-fg-muted)]'
                   }`}
                 >
-                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="relative">
+                    <Icon
+                      className={`h-4 w-4 shrink-0 ${
+                        isActive ? 'text-[#4062e0] dark:text-[#7498ff]' : ''
+                      }`}
+                    />
+                    {item.id === 'review' && dueReviewCount > 0 && (
+                      <span className="absolute -right-1 -top-0.5 h-1.5 w-1.5 rounded-full bg-[#4062e0] dark:bg-[#7498ff]" />
+                    )}
+                  </span>
                   <span className="truncate">{item.label}</span>
                 </button>
               );
@@ -2075,6 +2320,29 @@ export default function App() {
           </div>
         </nav>
       )}
+
+      {/* 全局快捷跳转命令面板 */}
+      <PaneloCommandPalette
+        open={isCommandPaletteOpen}
+        onClose={() => setIsCommandPaletteOpen(false)}
+        quizzes={quizzes}
+        flashcards={flashcards}
+        words={words}
+        theme={preferences.theme}
+        onSelectTab={(tab) => selectNav(tab)}
+        onSelectQuiz={(quizId) => {
+          selectNav('quiz');
+          setCommandQuizRequest({ quizId, seq: Date.now() });
+        }}
+        onSelectFlashcardDeck={(deckId) => {
+          selectNav('flashcards');
+          setCommandDeckRequest({ deckId, seq: Date.now() });
+        }}
+        onOpenSync={() => openSyncModal('lan')}
+        onToggleTheme={() =>
+          updatePreferences({ theme: preferences.theme === 'dark' ? 'light' : 'dark' })
+        }
+      />
 
       {/* 电脑 ↔ 手机局域网扫码同步弹窗 */}
       <SyncModal

@@ -298,4 +298,13 @@ test('Android QR scanner and LAN sync contracts avoid crashing barcode plugin an
   assert.match(androidPatchPy, /StudyHubAndroidBridge/);
   assert.match(androidPatchPy, /JavascriptInterface/);
   assert.match(indexCss, /@layer utilities\s*\{[\s\S]*\.safe-top[\s\S]*\.safe-bottom[\s\S]*\}/);
+  assert.match(indexCss, /--panelo-bg:\s*#f7f7f8/);
+  assert.match(indexCss, /\.panelo-hatch/);
+  assert.equal(
+    fs.existsSync(path.join(rootDir, 'src', 'components', 'ui', 'PaneloPrimitives.tsx')),
+    true,
+    'PaneloPrimitives.tsx must exist',
+  );
+  assert.match(releaseYml, /--ks-pass "env:KEYSTORE_PW"/);
+  assert.doesNotMatch(releaseYml, /--ks-pass "pass:\$\{KEYSTORE_PW\}"/);
 });

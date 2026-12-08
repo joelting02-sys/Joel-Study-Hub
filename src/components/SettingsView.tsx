@@ -532,12 +532,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   return (
-    <div className="mx-auto max-w-4xl space-y-8">
-      <div className="border-b border-slate-200 pb-5 dark:border-slate-800">
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+    <div className="mx-auto max-w-4xl space-y-6 sm:space-y-7">
+      <div className="border-b border-[var(--panelo-hairline)] pb-4 sm:pb-5">
+        <h1 className="text-xl font-bold tracking-[-0.02em] text-[var(--panelo-fg)] sm:text-2xl">
           设置与数据目录
         </h1>
-        <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+        <p className="mt-1 text-xs text-[var(--panelo-fg-muted)] sm:text-sm">
           所有学习数据均保存在本地 JSON / Markdown 文件中，方便外部 AI 私教与 Obsidian / Anki 共享读写
         </p>
       </div>
@@ -545,17 +545,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* 电脑 ↔ 手机扫码同步 */}
       <section
         data-testid="settings-sync-section"
-        className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-blue-200 bg-blue-50/70 p-5 dark:border-blue-800/60 dark:bg-blue-950/30"
+        className="panelo-card flex flex-wrap items-center justify-between gap-4 p-4 sm:p-5"
       >
         <div className="flex items-start gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white dark:bg-blue-500">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[11px] bg-[var(--panelo-cta-bg)] text-[var(--panelo-cta-fg)] shadow-xs">
             {isMobile ? <Camera className="h-5 w-5" /> : <Smartphone className="h-5 w-5" />}
           </div>
           <div>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            <h2 className="text-base font-semibold text-[var(--panelo-fg)]">
               {isMobile ? '从电脑扫码同步全部资料' : '手机扫码同步（局域网双向同步）'}
             </h2>
-            <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+            <p className="mt-0.5 text-xs text-[var(--panelo-fg-muted)]">
               {isMobile
                 ? '连接同一 Wi-Fi 下打开同步二维码的电脑版 StudyHub，一键同步测验、闪卡、词库、离线词典与翻译配置。'
                 : '生成一次性局域网二维码，手机 StudyHub 扫码即可全量双向合并测验、闪卡、词库、词典与 AI 缓存。'}
@@ -568,7 +568,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenSyncModal('file')}
-                className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+                className="panelo-cta inline-flex items-center gap-2 rounded-[10px] px-4 py-2 text-xs font-semibold whitespace-nowrap sm:text-sm"
               >
                 <Upload className="h-4 w-4" />
                 <span>导入同步包 (.studyhub.gz)</span>
@@ -576,9 +576,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenSyncModal('lan')}
-                className="inline-flex items-center gap-2 rounded-xl border border-blue-300 bg-white px-4 py-2.5 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-50 whitespace-nowrap dark:border-blue-700 dark:bg-slate-900 dark:text-blue-300"
+                className="panelo-btn-secondary inline-flex items-center gap-2 rounded-[10px] px-4 py-2 text-xs font-semibold whitespace-nowrap sm:text-sm"
               >
-                <Camera className="h-4 w-4" />
+                <Camera className="h-4 w-4 text-[#4062e0] dark:text-[#7498ff]" />
                 <span>Wi-Fi 扫码同步</span>
               </button>
             </>
@@ -587,7 +587,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenSyncModal('lan')}
-                className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+                className="panelo-cta inline-flex items-center gap-2 rounded-[10px] px-4 py-2 text-xs font-semibold whitespace-nowrap sm:text-sm"
               >
                 <Smartphone className="h-4 w-4" />
                 <span>打开同步二维码</span>
@@ -595,9 +595,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenSyncModal('file')}
-                className="inline-flex items-center gap-2 rounded-xl border border-blue-300 bg-white px-4 py-2.5 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-50 whitespace-nowrap dark:border-blue-700 dark:bg-slate-900 dark:text-blue-300"
+                className="panelo-btn-secondary inline-flex items-center gap-2 rounded-[10px] px-4 py-2 text-xs font-semibold whitespace-nowrap sm:text-sm"
               >
-                <Upload className="h-4 w-4" />
+                <Upload className="h-4 w-4 text-[#4062e0] dark:text-[#7498ff]" />
                 <span>文件包导出 / 导入</span>
               </button>
             </>
@@ -608,7 +608,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* 软件更新（Rust 原生直连 GitHub Releases + SHA-256 校验） */}
       <section
         data-testid="settings-updater-section"
-        className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#131C31]"
+        className="space-y-4 panelo-card p-4 sm:p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -710,9 +710,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {updateState?.phase === 'downloading' && (
           <div className="space-y-1.5">
-            <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+            <div className="panelo-hatch h-2 w-full overflow-hidden rounded-full ring-1 ring-inset ring-[var(--panelo-hairline)]">
               <div
-                className="h-full rounded-full bg-blue-600 transition-[width] duration-200 dark:bg-blue-500"
+                className="h-full rounded-full bg-[#4062e0] transition-[width] duration-200 dark:bg-[#7498ff]"
                 style={{ width: `${Math.min(100, Math.max(0, updateState.percent ?? 0))}%` }}
               />
             </div>
@@ -738,7 +738,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       {/* 外观与字号 */}
-      <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#131C31]">
+      <section className="space-y-4 panelo-card p-4 sm:p-6">
         <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
           界面外观与字号
         </h2>
@@ -750,14 +750,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               夜间复习时可切换到低眩光深色模式
             </p>
           </div>
-          <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 w-fit dark:bg-slate-800">
+          <div className="flex w-fit items-center gap-1 rounded-[10px] bg-[var(--panelo-subtle)] p-1 ring-1 ring-[var(--panelo-hairline)]">
             <button
               type="button"
               onClick={() => onUpdatePreferences({ theme: 'light' })}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-sm font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 rounded-[7px] px-3.5 py-1.5 text-sm font-medium transition-all whitespace-nowrap ${
                 preferences.theme === 'light'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                  ? 'bg-[var(--panelo-card)] text-[var(--panelo-fg)] shadow-xs'
+                  : 'text-[var(--panelo-fg-muted)] hover:text-[var(--panelo-fg)]'
               }`}
             >
               <Sun className="h-4 w-4" />
@@ -766,10 +766,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="button"
               onClick={() => onUpdatePreferences({ theme: 'dark' })}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-sm font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 rounded-[7px] px-3.5 py-1.5 text-sm font-medium transition-all whitespace-nowrap ${
                 preferences.theme === 'dark'
-                  ? 'bg-slate-900 text-slate-50 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                  ? 'bg-[var(--panelo-card)] text-[var(--panelo-fg)] shadow-xs'
+                  : 'text-[var(--panelo-fg-muted)] hover:text-[var(--panelo-fg)]'
               }`}
             >
               <Moon className="h-4 w-4" />
@@ -818,7 +818,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
           <div
             data-testid="settings-quiz-layout-mode"
-            className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 w-fit dark:bg-slate-800"
+            className="flex w-fit shrink-0 flex-wrap items-center gap-1 rounded-[10px] bg-[var(--panelo-subtle)] p-1 ring-1 ring-[var(--panelo-hairline)] sm:flex-nowrap"
           >
             {(
               [
@@ -833,10 +833,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 type="button"
                 aria-pressed={preferences.quizLayoutMode === mode}
                 onClick={() => onUpdatePreferences({ quizLayoutMode: mode })}
-                className={`rounded-md px-3.5 py-1.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                className={`rounded-[7px] px-3 py-1.5 text-xs font-medium transition-all whitespace-nowrap sm:text-sm ${
                   preferences.quizLayoutMode === mode
-                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-50'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                    ? 'bg-[var(--panelo-card)] text-[var(--panelo-fg)] shadow-xs'
+                    : 'text-[var(--panelo-fg-muted)] hover:text-[var(--panelo-fg)]'
                 }`}
               >
                 {label}
@@ -924,7 +924,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* 单词朗读选项（默认静默，仅在你点击小播放键时朗读） */}
       <section
         data-testid="settings-speech-section"
-        className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#131C31]"
+        className="space-y-4 panelo-card p-4 sm:p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -1166,7 +1166,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* 翻译模型设置（精简：Base URL + API Key + 自动侦测模型） */}
       <section
         data-testid="settings-translation-api-section"
-        className="space-y-5 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#131C31]"
+        className="space-y-5 panelo-card p-4 sm:p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -1784,7 +1784,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       {/* 数据根目录配置 */}
-      <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#131C31]">
+      <section className="space-y-4 panelo-card p-4 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <FolderOpen className="h-5 w-5 text-blue-600 dark:text-blue-400" />
@@ -1907,7 +1907,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       {/* 交给 Agent 直接使用 */}
-      <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#131C31]">
+      <section className="space-y-4 panelo-card p-4 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Bot className="h-5 w-5 text-blue-600 dark:text-blue-400" />
@@ -1956,7 +1956,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       {/* AI 私教接口与词典导入工具 */}
-      <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#131C31]">
+      <section className="space-y-4 panelo-card p-4 sm:p-6">
         <div className="flex items-center gap-2">
           <Database className="h-5 w-5 text-blue-600 dark:text-blue-400" />
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -2029,7 +2029,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* 最近测验结果记录 */}
       {results.length > 0 && (
-        <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#131C31]">
+        <section className="space-y-3 panelo-card p-4 sm:p-6">
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
             最近测验结果（results/）
           </h2>

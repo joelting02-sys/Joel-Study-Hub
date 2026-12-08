@@ -247,9 +247,9 @@ jobs:
             echo "$KEYSTORE_B64" | base64 --decode > /tmp/studyhub-release.jks
             "$BUILD_TOOLS/apksigner" sign \
               --ks /tmp/studyhub-release.jks \
-              --ks-pass "pass:${KEYSTORE_PW}" \
+              --ks-pass "env:KEYSTORE_PW" \
               --ks-key-alias "${KEY_ALIAS:-studyhub}" \
-              --key-pass "pass:${KEY_PW}" \
+              --key-pass "env:KEY_PW" \
               --out "$FINAL_APK" \
               "$ALIGNED_APK"
             rm -f /tmp/studyhub-release.jks

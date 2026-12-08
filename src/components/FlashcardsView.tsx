@@ -6,7 +6,7 @@
  * - 支持空格翻面、左右方向键切换、1/2 快速标记「还需复习 / 已掌握」、随机打乱与错题重刷
  */
 
-import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -32,12 +32,14 @@ import type {
 } from '../types/studyhub';
 import { PageAnalysisContext, type WordClickPayload } from './InteractiveText';
 import { MarkdownContent } from './MarkdownContent';
+import { getSubjectTone, PaneloHatchProgress } from './ui/PaneloPrimitives';
 
 interface FlashcardsViewProps {
   decks: FlashcardDeckFile[];
   vocabLookupMap: Map<string, VocabEntry>;
   fontScale: FontScale;
   isPopoverOpen: boolean;
+  externalLaunchDeck?: { deckId: string; seq: number } | null;
   onWordClick: (payload: WordClickPayload) => void;
 }
 
@@ -61,6 +63,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
   vocabLookupMap,
   fontScale,
   isPopoverOpen,
+  externalLaunchDeck,
   onWordClick,
 }) => {
   const [selectedSubject, setSelectedSubject] = useState<SubjectCode | null>(null);
@@ -127,6 +130,17 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
     },
     [],
   );
+
+  const lastLaunchDeckSeqRef = useRef<number>(0);
+  useEffect(() => {
+    if (!externalLaunchDeck || externalLaunchDeck.seq === lastLaunchDeckSeqRef.current) return;
+    lastLaunchDeckSeqRef.current = externalLaunchDeck.seq;
+    const target = decks.find((d) => d.deck_id === externalLaunchDeck.deckId);
+    if (target) {
+      setSelectedSubject(target.subject || '未分类');
+      startDeck(target);
+    }
+  }, [externalLaunchDeck, decks, startDeck]);
 
   const toggleShuffle = useCallback(() => {
     if (!activeDeck) return;
@@ -381,19 +395,12 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
             </div>
           </div>
 
-          <div
-            className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800"
-            role="progressbar"
-            aria-valuenow={progressPercent}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-label="闪卡进度"
-          >
-            <div
-              className="h-full rounded-full bg-blue-600 transition-transform duration-200 dark:bg-blue-500"
-              style={{ width: `${progressPercent}%` }}
-            />
-          </div>
+          <PaneloHatchProgress
+            percent={progressPercent}
+            tone="accent"
+            heightClass="h-1.5"
+            ariaLabel="闪卡进度"
+          />
         </div>
 
         {/* 闪卡主面板 */}
@@ -405,7 +412,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
             if (sel) return;
             setIsFlipped((prev) => !prev);
           }}
-          className="cursor-pointer rounded-xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-[#131C31]"
+          className="panelo-card cursor-pointer p-4 sm:p-8"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
             <span>
@@ -654,8 +661,8 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
           )}
 
           {/* 底部控制栏 */}
-          <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-5 dark:border-slate-800">
-            <div className="flex items-center gap-2">
+          <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--panelo-hairline)] pt-4 sm:mt-8 sm:gap-3 sm:pt-5">
+            <div className="flex items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 disabled={currentIndex === 0}
@@ -663,9 +670,9 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                   e.stopPropagation();
                   goPrev();
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                className="panelo-btn-secondary inline-flex items-center gap-1 rounded-[10px] px-3 py-2 text-xs font-medium disabled:opacity-40 whitespace-nowrap sm:gap-1.5 sm:px-3.5 sm:py-2 sm:text-sm"
               >
-                <ArrowLeft className="h-4 w-4" />
+                <ArrowLeft className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 <span>上一张</span>
               </button>
 
@@ -675,14 +682,17 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                   e.stopPropagation();
                   setIsFlipped((prev) => !prev);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                className="panelo-btn-secondary inline-flex items-center gap-1 rounded-[10px] px-3 py-2 text-xs font-medium whitespace-nowrap sm:gap-1.5 sm:px-4 sm:py-2 sm:text-sm"
               >
-                {isFlipped ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                <span>{isFlipped ? '收起答案 (空格)' : '显示答案 (空格)'}</span>
+                {isFlipped ? <EyeOff className="h-3.5 w-3.5 sm:h-4 sm:w-4" /> : <Eye className="h-3.5 w-3.5 sm:h-4 sm:w-4" />}
+                <span>
+                  {isFlipped ? '收起答案' : '显示答案'}
+                  <span className="hidden sm:inline"> (空格)</span>
+                </span>
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               {isFlipped ? (
                 <>
                   <button
@@ -691,9 +701,11 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                       e.stopPropagation();
                       markCard(false);
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-800 transition-colors hover:bg-amber-100 whitespace-nowrap dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300 dark:hover:bg-amber-950/70"
+                    className="inline-flex items-center gap-1.5 rounded-[10px] bg-amber-500/12 px-3 py-2 text-xs font-semibold text-amber-800 ring-1 ring-amber-500/30 transition-colors hover:bg-amber-500/20 whitespace-nowrap sm:px-4 sm:text-sm dark:text-amber-300"
                   >
-                    <span>还需复习 (1)</span>
+                    <span>
+                      还需复习<span className="hidden sm:inline"> (1)</span>
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -701,10 +713,12 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                       e.stopPropagation();
                       markCard(true);
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 whitespace-nowrap dark:bg-emerald-500 dark:hover:bg-emerald-600"
+                    className="inline-flex items-center gap-1.5 rounded-[10px] bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 whitespace-nowrap sm:px-4 sm:text-sm dark:bg-emerald-500 dark:hover:bg-emerald-600"
                   >
-                    <CheckCircle2 className="h-4 w-4" />
-                    <span>已掌握 (2)</span>
+                    <CheckCircle2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                    <span>
+                      已掌握<span className="hidden sm:inline"> (2)</span>
+                    </span>
                   </button>
                 </>
               ) : (
@@ -714,10 +728,10 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                     e.stopPropagation();
                     goNext();
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+                  className="panelo-cta inline-flex items-center gap-1.5 rounded-[10px] px-4 py-2 text-xs font-semibold whitespace-nowrap sm:text-sm"
                 >
                   <span>{currentIndex + 1 < sessionCards.length ? '下一张' : '结束本轮'}</span>
-                  <ArrowRight className="h-4 w-4" />
+                  <ArrowRight className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 </button>
               )}
             </div>
@@ -755,18 +769,18 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
           </div>
         </div>
 
-        <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-[#131C31]">
+        <div className="panelo-card divide-y divide-[var(--panelo-hairline)] overflow-hidden">
           {activeGroup.decks.map((deck) => (
             <div
               key={deck.deck_id}
-              className="flex flex-col justify-between gap-4 p-6 sm:flex-row sm:items-center"
+              className="flex flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center sm:gap-4 sm:p-6"
             >
-              <div className="min-w-0 space-y-1.5">
-                <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-50">
+              <div className="min-w-0 space-y-1">
+                <h2 className="text-base font-semibold text-[var(--panelo-fg)] sm:text-lg">
                   {deck.title}
                 </h2>
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-slate-500 dark:text-slate-400">
-                  <span className="font-medium text-slate-700 dark:text-slate-300">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--panelo-fg-muted)] sm:text-sm">
+                  <span className="font-medium text-[var(--panelo-fg-secondary)]">
                     {deck.subject}
                   </span>
                   <span aria-hidden="true">·</span>
@@ -777,7 +791,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
               <button
                 type="button"
                 onClick={() => startDeck(deck)}
-                className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+                className="panelo-cta inline-flex shrink-0 items-center justify-center gap-2 rounded-[10px] px-4 py-2 text-xs font-semibold whitespace-nowrap sm:px-5 sm:py-2.5 sm:text-sm"
               >
                 <BookOpen className="h-4 w-4" />
                 <span>开始背卡</span>
@@ -791,48 +805,55 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
 
   // ==================== 视图 3A：全部科目入口 ====================
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
-      <div className="border-b border-slate-200 pb-5 dark:border-slate-800">
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+    <div className="mx-auto max-w-5xl space-y-4 sm:space-y-6">
+      <div className="border-b border-[var(--panelo-hairline)] pb-3.5 sm:pb-5">
+        <h1 className="text-xl font-bold tracking-[-0.02em] text-[var(--panelo-fg)] sm:text-2xl">
           全部科目
         </h1>
-        <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+        <p className="mt-1 text-xs text-[var(--panelo-fg-muted)] sm:text-sm">
           选择一个科目进入对应的闪卡列表 · 自动监听本地 flashcards/ 文件夹
         </p>
       </div>
 
       {decks.length === 0 ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-[#131C31]">
-          <p className="text-base font-medium text-slate-800 dark:text-slate-200">
+        <div className="panelo-card p-10 text-center">
+          <p className="text-base font-medium text-[var(--panelo-fg)]">
             暂无闪卡
           </p>
-          <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
+          <p className="mt-1.5 text-sm text-[var(--panelo-fg-muted)]">
             正在实时监听本地 <span className="font-mono">flashcards/</span> 目录，写入闪卡 JSON 后会自动出现在这里。
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          {subjectGroups.map((group) => (
-            <button
-              key={group.subject}
-              type="button"
-              onClick={() => setSelectedSubject(group.subject)}
-              className="group flex items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-6 text-left transition-colors hover:border-blue-400 hover:bg-slate-50/70 dark:border-slate-800 dark:bg-[#131C31] dark:hover:border-blue-500/60 dark:hover:bg-slate-800/40"
-            >
-              <div className="min-w-0 space-y-1.5">
-                <div className="flex items-center gap-2.5">
-                  <FolderOpen className="h-5 w-5 shrink-0 text-blue-600 dark:text-blue-400" />
-                  <h2 className="truncate text-lg font-semibold text-slate-900 dark:text-slate-50">
-                    {group.subject}
-                  </h2>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4">
+          {subjectGroups.map((group) => {
+            const tone = getSubjectTone(group.subject);
+            return (
+              <button
+                key={group.subject}
+                type="button"
+                onClick={() => setSelectedSubject(group.subject)}
+                className="panelo-card group flex items-center justify-between gap-4 p-4 text-left transition-colors hover:bg-[var(--panelo-subtle)] sm:p-5"
+              >
+                <div className="flex min-w-0 items-center gap-3.5">
+                  <span
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[11px] ${tone.iconBox}`}
+                  >
+                    <FolderOpen className="h-5 w-5" />
+                  </span>
+                  <div className="min-w-0 space-y-1">
+                    <h2 className="truncate text-base font-semibold text-[var(--panelo-fg)] sm:text-[17px]">
+                      {group.subject}
+                    </h2>
+                    <p className="text-xs text-[var(--panelo-fg-muted)] tabular-nums sm:text-sm">
+                      {group.decks.length} 套闪卡 · 共 {group.totalCards} 张
+                    </p>
+                  </div>
                 </div>
-                <p className="text-sm text-slate-500 dark:text-slate-400 tabular-nums">
-                  {group.decks.length} 套闪卡 · 共 {group.totalCards} 张
-                </p>
-              </div>
-              <ChevronRight className="h-5 w-5 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-blue-600 dark:text-slate-500 dark:group-hover:text-blue-400" />
-            </button>
-          ))}
+                <ChevronRight className="h-5 w-5 shrink-0 text-[var(--panelo-fg-muted)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--panelo-fg)]" />
+              </button>
+            );
+          })}
         </div>
       )}
     </div>

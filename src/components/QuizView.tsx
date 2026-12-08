@@ -35,6 +35,7 @@ import {
   ShieldCheck,
   Shuffle,
   SkipForward,
+  SlidersHorizontal,
   Sparkles,
   Target,
   Trophy,
@@ -74,6 +75,11 @@ import {
 import { extractErrorMessage } from '../lib/errors';
 import { PageAnalysisContext, TextDisplayOptionsContext, type WordClickPayload } from './InteractiveText';
 import { MarkdownContent } from './MarkdownContent';
+import {
+  getSubjectTone,
+  PaneloBottomSheet,
+  PaneloHatchProgress,
+} from './ui/PaneloPrimitives';
 
 interface QuizViewProps {
   quizzes: QuizFile[];
@@ -92,6 +98,7 @@ interface QuizViewProps {
   onActiveQuizSessionChange?: (active: boolean) => void;
   onUpdatePreferences: (patch: Partial<AppPreferences>) => void;
   isPopoverOpen: boolean;
+  externalLaunchQuiz?: { quizId: string; seq: number } | null;
   onWordClick: (payload: WordClickPayload) => void;
   onSaveResult: (filename: string, result: QuizResultFile) => Promise<void>;
   onUpdateQuizProgress: (quizId: string, entry: QuizProgressEntry | null) => void;
@@ -123,6 +130,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
   onActiveQuizSessionChange,
   onUpdatePreferences,
   isPopoverOpen,
+  externalLaunchQuiz,
   onWordClick,
   onSaveResult,
   onUpdateQuizProgress,
@@ -136,6 +144,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const [questionOrder, setQuestionOrder] = useState<string[]>([]);
   const [optionOrders, setOptionOrders] = useState<Record<string, number[]>>({});
   const [showNavigator, setShowNavigator] = useState(false);
+  const [showMobileOptionsSheet, setShowMobileOptionsSheet] = useState(false);
   const [showAnnotationMenu, setShowAnnotationMenu] = useState(false);
   const annotationMenuRef = useRef<HTMLDivElement | null>(null);
   const [showSubmitWarning, setShowSubmitWarning] = useState(false);
@@ -433,6 +442,16 @@ export const QuizView: React.FC<QuizViewProps> = ({
     },
     [progressByQuizId, onUpdateQuizProgress, quizShuffleQuestions, quizShuffleOptions],
   );
+
+  const lastLaunchSeqRef = useRef<number>(0);
+  useEffect(() => {
+    if (!externalLaunchQuiz || externalLaunchQuiz.seq === lastLaunchSeqRef.current) return;
+    lastLaunchSeqRef.current = externalLaunchQuiz.seq;
+    const target = quizzes.find((q) => q.quiz_id === externalLaunchQuiz.quizId);
+    if (target) {
+      startQuiz(target, { resume: progressByQuizId.has(target.quiz_id) });
+    }
+  }, [externalLaunchQuiz, quizzes, progressByQuizId, startQuiz]);
 
   const startWrongPractice = useCallback(
     (quiz: QuizFile, wrongIds: string[]) => {
@@ -1160,7 +1179,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
             <button
               type="button"
               onClick={() => startQuiz(activeQuiz, { resume: false })}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap sm:gap-2 sm:px-4 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="panelo-btn-secondary inline-flex items-center gap-1.5 rounded-[10px] px-3 py-2 text-xs font-medium whitespace-nowrap sm:gap-2 sm:px-4 sm:text-sm"
             >
               <RotateCcw className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               <span>{isWrongOnly ? '开始整套测验' : isFullScore ? '再练一次' : '重新测验'}</span>
@@ -1172,7 +1191,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 setActiveQuiz(null);
                 setGradeSummary(null);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap sm:gap-2 sm:px-4 sm:text-sm dark:bg-blue-500 dark:hover:bg-blue-600"
+              className="panelo-cta inline-flex items-center gap-1.5 rounded-[10px] px-3 py-2 text-xs font-semibold whitespace-nowrap sm:gap-2 sm:px-4 sm:text-sm"
             >
               <ArrowLeft className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               <span>返回科目测验列表</span>
@@ -1375,35 +1394,43 @@ export const QuizView: React.FC<QuizViewProps> = ({
         {/* 核心成绩概览 */}
         <section
           aria-label="成绩统计"
-          className="grid grid-cols-2 gap-4 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-2 sm:gap-6 sm:p-6 lg:grid-cols-4 dark:border-slate-800 dark:bg-[#131C31]"
+          className="panelo-card grid grid-cols-2 gap-4 p-4 sm:grid-cols-2 sm:gap-6 sm:p-6 lg:grid-cols-4"
         >
           <div>
-            <p className="text-sm text-slate-500 dark:text-slate-400">本次得分</p>
-            <p className="mt-2 font-mono text-4xl font-bold tabular-nums text-slate-900 dark:text-slate-50">
+            <p className="text-xs font-medium text-[var(--panelo-fg-muted)] sm:text-sm">本次得分</p>
+            <p className="mt-2 font-mono text-3xl font-bold tabular-nums text-[var(--panelo-fg)] sm:text-4xl">
               {result.score}
-              <span className="text-xl font-normal text-slate-400"> / {result.total}</span>
+              <span className="text-lg font-normal text-[var(--panelo-fg-muted)] sm:text-xl"> / {result.total}</span>
             </p>
           </div>
 
-          <div>
-            <p className="text-sm text-slate-500 dark:text-slate-400">正确率（及格线 {activeQuiz.pass_rate}%）</p>
-            <div className="mt-2 flex items-baseline gap-3">
-              <span className="font-mono text-4xl font-bold tabular-nums text-slate-900 dark:text-slate-50">
+          <div className="space-y-2">
+            <p className="text-xs font-medium text-[var(--panelo-fg-muted)] sm:text-sm">
+              正确率（及格线 {activeQuiz.pass_rate}%）
+            </p>
+            <div className="flex items-baseline gap-2.5">
+              <span className="font-mono text-3xl font-bold tabular-nums text-[var(--panelo-fg)] sm:text-4xl">
                 {result.percent}%
               </span>
               <span
                 className={
-                  isFullScore
-                    ? 'inline-flex items-center gap-1 text-base font-semibold text-emerald-700 dark:text-emerald-400'
-                    : passed
-                      ? 'inline-flex items-center gap-1 text-base font-semibold text-emerald-700 dark:text-emerald-400'
-                      : 'inline-flex items-center gap-1 text-base font-semibold text-red-700 dark:text-red-400'
+                  isFullScore || passed
+                    ? 'inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 sm:text-sm dark:text-emerald-400'
+                    : 'inline-flex items-center gap-1 text-xs font-semibold text-rose-700 sm:text-sm dark:text-rose-400'
                 }
               >
                 {passed ? <CheckCircle2 className="h-4 w-4" /> : <XCircle className="h-4 w-4" />}
                 {isFullScore ? '满分' : passed ? '已及格' : '未及格'}
               </span>
             </div>
+            <PaneloHatchProgress
+              percent={result.percent}
+              tone={passed ? 'emerald' : 'rose'}
+              heightClass="h-2"
+              goalPercent={activeQuiz.pass_rate}
+              goalLabel={`及格线 ${activeQuiz.pass_rate}%`}
+              ariaLabel="测验正确率"
+            />
           </div>
 
           <div data-testid="quiz-result-duration">
@@ -1703,7 +1730,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
             ? 'relative flex h-full min-h-0 w-full flex-col gap-2 sm:gap-2.5 overflow-hidden'
             : 'mx-auto max-w-4xl space-y-5';
 
-    const fillCardPadding = ['p-3.5 sm:p-5 md:p-6', 'p-3 sm:p-4 md:p-5', 'p-2.5 sm:p-3.5 md:p-4', 'p-2.5 sm:p-3'][fitLevel];
+    const fillCardPadding = ['p-4 sm:p-5 md:p-6', 'p-3 sm:p-4 md:p-5', 'p-2.5 sm:p-3.5 md:p-4', 'p-2.5 sm:p-3'][fitLevel];
     const fillBodyGap = [
       'mt-3 gap-3.5 sm:mt-3 sm:gap-3.5',
       'mt-2 gap-2.5 sm:mt-2.5 sm:gap-2.5',
@@ -1713,14 +1740,14 @@ export const QuizView: React.FC<QuizViewProps> = ({
     const fillStemClass =
       fitLevel === 0
         ? fontScale === 'xlarge'
-          ? 'text-[17px] leading-[1.55] sm:text-[19px] sm:leading-[1.55]'
+          ? 'text-[17.5px] leading-[1.56] sm:text-[19px] sm:leading-[1.55]'
           : fontScale === 'large'
-            ? 'text-[16px] leading-[1.55] sm:text-[18px] sm:leading-[1.55]'
-            : 'text-[15px] leading-[1.55] sm:text-[16.5px] sm:leading-[1.55]'
+            ? 'text-[16.5px] leading-[1.56] sm:text-[18px] sm:leading-[1.55]'
+            : 'text-[15.5px] leading-[1.56] sm:text-[16.5px] sm:leading-[1.55]'
         : fitLevel === 1
-          ? 'text-[14px] leading-[1.45] sm:text-[15.5px] sm:leading-[1.48]'
+          ? 'text-[14.5px] leading-[1.46] sm:text-[15.5px] sm:leading-[1.48]'
           : fitLevel === 2
-            ? 'text-[13px] leading-[1.38] sm:text-[14.5px] sm:leading-[1.42]'
+            ? 'text-[13.5px] leading-[1.38] sm:text-[14.5px] sm:leading-[1.42]'
             : 'text-[12.5px] leading-[1.35] sm:text-[13.5px] sm:leading-[1.35]';
     const fillOptionsGridGap = ['gap-2.5 sm:gap-3', 'gap-2 sm:gap-2.5', 'gap-1.5 sm:gap-2', 'gap-1.5 sm:gap-1.5'][fitLevel];
     const fillOptionRowPad = [
@@ -1736,8 +1763,8 @@ export const QuizView: React.FC<QuizViewProps> = ({
       'h-5 w-5 text-[11px] sm:h-6 sm:w-6 sm:text-xs',
     ][fitLevel];
     const fillOptionTextClass = [
-      'text-[14px] leading-[1.46] sm:text-[15.5px] sm:leading-[1.48]',
-      'text-[13px] leading-[1.38] sm:text-[14.5px] sm:leading-[1.42]',
+      'text-[14px] leading-[1.48] sm:text-[15.5px] sm:leading-[1.48]',
+      'text-[13.5px] leading-[1.4] sm:text-[14.5px] sm:leading-[1.42]',
       'text-[12.5px] leading-[1.34] sm:text-[13.5px] sm:leading-[1.36]',
       'text-[12px] leading-[1.3] sm:text-[12.5px] sm:leading-[1.3]',
     ][fitLevel];
@@ -1749,99 +1776,116 @@ export const QuizView: React.FC<QuizViewProps> = ({
       'mt-1 text-[11.5px] leading-snug sm:text-xs sm:leading-snug',
     ][fitLevel];
 
+    const hasMobileToolbarBadges =
+      quizSafeAnswerMode || !quizShowPhraseUnderline || !quizShowVocabHighlight;
+
     return (
       <div className={outerContainerClass}>
-        {/* 顶部栏、实时战绩与进度条 */}
-        <div className={`relative shrink-0 ${isFillMode ? 'space-y-1.5 sm:space-y-2' : 'space-y-2.5 sm:space-y-3'}`}>
-          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 sm:justify-start sm:gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                const sec = flushElapsedSeconds({ stopClock: true });
-                if (
-                  sessionMode === 'standard' &&
-                  (Object.keys(answersMap).length > 0 || currentIndex > 0)
-                ) {
-                  persistCheckpoint(
-                    activeQuiz,
-                    currentIndex,
-                    answersMap,
-                    hintRevealedMap,
-                    lookedUpWords,
-                    sessionStartedAt,
-                    questionOrder,
-                    optionOrders,
-                    sec,
-                  );
-                }
-                setSelectedSubject(activeQuiz.subject || '未分类');
-                setActiveQuiz(null);
-              }}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:text-slate-900 sm:rounded-none sm:border-0 sm:bg-transparent sm:p-0 sm:gap-1.5 sm:text-sm sm:text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:sm:bg-transparent dark:sm:text-slate-400 dark:hover:text-slate-100"
-            >
-              <ArrowLeft className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-              <span className="sm:hidden">返回</span>
-              <span className="hidden sm:inline">
-                {sessionMode === 'wrong_only'
-                  ? '退出错题专练'
-                  : hasSavedDraft
-                    ? '保存并返回列表'
-                    : '返回列表'}
-              </span>
-            </button>
-
-            <div className="flex items-center gap-1.5 text-[11px] sm:ml-auto sm:flex-wrap sm:gap-2 sm:text-sm text-slate-600 dark:text-slate-300">
-              {sessionMode === 'wrong_only' ? (
-                <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800 sm:px-2 sm:text-xs dark:bg-amber-950/60 dark:text-amber-300">
-                  <Target className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
-                  <span className="sm:hidden">错题</span>
-                  <span className="hidden sm:inline">错题专项练习 · 不计入正式成绩</span>
+        {/* 顶部栏（手机端极简 1 行 + 底部抽屉；桌面端全部控制平铺一行） */}
+        <div className={`relative shrink-0 ${isFillMode ? 'space-y-2' : 'space-y-2.5 sm:space-y-3'}`}>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+              <button
+                type="button"
+                aria-label="保存并返回列表"
+                onClick={() => {
+                  const sec = flushElapsedSeconds({ stopClock: true });
+                  if (
+                    sessionMode === 'standard' &&
+                    (Object.keys(answersMap).length > 0 || currentIndex > 0)
+                  ) {
+                    persistCheckpoint(
+                      activeQuiz,
+                      currentIndex,
+                      answersMap,
+                      hintRevealedMap,
+                      lookedUpWords,
+                      sessionStartedAt,
+                      questionOrder,
+                      optionOrders,
+                      sec,
+                    );
+                  }
+                  setSelectedSubject(activeQuiz.subject || '未分类');
+                  setActiveQuiz(null);
+                }}
+                className="panelo-btn-secondary inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] text-[var(--panelo-fg-secondary)] sm:h-auto sm:w-auto sm:gap-1.5 sm:bg-transparent sm:px-0 sm:py-0 sm:text-sm sm:shadow-none sm:hover:bg-transparent"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                <span className="hidden sm:inline">
+                  {sessionMode === 'wrong_only'
+                    ? '退出错题专练'
+                    : hasSavedDraft
+                      ? '保存并返回列表'
+                      : '返回列表'}
                 </span>
-              ) : (
-                hasSavedDraft && (
-                  <span className="hidden rounded-md bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 sm:inline dark:bg-blue-950/50 dark:text-blue-300">
-                    断点已自动保存
-                  </span>
-                )
-              )}
+              </button>
 
-              {/* 实时战绩 */}
-              {sessionStats.answeredCount > 0 && (
-                <span
-                  className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums sm:gap-1.5 sm:px-2 sm:text-xs ${
-                    sessionStats.wrongCount === 0
-                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
-                      : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'
-                  }`}
-                >
-                  <span>✓ {sessionStats.correctCount}</span>
-                  {sessionStats.wrongCount > 0 ? (
-                    <span className="text-red-600 dark:text-red-400">
-                      · ✗ {sessionStats.wrongCount}
-                    </span>
-                  ) : (
-                    <span className="hidden sm:inline">· 满分保持中</span>
-                  )}
-                </span>
-              )}
-
-              {sessionStats.skippedCount > 0 && (
-                <span className="rounded-md bg-amber-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-amber-700 sm:px-2 sm:text-xs dark:bg-amber-950/50 dark:text-amber-300">
-                  跳过 {sessionStats.skippedCount}
-                </span>
-              )}
-
-              <span className="hidden font-medium text-slate-900 sm:inline dark:text-slate-100">
-                {activeQuiz.title}
-              </span>
-              <span className="font-mono tabular-nums font-medium">
-                <span className="sm:hidden">
+              <div className="flex min-w-0 items-center gap-1.5 text-xs sm:hidden">
+                <span className="font-mono font-semibold tabular-nums text-[var(--panelo-fg)]">
                   {currentIndex + 1}/{totalQuestionsInSession}
                 </span>
-                <span className="hidden sm:inline">
+                {sessionMode === 'wrong_only' && (
+                  <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-700 dark:text-amber-300">
+                    错题
+                  </span>
+                )}
+                {sessionStats.answeredCount > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-[var(--panelo-subtle)] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[var(--panelo-fg-secondary)]">
+                    <span className="text-emerald-600 dark:text-emerald-400">✓{sessionStats.correctCount}</span>
+                    {sessionStats.wrongCount > 0 && (
+                      <span className="text-rose-600 dark:text-rose-400">·✗{sessionStats.wrongCount}</span>
+                    )}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 sm:flex-wrap sm:gap-2 sm:text-sm text-[var(--panelo-fg-secondary)]">
+              <div className="hidden sm:flex sm:flex-wrap sm:items-center sm:gap-2">
+                {sessionMode === 'wrong_only' ? (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                    <Target className="h-3.5 w-3.5" />
+                    <span>错题专项练习 · 不计入正式成绩</span>
+                  </span>
+                ) : (
+                  hasSavedDraft && (
+                    <span className="rounded-md bg-[var(--panelo-accent-soft)] px-2 py-0.5 text-xs font-medium text-[var(--panelo-accent-fg)]">
+                      断点已自动保存
+                    </span>
+                  )
+                )}
+
+                {sessionStats.answeredCount > 0 && (
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 font-mono text-xs font-semibold tabular-nums ${
+                      sessionStats.wrongCount === 0
+                        ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-[var(--panelo-subtle)] text-[var(--panelo-fg)]'
+                    }`}
+                  >
+                    <span>✓ {sessionStats.correctCount}</span>
+                    {sessionStats.wrongCount > 0 ? (
+                      <span className="text-rose-600 dark:text-rose-400">
+                        · ✗ {sessionStats.wrongCount}
+                      </span>
+                    ) : (
+                      <span>· 满分保持中</span>
+                    )}
+                  </span>
+                )}
+
+                {sessionStats.skippedCount > 0 && (
+                  <span className="rounded-md bg-amber-500/12 px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+                    跳过 {sessionStats.skippedCount}
+                  </span>
+                )}
+
+                <span className="font-medium text-[var(--panelo-fg)]">{activeQuiz.title}</span>
+                <span className="font-mono tabular-nums font-medium">
                   第 {currentIndex + 1} / {totalQuestionsInSession} 题
                 </span>
-              </span>
+              </div>
 
               <button
                 type="button"
@@ -1852,42 +1896,68 @@ export const QuizView: React.FC<QuizViewProps> = ({
                   handleToggleTimerPause();
                   e.currentTarget.blur();
                 }}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] font-medium tabular-nums transition-colors whitespace-nowrap sm:gap-1.5 sm:px-2.5 sm:text-xs ${
+                className={`inline-flex h-8 items-center gap-1 rounded-[10px] px-2 font-mono text-[11px] font-medium tabular-nums transition-colors whitespace-nowrap sm:h-auto sm:gap-1.5 sm:rounded-lg sm:px-2.5 sm:py-1 sm:text-xs ${
                   timerPaused
-                    ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-300 dark:hover:bg-amber-950/80'
-                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
+                    ? 'bg-amber-500/15 text-amber-800 ring-1 ring-amber-500/35 dark:text-amber-300'
+                    : 'panelo-btn-secondary text-[var(--panelo-fg)]'
                 }`}
               >
-                {timerPaused ? <Pause className="h-3 w-3 sm:h-3.5 sm:w-3.5" /> : <Clock className="h-3 w-3 sm:h-3.5 sm:w-3.5" />}
+                {timerPaused ? <Pause className="h-3.5 w-3.5" /> : <Clock className="h-3.5 w-3.5" />}
                 <span>{formatClockDuration(elapsedSeconds)}</span>
                 {timerPaused && <span className="hidden font-sans text-[11px] sm:inline">已暂停</span>}
               </button>
-            </div>
 
-            <div className="grid w-full grid-cols-3 gap-1.5 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-2">
+              {/* 手机端：答题卡图标 + 测验选项底部抽屉按钮 */}
+              <button
+                type="button"
+                aria-label="打开答题卡"
+                aria-expanded={showNavigator}
+                onClick={() => setShowNavigator((prev) => !prev)}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-[10px] transition-colors sm:hidden ${
+                  showNavigator
+                    ? 'bg-[var(--panelo-accent-soft)] text-[var(--panelo-accent-fg)] ring-1 ring-[var(--panelo-accent-border)]'
+                    : 'panelo-btn-secondary text-[var(--panelo-fg-secondary)]'
+                }`}
+              >
+                <LayoutGrid className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                aria-label="测验辅助设置"
+                onClick={() => setShowMobileOptionsSheet(true)}
+                className="panelo-btn-secondary relative inline-flex h-8 w-8 items-center justify-center rounded-[10px] text-[var(--panelo-fg-secondary)] sm:hidden"
+              >
+                <SlidersHorizontal className="h-4 w-4" />
+                {hasMobileToolbarBadges && (
+                  <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[#4062e0] dark:bg-[#7498ff]" />
+                )}
+              </button>
+
+              {/* 桌面端：防误点、纯净下拉、版面切换、答题卡保持平铺一行 */}
               <button
                 type="button"
                 aria-pressed={quizSafeAnswerMode}
                 title="开启后仅点左侧 A/B/C/D 或按键盘作答，点选项空白处不会误交卷"
                 onClick={() => onUpdatePreferences({ quizSafeAnswerMode: !quizSafeAnswerMode })}
-                className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap sm:w-auto sm:px-2.5 ${
+                className={`hidden sm:inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
                   quizSafeAnswerMode
-                    ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
-                    : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                    ? 'bg-[var(--panelo-accent-soft)] text-[var(--panelo-accent-fg)] ring-1 ring-[var(--panelo-accent-border)]'
+                    : 'panelo-btn-secondary text-[var(--panelo-fg-secondary)]'
                 }`}
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
                 <span>防误点</span>
               </button>
 
-              <div ref={annotationMenuRef} className="relative flex w-full items-center sm:inline-flex sm:w-auto">
+              <div ref={annotationMenuRef} className="relative hidden sm:inline-flex items-center">
                 <div
-                  className={`flex w-full items-center overflow-hidden rounded-lg border text-xs font-medium transition-colors sm:inline-flex sm:w-auto ${
+                  className={`inline-flex items-center overflow-hidden rounded-lg text-xs font-medium transition-colors ${
                     !quizShowPhraseUnderline && !quizShowVocabHighlight
-                      ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                      ? 'bg-[var(--panelo-accent-soft)] text-[var(--panelo-accent-fg)] ring-1 ring-[var(--panelo-accent-border)]'
                       : !quizShowPhraseUnderline || !quizShowVocabHighlight
-                        ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
-                        : 'border-slate-300 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                        ? 'bg-amber-500/15 text-amber-800 ring-1 ring-amber-500/35 dark:text-amber-300'
+                        : 'panelo-btn-secondary text-[var(--panelo-fg-secondary)]'
                   }`}
                 >
                   <button
@@ -1908,7 +1978,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                         toggleAllQuizAnnotations(quizShowPhraseUnderline, quizShowVocabHighlight),
                       );
                     }}
-                    className="inline-flex flex-1 items-center justify-center gap-1 px-2 py-1 whitespace-nowrap hover:bg-black/5 sm:flex-none sm:px-2.5 dark:hover:bg-white/5"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 whitespace-nowrap hover:bg-black/5 dark:hover:bg-white/5"
                   >
                     {quizShowPhraseUnderline && quizShowVocabHighlight ? (
                       <Eye className="h-3.5 w-3.5" />
@@ -1932,7 +2002,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                     aria-label="自定义显示词组划线与生词标黄"
                     title="自定义显示词组划线或生词标黄"
                     onClick={() => setShowAnnotationMenu((prev) => !prev)}
-                    className="border-l border-current/20 px-1.5 py-1 hover:bg-black/5 dark:hover:bg-white/5"
+                    className="border-l border-current/15 px-1.5 py-1 hover:bg-black/5 dark:hover:bg-white/5"
                   >
                     <ChevronDown className="h-3.5 w-3.5" />
                   </button>
@@ -1941,7 +2011,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 {showAnnotationMenu && (
                   <div
                     role="menu"
-                    className="absolute left-1/2 top-full z-40 mt-1.5 w-48 -translate-x-1/2 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg sm:left-auto sm:right-0 sm:translate-x-0 dark:border-slate-700 dark:bg-slate-900"
+                    className="absolute right-0 top-full z-40 mt-1.5 w-48 rounded-xl bg-[var(--panelo-popover)] p-1.5 shadow-[var(--panelo-shadow-popover)] ring-1 ring-[var(--panelo-border)]"
                   >
                     <button
                       type="button"
@@ -1949,14 +2019,14 @@ export const QuizView: React.FC<QuizViewProps> = ({
                       onClick={() =>
                         onUpdatePreferences({ quizShowPhraseUnderline: !quizShowPhraseUnderline })
                       }
-                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium text-[var(--panelo-fg)] hover:bg-[var(--panelo-subtle)]"
                     >
                       <span>词组划线</span>
                       <span
                         className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${
                           quizShowPhraseUnderline
-                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                            : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-[var(--panelo-muted)] text-[var(--panelo-fg-muted)]'
                         }`}
                       >
                         {quizShowPhraseUnderline ? '开启' : '关闭'}
@@ -1968,20 +2038,20 @@ export const QuizView: React.FC<QuizViewProps> = ({
                       onClick={() =>
                         onUpdatePreferences({ quizShowVocabHighlight: !quizShowVocabHighlight })
                       }
-                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium text-[var(--panelo-fg)] hover:bg-[var(--panelo-subtle)]"
                     >
                       <span>生词标黄</span>
                       <span
                         className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${
                           quizShowVocabHighlight
-                            ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
-                            : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                            ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                            : 'bg-[var(--panelo-muted)] text-[var(--panelo-fg-muted)]'
                         }`}
                       >
                         {quizShowVocabHighlight ? '开启' : '关闭'}
                       </span>
                     </button>
-                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                    <div className="my-1 border-t border-[var(--panelo-hairline)]" />
                     <button
                       type="button"
                       onClick={() => {
@@ -1993,7 +2063,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                         );
                         setShowAnnotationMenu(false);
                       }}
-                      className="flex w-full items-center justify-center rounded-lg px-2.5 py-1.5 text-xs font-semibold text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40"
+                      className="flex w-full items-center justify-center rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#4062e0] hover:bg-[var(--panelo-accent-soft)] dark:text-[#7498ff]"
                     >
                       {quizShowPhraseUnderline || quizShowVocabHighlight
                         ? '一键全关（纯净模式）'
@@ -2003,7 +2073,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 )}
               </div>
 
-              <label className="hidden items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 sm:inline-flex dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800">
+              <label className="panelo-btn-secondary hidden items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--panelo-fg-secondary)] sm:inline-flex">
                 <Maximize2 className="h-3.5 w-3.5 shrink-0" />
                 <select
                   aria-label="测验版面模式"
@@ -2013,7 +2083,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                     onUpdatePreferences({ quizLayoutMode: e.target.value as QuizLayoutMode });
                     e.currentTarget.blur();
                   }}
-                  className="cursor-pointer bg-transparent text-xs font-medium focus:outline-none dark:bg-slate-900"
+                  className="cursor-pointer bg-transparent text-xs font-medium focus:outline-none dark:bg-[var(--panelo-card)]"
                 >
                   <option value="narrow">窄版</option>
                   <option value="default">默认</option>
@@ -2026,10 +2096,10 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 type="button"
                 aria-expanded={showNavigator}
                 onClick={() => setShowNavigator((prev) => !prev)}
-                className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap sm:w-auto sm:px-2.5 ${
+                className={`hidden sm:inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
                   showNavigator
-                    ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
-                    : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                    ? 'bg-[var(--panelo-accent-soft)] text-[var(--panelo-accent-fg)] ring-1 ring-[var(--panelo-accent-border)]'
+                    : 'panelo-btn-secondary text-[var(--panelo-fg-secondary)]'
                 }`}
               >
                 <LayoutGrid className="h-3.5 w-3.5" />
@@ -2038,27 +2108,20 @@ export const QuizView: React.FC<QuizViewProps> = ({
             </div>
           </div>
 
-          <div
-            className="h-1 w-full overflow-hidden rounded-full bg-slate-200 sm:h-1.5 dark:bg-slate-800"
-            role="progressbar"
-            aria-valuenow={progressPercent}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-label="答题进度"
-          >
-            <div
-              className="h-full rounded-full bg-blue-600 transition-all duration-200 dark:bg-blue-500"
-              style={{ width: `${progressPercent}%` }}
-            />
-          </div>
+          <PaneloHatchProgress
+            percent={progressPercent}
+            tone="accent"
+            heightClass="h-1.5"
+            ariaLabel="答题进度"
+          />
 
-          {/* 可折叠题号导航（答题卡） */}
+          {/* 桌面端可折叠题号导航（答题卡） */}
           {showNavigator && (
             <div
               data-testid="quiz-navigator"
-              className={`space-y-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#131C31] ${
+              className={`hidden sm:block space-y-3 rounded-[14px] bg-[var(--panelo-popover)] p-4 shadow-[var(--panelo-shadow-popover)] ring-1 ring-[var(--panelo-border)] ${
                 isFillMode
-                  ? 'absolute inset-x-0 top-full z-30 mt-2 max-h-[60vh] overflow-y-auto shadow-xl'
+                  ? 'absolute inset-x-0 top-full z-30 mt-2 max-h-[60vh] overflow-y-auto'
                   : ''
               }`}
             >
@@ -2139,8 +2202,8 @@ export const QuizView: React.FC<QuizViewProps> = ({
           <div
             className={
               isFillMode
-                ? `flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#131C31] ${fillCardPadding}`
-                : 'rounded-xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-[#131C31]'
+                ? `panelo-card flex min-h-0 flex-1 flex-col overflow-hidden ${fillCardPadding}`
+                : 'panelo-card p-5 sm:p-8'
             }
           >
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-slate-100 pb-2 text-[11px] text-slate-500 sm:gap-2 sm:border-b-0 sm:pb-0 sm:text-xs dark:border-slate-800/80 dark:text-slate-400">
@@ -2378,25 +2441,25 @@ export const QuizView: React.FC<QuizViewProps> = ({
               const isRight = originalIdx === currentQuestion.correct_index;
 
               let rowStyle = quizSafeAnswerMode
-                ? 'border-slate-200 bg-slate-50/60 dark:border-slate-800 dark:bg-slate-900/50'
-                : 'border-slate-200 bg-slate-50/60 hover:border-blue-300 hover:bg-blue-50/40 dark:border-slate-800 dark:bg-slate-900/50 dark:hover:border-blue-700 dark:hover:bg-blue-950/30';
+                ? 'border border-[var(--panelo-border)] bg-[var(--panelo-bg)]/60'
+                : 'border border-[var(--panelo-border)] bg-[var(--panelo-bg)]/60 hover:border-[#4062e0]/45 hover:bg-[var(--panelo-accent-soft)]/35 active:scale-[0.996]';
               let letterBtnStyle =
-                'border-slate-300 bg-white text-slate-700 hover:border-blue-600 hover:bg-blue-600 hover:text-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-blue-500 dark:hover:bg-blue-500';
+                'border-[var(--panelo-border)] bg-[var(--panelo-card)] text-[var(--panelo-fg-secondary)] hover:border-[var(--panelo-cta-bg)] hover:bg-[var(--panelo-cta-bg)] hover:text-[var(--panelo-cta-fg)]';
 
               if (isLockedAnswered) {
                 if (isRight) {
                   rowStyle =
-                    'border-emerald-300 bg-emerald-50/70 dark:border-emerald-700 dark:bg-emerald-950/35';
+                    'border border-emerald-500/40 bg-emerald-500/10';
                   letterBtnStyle =
                     'border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500';
                 } else if (isChosen) {
                   rowStyle =
-                    'border-red-300 bg-red-50/70 dark:border-red-800 dark:bg-red-950/35';
+                    'border border-rose-500/40 bg-rose-500/10';
                   letterBtnStyle =
-                    'border-red-600 bg-red-600 text-white dark:border-red-500 dark:bg-red-500';
+                    'border-rose-600 bg-rose-600 text-white dark:border-rose-500 dark:bg-rose-500';
                 } else {
                   rowStyle =
-                    'border-slate-200 bg-white opacity-70 dark:border-slate-800 dark:bg-slate-900/30';
+                    'border border-[var(--panelo-hairline)] bg-[var(--panelo-card)] opacity-60';
                 }
               }
 
@@ -2615,7 +2678,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 type="button"
                 disabled={currentIndex === 0}
                 onClick={handlePrev}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap sm:gap-1.5 sm:px-3.5 sm:py-2 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                className="panelo-btn-secondary inline-flex items-center gap-1 rounded-[10px] px-3 py-2 text-xs font-medium disabled:opacity-40 whitespace-nowrap sm:gap-1.5 sm:px-3.5 sm:py-2 sm:text-sm"
               >
                 <ArrowLeft className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 <span>上一题</span>
@@ -2626,7 +2689,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                   type="button"
                   onClick={handleRevealHint}
                   disabled={isHintVisible}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap sm:gap-1.5 sm:px-4 sm:py-2 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                  className="panelo-btn-secondary inline-flex items-center gap-1 rounded-[10px] px-3 py-2 text-xs font-medium disabled:opacity-50 whitespace-nowrap sm:gap-1.5 sm:px-4 sm:py-2 sm:text-sm"
                 >
                   <HelpCircle className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                   <span>
@@ -2645,7 +2708,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 <button
                   type="button"
                   onClick={handleSkip}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 whitespace-nowrap sm:gap-1.5 sm:px-4 sm:py-2 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                  className="panelo-btn-secondary inline-flex items-center gap-1 rounded-[10px] px-3 py-2 text-xs font-medium text-[var(--panelo-fg-muted)] whitespace-nowrap sm:gap-1.5 sm:px-4 sm:py-2 sm:text-sm"
                 >
                   <SkipForward className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                   <span>
@@ -2661,7 +2724,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 <button
                   type="button"
                   onClick={() => handleRequestFinish(answersMap)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 whitespace-nowrap sm:gap-1.5 sm:px-4 sm:py-2.5 sm:text-sm dark:bg-emerald-500 dark:hover:bg-emerald-600"
+                  className="inline-flex items-center gap-1 rounded-[10px] bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 whitespace-nowrap sm:gap-1.5 sm:px-4 sm:py-2.5 sm:text-sm dark:bg-emerald-500 dark:hover:bg-emerald-600"
                 >
                   <CheckCircle2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                   <span className="sm:hidden">交卷</span>
@@ -2673,7 +2736,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 <button
                   type="button"
                   onClick={handleNext}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap sm:gap-2 sm:px-5 sm:py-2.5 sm:text-sm dark:bg-blue-500 dark:hover:bg-blue-600"
+                  className="panelo-cta inline-flex items-center gap-1.5 rounded-[10px] px-4 py-2 text-xs font-semibold whitespace-nowrap sm:gap-2 sm:px-5 sm:py-2.5 sm:text-sm"
                 >
                   <span>
                     {currentIndex + 1 < totalQuestionsInSession ? (
@@ -2693,7 +2756,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                   <button
                     type="button"
                     onClick={() => jumpToQuestion(currentIndex + 1)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap sm:gap-1.5 sm:px-4 sm:py-2 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                    className="panelo-btn-secondary inline-flex items-center gap-1 rounded-[10px] px-3.5 py-2 text-xs font-medium whitespace-nowrap sm:gap-1.5 sm:px-4 sm:py-2 sm:text-sm"
                   >
                     <span>下一题</span>
                     <ArrowRight className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
@@ -2704,6 +2767,166 @@ export const QuizView: React.FC<QuizViewProps> = ({
           </div>
           </div>
         </TextDisplayOptionsContext.Provider>
+
+        {/* 手机端答题卡底部抽屉 */}
+        <div className="sm:hidden">
+          <PaneloBottomSheet
+            open={showNavigator}
+            onClose={() => setShowNavigator(false)}
+            title="答题卡"
+            subtitle={`共 ${totalQuestionsInSession} 题 · 已答 ${sessionStats.answeredCount} 题`}
+          >
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--panelo-fg-muted)]">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-xs bg-emerald-500" />
+                    正确
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-xs bg-rose-500" />
+                    错误
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-xs bg-amber-400" />
+                    跳过
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-xs bg-zinc-300 dark:bg-zinc-700" />
+                    未答
+                  </span>
+                </div>
+                {firstPendingIdx >= 0 && (
+                  <button
+                    type="button"
+                    onClick={() => jumpToQuestion(firstPendingIdx)}
+                    className="font-semibold text-[#4062e0] dark:text-[#7498ff]"
+                  >
+                    跳至第 {firstPendingIdx + 1} 题 →
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-5 gap-2">
+                {sessionQuestions.map((q, idx) => {
+                  const ans = answersMap[q.id];
+                  const isCurrent = idx === currentIndex;
+                  let pillClass =
+                    'bg-[var(--panelo-muted)] text-[var(--panelo-fg-secondary)] ring-1 ring-[var(--panelo-border)]';
+                  if (ans !== undefined) {
+                    if (ans.chosen_index === -1) {
+                      pillClass =
+                        'bg-amber-500/15 font-semibold text-amber-700 ring-1 ring-amber-500/35 dark:text-amber-300';
+                    } else if (ans.chosen_index === q.correct_index) {
+                      pillClass =
+                        'bg-emerald-500/15 font-semibold text-emerald-700 ring-1 ring-emerald-500/35 dark:text-emerald-300';
+                    } else {
+                      pillClass =
+                        'bg-rose-500/15 font-semibold text-rose-700 ring-1 ring-rose-500/35 dark:text-rose-300';
+                    }
+                  }
+                  return (
+                    <button
+                      key={q.id}
+                      type="button"
+                      onClick={() => jumpToQuestion(idx)}
+                      className={`flex h-10 items-center justify-center rounded-[10px] font-mono text-xs tabular-nums transition-colors ${pillClass} ${
+                        isCurrent ? 'ring-2 ring-[#4062e0] dark:ring-[#7498ff]' : ''
+                      }`}
+                    >
+                      {idx + 1}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </PaneloBottomSheet>
+        </div>
+
+        {/* 手机端测验辅助设置底部抽屉 */}
+        <PaneloBottomSheet
+          open={showMobileOptionsSheet}
+          onClose={() => setShowMobileOptionsSheet(false)}
+          title="做题辅助选项"
+          subtitle="仅影响当前设备展示与防误触体验"
+        >
+          <div className="divide-y divide-[var(--panelo-hairline)] rounded-[12px] ring-1 ring-[var(--panelo-border)]">
+            <button
+              type="button"
+              onClick={() => onUpdatePreferences({ quizSafeAnswerMode: !quizSafeAnswerMode })}
+              className="flex w-full items-center justify-between gap-3 px-3.5 py-3 text-left"
+            >
+              <div>
+                <p className="text-sm font-medium text-[var(--panelo-fg)]">防误点作答</p>
+                <p className="text-xs text-[var(--panelo-fg-muted)]">仅点击左侧 A/B/C/D 键帽才交卷</p>
+              </div>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                  quizSafeAnswerMode
+                    ? 'bg-[var(--panelo-accent-soft)] text-[var(--panelo-accent-fg)]'
+                    : 'bg-[var(--panelo-muted)] text-[var(--panelo-fg-muted)]'
+                }`}
+              >
+                {quizSafeAnswerMode ? '开启' : '关闭'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdatePreferences({ quizShowPhraseUnderline: !quizShowPhraseUnderline })
+              }
+              className="flex w-full items-center justify-between gap-3 px-3.5 py-3 text-left"
+            >
+              <div>
+                <p className="text-sm font-medium text-[var(--panelo-fg)]">词组虚线标注</p>
+                <p className="text-xs text-[var(--panelo-fg-muted)]">识别专业词组并显示蓝色虚线</p>
+              </div>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                  quizShowPhraseUnderline
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-[var(--panelo-muted)] text-[var(--panelo-fg-muted)]'
+                }`}
+              >
+                {quizShowPhraseUnderline ? '开启' : '关闭'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdatePreferences({ quizShowVocabHighlight: !quizShowVocabHighlight })
+              }
+              className="flex w-full items-center justify-between gap-3 px-3.5 py-3 text-left"
+            >
+              <div>
+                <p className="text-sm font-medium text-[var(--panelo-fg)]">生词标黄高亮</p>
+                <p className="text-xs text-[var(--panelo-fg-muted)]">高亮单词库中正在学习的词条</p>
+              </div>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                  quizShowVocabHighlight
+                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                    : 'bg-[var(--panelo-muted)] text-[var(--panelo-fg-muted)]'
+                }`}
+              >
+                {quizShowVocabHighlight ? '开启' : '关闭'}
+              </span>
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onUpdatePreferences(
+                toggleAllQuizAnnotations(quizShowPhraseUnderline, quizShowVocabHighlight),
+              );
+              setShowMobileOptionsSheet(false);
+            }}
+            className="panelo-cta mt-3 w-full rounded-[10px] py-2.5 text-xs font-semibold"
+          >
+            {quizShowPhraseUnderline || quizShowVocabHighlight
+              ? '一键进入纯净模式（全关标注）'
+              : '恢复全部词组与生词标注'}
+          </button>
+        </PaneloBottomSheet>
       </div>
     );
   }
@@ -2717,32 +2940,61 @@ export const QuizView: React.FC<QuizViewProps> = ({
     return (
       <div className="mx-auto max-w-6xl">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:gap-6">
-          {/* 左侧科目功能栏 */}
+          {/* 手机端轻量化单行学科横滑栏 */}
+          <div className="flex items-center gap-2 lg:hidden">
+            <button
+              type="button"
+              aria-label="返回全部科目"
+              onClick={() => setSelectedSubject(null)}
+              className="panelo-btn-secondary inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] text-[var(--panelo-fg-secondary)]"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+            <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5">
+              {subjectGroups.map((group) => {
+                const isCurrent = group.subject === activeGroup.subject;
+                return (
+                  <button
+                    key={group.subject}
+                    type="button"
+                    aria-current={isCurrent ? 'page' : undefined}
+                    onClick={() => setSelectedSubject(group.subject)}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      isCurrent
+                        ? 'bg-[var(--panelo-cta-bg)] text-[var(--panelo-cta-fg)] shadow-xs'
+                        : 'bg-[var(--panelo-subtle)] text-[var(--panelo-fg-muted)] hover:text-[var(--panelo-fg)]'
+                    }`}
+                  >
+                    <span className="max-w-[140px] truncate">{group.subject}</span>
+                    <span className="font-mono text-[10.5px] opacity-75">
+                      {group.masteredCount}/{group.quizzes.length}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 桌面端左侧科目功能栏 */}
           <aside
             aria-label="科目切换栏"
-            className="w-full shrink-0 rounded-xl border border-slate-200 bg-white p-2.5 lg:sticky lg:top-8 lg:w-64 lg:p-3.5 dark:border-slate-800 dark:bg-[#131C31]"
+            className="hidden lg:sticky lg:top-6 lg:block lg:w-60 lg:shrink-0 lg:rounded-[14px] lg:bg-[var(--panelo-bg)] lg:p-3 lg:ring-1 lg:ring-[var(--panelo-border)]"
           >
-            <div className="flex items-center justify-between gap-2 lg:block">
-              <button
-                type="button"
-                onClick={() => setSelectedSubject(null)}
-                className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 lg:w-full lg:gap-2 lg:px-2.5 lg:py-2 lg:text-sm dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-slate-50"
-              >
-                <ArrowLeft className="h-3.5 w-3.5 shrink-0 lg:h-4 lg:w-4" />
-                <span>返回全部科目</span>
-              </button>
+            <button
+              type="button"
+              onClick={() => setSelectedSubject(null)}
+              className="flex w-full items-center gap-2 rounded-[10px] px-2.5 py-2 text-[13px] font-medium text-[var(--panelo-fg-secondary)] transition-colors hover:bg-[var(--panelo-subtle)] hover:text-[var(--panelo-fg)]"
+            >
+              <ArrowLeft className="h-4 w-4 shrink-0" />
+              <span>返回全部科目</span>
+            </button>
 
-              <p className="px-2 text-xs font-semibold tracking-wide text-slate-400 lg:hidden dark:text-slate-50">
-                切换科目 ({subjectGroups.length})
-              </p>
-            </div>
-
-            <div className="mt-2 border-t border-slate-200 pt-2 lg:mt-3 lg:pt-3 dark:border-slate-800">
-              <p className="hidden px-2.5 pb-2 text-xs font-semibold tracking-wide text-slate-400 lg:block dark:text-slate-50">
+            <div className="mt-2.5 border-t border-[var(--panelo-hairline)] pt-2.5">
+              <p className="px-2.5 pb-1.5 text-[11px] font-semibold tracking-wide text-[var(--panelo-fg-muted)]">
                 切换科目 ({subjectGroups.length})
               </p>
 
-              <div className="flex gap-1.5 overflow-x-auto pb-1 lg:flex-col lg:gap-1 lg:overflow-visible lg:pb-0">
+              <div className="flex flex-col gap-1">
                 {subjectGroups.map((group) => {
                   const isCurrent = group.subject === activeGroup.subject;
                   const allMastered =
@@ -2753,17 +3005,17 @@ export const QuizView: React.FC<QuizViewProps> = ({
                       type="button"
                       aria-current={isCurrent ? 'page' : undefined}
                       onClick={() => setSelectedSubject(group.subject)}
-                      className={`flex shrink-0 items-start justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors lg:w-full lg:px-3 lg:py-2.5 ${
+                      className={`flex w-full items-start justify-between gap-2 rounded-[10px] px-3 py-2 text-left transition-all ${
                         isCurrent
-                          ? 'border-blue-300 bg-blue-50/90 text-blue-900 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-100'
-                          : 'border-transparent text-slate-700 hover:bg-slate-100/80 dark:text-slate-300 dark:hover:bg-slate-800/60'
+                          ? 'bg-[var(--panelo-card)] text-[var(--panelo-fg)] shadow-[var(--panelo-shadow-card)]'
+                          : 'text-[var(--panelo-fg-muted)] hover:bg-[var(--panelo-subtle)] hover:text-[var(--panelo-fg)]'
                       }`}
                     >
                       <div className="min-w-0">
-                        <p className="line-clamp-2 text-xs font-semibold leading-snug lg:text-sm">
+                        <p className="line-clamp-2 text-[13px] font-semibold leading-snug">
                           {group.subject}
                         </p>
-                        <p className="mt-0.5 text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                        <p className="mt-0.5 text-[11.5px] tabular-nums text-[var(--panelo-fg-muted)]">
                           {group.quizzes.length} 套测验 · 满分 {group.masteredCount}/{group.quizzes.length}
                         </p>
                       </div>
@@ -2771,7 +3023,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                         {group.inProgressCount > 0 && (
                           <span
                             title="有未完成的作答进度"
-                            className="h-2 w-2 rounded-full bg-blue-500"
+                            className="h-2 w-2 rounded-full bg-[#4062e0] dark:bg-[#7498ff]"
                           />
                         )}
                         {allMastered && (
@@ -2787,28 +3039,28 @@ export const QuizView: React.FC<QuizViewProps> = ({
 
           {/* 右侧当前科目测验列表 */}
           <div className="min-w-0 flex-1 space-y-3.5 sm:space-y-5">
-            <div className="flex flex-wrap items-end justify-between gap-3 border-b border-slate-200 pb-3.5 sm:gap-4 sm:pb-4 dark:border-slate-800">
+            <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--panelo-hairline)] pb-3.5 sm:gap-4 sm:pb-4">
               <div>
-                <h1 className="text-lg font-bold tracking-tight text-slate-900 sm:text-2xl dark:text-slate-50">
+                <h1 className="text-lg font-bold tracking-tight text-[var(--panelo-fg)] sm:text-2xl">
                   {activeGroup.subject}
                 </h1>
-                <p className="mt-1 text-sm text-slate-500 tabular-nums dark:text-slate-400">
+                <p className="mt-1 text-xs text-[var(--panelo-fg-muted)] tabular-nums sm:text-sm">
                   {activeGroup.quizzes.length} 套测验 · 共 {activeGroup.totalQuestions} 题 · 已满分{' '}
                   {activeGroup.masteredCount}/{activeGroup.quizzes.length}
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs sm:gap-2">
                 <button
                   type="button"
                   aria-pressed={quizShuffleQuestions}
                   onClick={() =>
                     onUpdatePreferences({ quizShuffleQuestions: !quizShuffleQuestions })
                   }
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-medium transition-colors ${
+                  className={`inline-flex items-center gap-1.5 rounded-[10px] px-2.5 py-1.5 font-medium transition-colors ${
                     quizShuffleQuestions
-                      ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
-                      : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                      ? 'bg-[var(--panelo-accent-soft)] text-[var(--panelo-accent-fg)] ring-1 ring-[var(--panelo-accent-border)]'
+                      : 'panelo-btn-secondary text-[var(--panelo-fg-secondary)]'
                   }`}
                 >
                   <Shuffle className="h-3.5 w-3.5" />
@@ -2818,10 +3070,10 @@ export const QuizView: React.FC<QuizViewProps> = ({
                   type="button"
                   aria-pressed={quizShuffleOptions}
                   onClick={() => onUpdatePreferences({ quizShuffleOptions: !quizShuffleOptions })}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-medium transition-colors ${
+                  className={`inline-flex items-center gap-1.5 rounded-[10px] px-2.5 py-1.5 font-medium transition-colors ${
                     quizShuffleOptions
-                      ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
-                      : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                      ? 'bg-[var(--panelo-accent-soft)] text-[var(--panelo-accent-fg)] ring-1 ring-[var(--panelo-accent-border)]'
+                      : 'panelo-btn-secondary text-[var(--panelo-fg-secondary)]'
                   }`}
                 >
                   <Shuffle className="h-3.5 w-3.5" />
@@ -2832,10 +3084,10 @@ export const QuizView: React.FC<QuizViewProps> = ({
                   aria-pressed={quizSafeAnswerMode}
                   title="开启后仅点左侧 A/B/C/D 或按键盘作答，点选项空白处不会误交卷"
                   onClick={() => onUpdatePreferences({ quizSafeAnswerMode: !quizSafeAnswerMode })}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-medium transition-colors ${
+                  className={`inline-flex items-center gap-1.5 rounded-[10px] px-2.5 py-1.5 font-medium transition-colors ${
                     quizSafeAnswerMode
-                      ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
-                      : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                      ? 'bg-[var(--panelo-accent-soft)] text-[var(--panelo-accent-fg)] ring-1 ring-[var(--panelo-accent-border)]'
+                      : 'panelo-btn-secondary text-[var(--panelo-fg-secondary)]'
                   }`}
                 >
                   <ShieldCheck className="h-3.5 w-3.5" />
@@ -2864,27 +3116,27 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 let statusBadge: React.ReactNode;
                 if (progress) {
                   statusBadge = (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 tabular-nums dark:bg-blue-950/60 dark:text-blue-300">
-                      <span className="h-1.5 w-1.5 rounded-full bg-blue-600 dark:bg-blue-400" />
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--panelo-accent-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--panelo-accent-fg)] ring-1 ring-[var(--panelo-accent-border)] tabular-nums">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#4062e0] dark:bg-[#7498ff]" />
                       进行中 · 第 {progress.resumeQuestionNumber}/{total} 题
                     </span>
                   );
                 } else if (hasFullScore) {
                   statusBadge = (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-500/25 dark:text-emerald-300">
                       <Trophy className="h-3.5 w-3.5" />
                       <span>满分通关</span>
                     </span>
                   );
                 } else if (attemptCount > 0) {
                   statusBadge = (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/12 px-2.5 py-0.5 text-xs font-semibold text-amber-800 ring-1 ring-amber-500/25 dark:text-amber-300">
                       <span>待冲刺满分</span>
                     </span>
                   );
                 } else {
                   statusBadge = (
-                    <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-400">
+                    <span className="inline-flex items-center rounded-full bg-[var(--panelo-subtle)] px-2.5 py-0.5 text-xs font-medium text-[var(--panelo-fg-muted)]">
                       未开始
                     </span>
                   );
@@ -2893,18 +3145,18 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 return (
                   <article
                     key={quiz.quiz_id}
-                    className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 sm:space-y-4 sm:p-6 dark:border-slate-800 dark:bg-[#131C31]"
+                    className="panelo-card space-y-3 p-4 sm:space-y-4 sm:p-6"
                   >
                     <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start sm:gap-4">
                       <div className="min-w-0 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
-                          <h2 className="text-base font-semibold text-slate-900 sm:text-lg dark:text-slate-50">
+                          <h2 className="text-base font-semibold text-[var(--panelo-fg)] sm:text-lg">
                             {quiz.title}
                           </h2>
                           {statusBadge}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 sm:gap-x-2.5 sm:text-sm dark:text-slate-400">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--panelo-fg-muted)] sm:gap-x-2.5 sm:text-sm">
                           <span className="tabular-nums">{total} 题</span>
                           <span aria-hidden="true">·</span>
                           <span className="tabular-nums">及格线 {quiz.pass_rate}%</span>
@@ -2917,13 +3169,13 @@ export const QuizView: React.FC<QuizViewProps> = ({
                         </div>
                       </div>
 
-                      {/* 明确的操作按钮（替代原本的单一箭头） */}
+                      {/* 明确的操作按钮 */}
                       <div className="flex shrink-0 flex-wrap items-center gap-2 sm:gap-2.5">
                         {!hasFullScore && latestWrongIds.length > 0 && (
                           <button
                             type="button"
                             onClick={() => startWrongPractice(quiz, latestWrongIds)}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50/80 px-3 py-2 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 whitespace-nowrap sm:px-3.5 sm:py-2.5 sm:text-sm dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200 dark:hover:bg-amber-950/70"
+                            className="inline-flex items-center gap-1.5 rounded-[10px] bg-amber-500/12 px-3 py-2 text-xs font-semibold text-amber-900 ring-1 ring-amber-500/30 transition-colors hover:bg-amber-500/20 whitespace-nowrap sm:px-3.5 sm:py-2 sm:text-sm dark:text-amber-200"
                           >
                             <Target className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                             <span>错题专练 ({latestWrongIds.length} 题)</span>
@@ -2934,7 +3186,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                             <button
                               type="button"
                               onClick={() => startQuiz(quiz, { resume: true })}
-                              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap sm:gap-2 sm:px-4 sm:py-2.5 sm:text-sm dark:bg-blue-500 dark:hover:bg-blue-600"
+                              className="panelo-cta inline-flex items-center gap-1.5 rounded-[10px] px-3.5 py-2 text-xs font-semibold whitespace-nowrap sm:gap-2 sm:px-4 sm:py-2 sm:text-sm"
                             >
                               <Play className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                               <span>继续作答</span>
@@ -2942,7 +3194,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                             <button
                               type="button"
                               onClick={() => startQuiz(quiz, { resume: false })}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap sm:px-3.5 sm:py-2.5 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                              className="panelo-btn-secondary inline-flex items-center gap-1.5 rounded-[10px] px-3 py-2 text-xs font-medium whitespace-nowrap sm:px-3.5 sm:py-2 sm:text-sm"
                             >
                               <RotateCcw className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                               <span>从头重测</span>
@@ -2952,7 +3204,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                           <button
                             type="button"
                             onClick={() => startQuiz(quiz, { resume: false })}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50/80 px-3.5 py-2 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 whitespace-nowrap sm:gap-2 sm:px-4 sm:py-2.5 sm:text-sm dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-200 dark:hover:bg-emerald-950/70"
+                            className="panelo-btn-secondary inline-flex items-center gap-1.5 rounded-[10px] px-3.5 py-2 text-xs font-semibold text-emerald-700 whitespace-nowrap sm:gap-2 sm:px-4 sm:py-2 sm:text-sm dark:text-emerald-300"
                           >
                             <RotateCcw className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                             <span>再练一次</span>
@@ -2961,7 +3213,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                           <button
                             type="button"
                             onClick={() => startQuiz(quiz, { resume: false })}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap sm:gap-2 sm:px-4 sm:py-2.5 sm:text-sm dark:bg-blue-500 dark:hover:bg-blue-600"
+                            className="panelo-cta inline-flex items-center gap-1.5 rounded-[10px] px-3.5 py-2 text-xs font-semibold whitespace-nowrap sm:gap-2 sm:px-4 sm:py-2 sm:text-sm"
                           >
                             <RotateCcw className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                             <span>重新测验</span>
@@ -2970,7 +3222,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                           <button
                             type="button"
                             onClick={() => startQuiz(quiz, { resume: false })}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap sm:gap-2 sm:px-5 sm:py-2.5 sm:text-sm dark:bg-blue-500 dark:hover:bg-blue-600"
+                            className="panelo-cta inline-flex items-center gap-1.5 rounded-[10px] px-4 py-2 text-xs font-semibold whitespace-nowrap sm:gap-2 sm:px-5 sm:py-2 sm:text-sm"
                           >
                             <Play className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                             <span>开始测验</span>
@@ -2981,8 +3233,8 @@ export const QuizView: React.FC<QuizViewProps> = ({
 
                     {/* 断点进度条 */}
                     {progress && (
-                      <div className="space-y-2 rounded-lg border border-blue-200/80 bg-blue-50/50 p-3.5 dark:border-blue-900/60 dark:bg-blue-950/25">
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-blue-900 dark:text-blue-200">
+                      <div className="space-y-2 rounded-[12px] bg-[var(--panelo-accent-soft)]/55 p-3.5 ring-1 ring-[var(--panelo-accent-border)]">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-[var(--panelo-accent-fg)]">
                           <span className="tabular-nums">
                             上次做到第 {progress.resumeQuestionNumber} / {total} 题（已答{' '}
                             {progress.answeredCount} 题，答对 {progress.correctCount} 题
@@ -2994,21 +3246,21 @@ export const QuizView: React.FC<QuizViewProps> = ({
                           </span>
                           <span className="font-mono tabular-nums">{progress.percent}%</span>
                         </div>
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-blue-100 dark:bg-blue-900/50">
-                          <div
-                            className="h-full rounded-full bg-blue-600 transition-all dark:bg-blue-400"
-                            style={{ width: `${progress.percent}%` }}
-                          />
-                        </div>
+                        <PaneloHatchProgress
+                          percent={progress.percent}
+                          tone="accent"
+                          heightClass="h-1.5"
+                          ariaLabel="断点进度"
+                        />
                       </div>
                     )}
 
                     {/* 历次测验成绩列表 */}
                     {attempts && attempts.attemptCount > 0 && (
-                      <div className="space-y-2 border-t border-slate-100 pt-3.5 dark:border-slate-800/80">
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+                      <div className="space-y-2 border-t border-[var(--panelo-hairline)] pt-3.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--panelo-fg-muted)]">
                           <span className="inline-flex items-center gap-1.5 font-medium">
-                            <History className="h-3.5 w-3.5 text-slate-400" />
+                            <History className="h-3.5 w-3.5" />
                             <span>
                               已测 {attempts.attemptCount} 次 · 最高{' '}
                               {best ? `${best.score}/${best.total} (${best.percent}%)` : '-'}
@@ -3026,21 +3278,21 @@ export const QuizView: React.FC<QuizViewProps> = ({
                                   [quiz.quiz_id]: !prev[quiz.quiz_id],
                                 }))
                               }
-                              className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+                              className="text-xs font-medium text-[#4062e0] hover:underline dark:text-[#7498ff]"
                             >
                               {showAllHistory ? '收起早期记录' : `查看全部 ${attempts.attempts.length} 次`}
                             </button>
                           )}
                         </div>
 
-                        <div className="flex flex-wrap gap-2">
+                        <div className="flex flex-wrap gap-1.5">
                           {displayedAttempts.map((att) => (
                             <span
                               key={`${att.attemptNumber}-${att.finished_at}`}
-                              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs tabular-nums ${
+                              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs tabular-nums ${
                                 att.isFullScore
-                                  ? 'border-emerald-300 bg-emerald-50 font-semibold text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-                                  : 'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-300'
+                                  ? 'bg-emerald-500/12 font-semibold text-emerald-700 ring-1 ring-emerald-500/25 dark:text-emerald-300'
+                                  : 'bg-[var(--panelo-subtle)] text-[var(--panelo-fg-secondary)] ring-1 ring-[var(--panelo-hairline)]'
                               }`}
                             >
                               <span>第 {att.attemptNumber} 次</span>
@@ -3069,25 +3321,92 @@ export const QuizView: React.FC<QuizViewProps> = ({
   }
 
   // ==================== 视图 3A：全部科目入口 ====================
+  const firstResumeEntry = quizzes
+    .map((q) => ({ quiz: q, metrics: progressByQuizId.get(q.quiz_id) }))
+    .find((item): item is { quiz: QuizFile; metrics: QuizProgressMetrics } => Boolean(item.metrics));
+  const masteryPercent =
+    overviewStats.totalQuizzes > 0
+      ? Math.round((overviewStats.masteredQuizzes / overviewStats.totalQuizzes) * 100)
+      : 0;
+
   return (
     <div className="mx-auto max-w-5xl space-y-4 sm:space-y-6">
-      <div className="border-b border-slate-200 pb-3.5 sm:pb-5 dark:border-slate-800">
-        <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl dark:text-slate-50">
-          全部科目
-        </h1>
-        <p className="mt-1 text-xs text-slate-500 tabular-nums sm:text-sm dark:text-slate-400">
-          {overviewStats.totalSubjects} 个科目 · {overviewStats.totalQuizzes} 套测验 · 共{' '}
-          {overviewStats.totalQuestions} 题
-          {overviewStats.inProgressQuizzes > 0 && ` · 进行中 ${overviewStats.inProgressQuizzes} 套`}
-          {overviewStats.masteredQuizzes > 0 &&
-            ` · 已满分 ${overviewStats.masteredQuizzes}/${overviewStats.totalQuizzes}`}
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--panelo-hairline)] pb-3.5 sm:pb-4">
+        <div>
+          <h1 className="text-xl font-bold tracking-[-0.02em] text-[var(--panelo-fg)] sm:text-2xl">
+            全部科目
+          </h1>
+          <p className="mt-1 text-xs text-[var(--panelo-fg-muted)] tabular-nums sm:text-sm">
+            选择一个科目开始刷题 · 实时同步本地测验目录
+          </p>
+        </div>
+        {firstResumeEntry && (
+          <button
+            type="button"
+            onClick={() => startQuiz(firstResumeEntry.quiz, { resume: true })}
+            className="panelo-cta inline-flex items-center gap-1.5 rounded-[10px] px-3.5 py-2 text-xs font-semibold whitespace-nowrap sm:px-4 sm:text-sm"
+          >
+            <Play className="h-3.5 w-3.5" />
+            <span className="max-w-[180px] truncate sm:max-w-[240px]">
+              继续：{firstResumeEntry.quiz.title}
+            </span>
+          </button>
+        )}
       </div>
 
+      {/* Panelo Study Telemetry 概览条 */}
+      {quizzes.length > 0 && (
+        <section
+          aria-label="学习进度概览"
+          className="panelo-card grid grid-cols-2 gap-4 p-4 sm:grid-cols-4 sm:gap-5 sm:p-5"
+        >
+          <div>
+            <p className="text-[11.5px] font-medium text-[var(--panelo-fg-muted)]">科目 / 套数</p>
+            <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-[var(--panelo-fg)]">
+              {overviewStats.totalSubjects}
+              <span className="ml-1 text-sm font-normal text-[var(--panelo-fg-muted)]">
+                科 · {overviewStats.totalQuizzes} 套
+              </span>
+            </p>
+          </div>
+          <div>
+            <p className="text-[11.5px] font-medium text-[var(--panelo-fg-muted)]">题库总量</p>
+            <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-[var(--panelo-fg)]">
+              {overviewStats.totalQuestions}
+              <span className="ml-1 text-sm font-normal text-[var(--panelo-fg-muted)]">题</span>
+            </p>
+          </div>
+          <div>
+            <p className="text-[11.5px] font-medium text-[var(--panelo-fg-muted)]">进行中断点</p>
+            <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-[#4062e0] dark:text-[#7498ff]">
+              {overviewStats.inProgressQuizzes}
+              <span className="ml-1 text-sm font-normal text-[var(--panelo-fg-muted)]">套</span>
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11.5px] font-medium text-[var(--panelo-fg-muted)]">
+              <span>满分达成</span>
+              <span className="font-mono tabular-nums text-[var(--panelo-fg)]">
+                {overviewStats.masteredQuizzes}/{overviewStats.totalQuizzes}
+              </span>
+            </div>
+            <p className="font-mono text-xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+              {masteryPercent}%
+            </p>
+            <PaneloHatchProgress
+              percent={masteryPercent}
+              tone="emerald"
+              heightClass="h-1.5"
+              ariaLabel="总满分达成率"
+            />
+          </div>
+        </section>
+      )}
+
       {quizzes.length === 0 ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-[#131C31]">
-          <p className="text-base font-medium text-slate-800 dark:text-slate-200">暂无测验</p>
-          <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
+        <div className="panelo-card p-10 text-center">
+          <p className="text-base font-medium text-[var(--panelo-fg)]">暂无测验</p>
+          <p className="mt-1.5 text-sm text-[var(--panelo-fg-muted)]">
             正在实时监听本地 <span className="font-mono">quizzes/</span> 目录，本地 Agent 写入测验
             JSON 后会自动出现在这里。
           </p>
@@ -3096,38 +3415,53 @@ export const QuizView: React.FC<QuizViewProps> = ({
         <div className="grid grid-cols-1 items-start gap-3 sm:gap-4 lg:grid-cols-2">
           {subjectGroups.map((group) => {
             const isExpanded = Boolean(expandedSubjects[group.subject]);
+            const tone = getSubjectTone(group.subject);
+            const groupMasteryPct =
+              group.quizzes.length > 0
+                ? Math.round((group.masteredCount / group.quizzes.length) * 100)
+                : 0;
             return (
               <div
                 key={group.subject}
-                className="overflow-hidden rounded-xl border border-slate-200 bg-white transition-colors hover:border-slate-300 dark:border-slate-800 dark:bg-[#131C31] dark:hover:border-slate-700"
+                className="panelo-card overflow-hidden transition-shadow"
               >
                 {/* 头部：左侧进入科目，右侧独立向下箭头展开进度（避免嵌套 button） */}
                 <div className="flex items-stretch">
                   <button
                     type="button"
                     onClick={() => setSelectedSubject(group.subject)}
-                    className="group flex min-w-0 flex-1 items-center gap-3 p-3.5 text-left transition-colors hover:bg-slate-50/80 sm:gap-3.5 sm:p-5 dark:hover:bg-slate-800/40"
+                    className="group flex min-w-0 flex-1 items-center gap-3 p-3.5 text-left transition-colors hover:bg-[var(--panelo-subtle)] sm:gap-3.5 sm:p-5"
                   >
-                    <FolderOpen className="h-5 w-5 shrink-0 text-blue-600 dark:text-blue-400" />
-                    <div className="min-w-0 flex-1 space-y-1 sm:space-y-1.5">
-                      <h2 className="truncate text-base font-semibold text-slate-900 group-hover:text-blue-700 sm:text-lg dark:text-slate-50 dark:group-hover:text-blue-300">
+                    <span
+                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[11px] ${tone.iconBox}`}
+                    >
+                      <FolderOpen className="h-5 w-5" />
+                    </span>
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <h2 className="truncate text-[15px] font-semibold text-[var(--panelo-fg)] sm:text-[17px]">
                         {group.subject}
                       </h2>
-                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--panelo-fg-muted)] tabular-nums">
                         <span>
                           {group.quizzes.length} 套测验 · 共 {group.totalQuestions} 题
                         </span>
                         {group.inProgressCount > 0 && (
-                          <span className="rounded bg-blue-50 px-1.5 py-0.5 font-semibold text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+                          <span className="rounded-md bg-[var(--panelo-accent-soft)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--panelo-accent-fg)]">
                             进行中 {group.inProgressCount}
                           </span>
                         )}
                         {group.masteredCount > 0 && (
-                          <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                          <span className="rounded-md bg-emerald-500/12 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
                             满分 {group.masteredCount}/{group.quizzes.length}
                           </span>
                         )}
                       </div>
+                      <PaneloHatchProgress
+                        percent={groupMasteryPct}
+                        tone={groupMasteryPct === 100 ? 'emerald' : 'accent'}
+                        heightClass="h-1"
+                        ariaLabel={`${group.subject} 满分进度`}
+                      />
                     </div>
                   </button>
 
@@ -3136,7 +3470,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                     aria-expanded={isExpanded}
                     aria-label={`${isExpanded ? '收起' : '展开'} ${group.subject} 测验进度`}
                     onClick={() => toggleSubjectExpand(group.subject)}
-                    className="flex shrink-0 items-center gap-1.5 border-l border-slate-100 px-4 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-800/60 dark:hover:text-slate-50"
+                    className="flex shrink-0 items-center gap-1 border-l border-[var(--panelo-hairline)] px-3.5 text-xs font-medium text-[var(--panelo-fg-muted)] transition-colors hover:bg-[var(--panelo-subtle)] hover:text-[var(--panelo-fg)] sm:px-4"
                   >
                     <span>进度</span>
                     <ChevronDown
@@ -3149,7 +3483,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
 
                 {/* 展开后的单科测验进度面板 */}
                 {isExpanded && (
-                  <div className="divide-y divide-slate-100 border-t border-slate-200 bg-slate-50/60 dark:divide-slate-800/80 dark:border-slate-800 dark:bg-slate-900/35">
+                  <div className="divide-y divide-[var(--panelo-hairline)] border-t border-[var(--panelo-hairline)] bg-[var(--panelo-bg)]/55">
                     {group.quizzes.map((quiz) => {
                       const total = quiz.questions.length;
                       const progress = progressByQuizId.get(quiz.quiz_id);
@@ -3159,12 +3493,12 @@ export const QuizView: React.FC<QuizViewProps> = ({
                       const best = attempts?.bestAttempt ?? null;
 
                       let progressBarWidth = 0;
-                      let progressBarColor = 'bg-slate-300 dark:bg-slate-700';
+                      let progressTone: 'accent' | 'emerald' | 'amber' = 'accent';
                       let progressText = `未开始 · 0 / ${total} 题`;
 
                       if (progress) {
                         progressBarWidth = progress.percent;
-                        progressBarColor = 'bg-blue-600 dark:bg-blue-400';
+                        progressTone = 'accent';
                         progressText = `做到第 ${progress.resumeQuestionNumber} / ${total} 题（已答 ${progress.answeredCount} 题${
                           progress.elapsedSeconds > 0
                             ? ` · 已用时 ${formatReadableDuration(progress.elapsedSeconds)}`
@@ -3172,11 +3506,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
                         }）`;
                       } else if (hasFullScore) {
                         progressBarWidth = 100;
-                        progressBarColor = 'bg-emerald-600 dark:bg-emerald-400';
+                        progressTone = 'emerald';
                         progressText = `满分通关 ${total}/${total}（共 ${attemptCount} 次）`;
                       } else if (attemptCount > 0 && best) {
                         progressBarWidth = best.percent;
-                        progressBarColor = 'bg-amber-500 dark:bg-amber-400';
+                        progressTone = 'amber';
                         progressText = `已测 ${attemptCount} 次 · 最高 ${best.score}/${best.total}（未满分）`;
                       }
 
@@ -3186,20 +3520,20 @@ export const QuizView: React.FC<QuizViewProps> = ({
                           className="flex items-center justify-between gap-2.5 px-3.5 py-3 sm:gap-3 sm:px-5 sm:py-3.5"
                         >
                           <div className="min-w-0 flex-1 space-y-1.5">
-                            <p className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
+                            <p className="truncate text-sm font-medium text-[var(--panelo-fg)]">
                               {quiz.title}
                             </p>
-                            <p className="text-xs text-slate-600 tabular-nums dark:text-slate-400">
+                            <p className="text-xs text-[var(--panelo-fg-muted)] tabular-nums">
                               {progressText}
                             </p>
-                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                              <div
-                                className={`h-full rounded-full transition-all ${progressBarColor}`}
-                                style={{ width: `${progressBarWidth}%` }}
-                              />
-                            </div>
+                            <PaneloHatchProgress
+                              percent={progressBarWidth}
+                              tone={progressTone}
+                              heightClass="h-1.5"
+                              ariaLabel={quiz.title}
+                            />
                             {attempts && attempts.attemptCount > 0 && (
-                              <p className="truncate text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                              <p className="truncate text-[11px] text-[var(--panelo-fg-muted)] tabular-nums">
                                 历次：
                                 {attempts.attempts
                                   .map((a) =>
@@ -3215,14 +3549,12 @@ export const QuizView: React.FC<QuizViewProps> = ({
                           <button
                             type="button"
                             onClick={() => startQuiz(quiz, { resume: Boolean(progress) })}
-                            className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                              progress
-                                ? 'bg-blue-600 text-white hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600'
+                            className={`shrink-0 rounded-[9px] px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+                              progress || (!hasFullScore && attemptCount > 0)
+                                ? 'panelo-cta'
                                 : hasFullScore
-                                  ? 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-                                  : attemptCount > 0
-                                    ? 'bg-blue-600 text-white hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600'
-                                    : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
+                                  ? 'panelo-btn-secondary text-emerald-700 dark:text-emerald-300'
+                                  : 'panelo-btn-secondary'
                             }`}
                           >
                             {progress
