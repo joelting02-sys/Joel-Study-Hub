@@ -214,6 +214,11 @@ export default function App() {
   const [updateRestartBusy, setUpdateRestartBusy] = useState(false);
   const [updateRestartError, setUpdateRestartError] = useState('');
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
+  const [syncModalTab, setSyncModalTab] = useState<'lan' | 'file'>('lan');
+  const openSyncModal = useCallback((tab: 'lan' | 'file' = 'lan') => {
+    setSyncModalTab(tab);
+    setIsSyncModalOpen(true);
+  }, []);
   const [isCompactViewport, setIsCompactViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false,
   );
@@ -1491,7 +1496,7 @@ export default function App() {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setIsSyncModalOpen(true)}
+            onClick={() => openSyncModal('lan')}
             className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
           >
             {isMobileDevice ? <Camera className="h-3.5 w-3.5" /> : <Smartphone className="h-3.5 w-3.5" />}
@@ -1588,7 +1593,7 @@ export default function App() {
             type="button"
             onClick={() => {
               setMobileNavOpen(false);
-              setIsSyncModalOpen(true);
+              openSyncModal('lan');
             }}
             className="flex w-full items-center justify-between rounded-lg px-3.5 py-2.5 text-sm font-medium text-blue-700 transition-colors hover:bg-blue-50 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-blue-300 dark:hover:bg-blue-950/50"
           >
@@ -1655,20 +1660,29 @@ export default function App() {
           quizzes.length === 0 &&
           flashcards.length === 0 &&
           words.length === 0 && (
-            <div className="mx-auto mb-5 flex max-w-5xl items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900 dark:border-blue-800/60 dark:bg-blue-950/40 dark:text-blue-100">
-              <div className="min-w-0">
+            <div className="mx-auto mb-5 flex max-w-5xl flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900 dark:border-blue-800/60 dark:bg-blue-950/40 dark:text-blue-100">
+              <div className="min-w-0 flex-1">
                 <div className="font-semibold">手机端暂无学习资料</div>
                 <div className="text-xs text-blue-700 dark:text-blue-300">
-                  在电脑版点击左下角「手机扫码同步」，用手机一扫即可导入全部测验、闪卡与单词库。
+                  可直接导入电脑导出的 <span className="font-mono">.studyhub.gz</span> 同步包，或连接同一 Wi-Fi 扫码同步全部测验、闪卡与单词库。
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setIsSyncModalOpen(true)}
-                className="shrink-0 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 dark:bg-blue-500"
-              >
-                扫码同步
-              </button>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openSyncModal('file')}
+                  className="rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 dark:bg-blue-500"
+                >
+                  导入同步包
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openSyncModal('lan')}
+                  className="rounded-lg border border-blue-300 bg-white px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-50 dark:border-blue-700 dark:bg-slate-900 dark:text-blue-300"
+                >
+                  扫码同步
+                </button>
+              </div>
             </div>
           )}
         {liveBanner && (
@@ -1793,7 +1807,7 @@ export default function App() {
                 isDesktopClient={studyhubApi.isDesktopClient()}
                 isMobile={isMobileDevice}
                 updateState={updateState}
-                onOpenSyncModal={() => setIsSyncModalOpen(true)}
+                onOpenSyncModal={openSyncModal}
                 onCheckForUpdates={async () => {
                   const next = await studyhubApi.checkForUpdates();
                   setUpdateState(next);
@@ -2087,6 +2101,7 @@ export default function App() {
       <SyncModal
         open={isSyncModalOpen}
         isMobile={isMobileDevice}
+        initialTab={syncModalTab}
         preferences={preferences}
         onClose={() => setIsSyncModalOpen(false)}
         onSyncSuccess={(report: SyncExchangeReport) => {

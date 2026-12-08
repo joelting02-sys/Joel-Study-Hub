@@ -76,7 +76,7 @@ interface SettingsViewProps {
   isDesktopClient: boolean;
   isMobile: boolean;
   updateState: AppUpdateState | null;
-  onOpenSyncModal: () => void;
+  onOpenSyncModal: (initialTab?: 'lan' | 'file') => void;
   onCheckForUpdates: () => Promise<void>;
   onDownloadUpdate: () => Promise<void>;
   onQuitAndInstall: () => Promise<{ ok: boolean }>;
@@ -562,14 +562,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onOpenSyncModal}
-          className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
-        >
-          {isMobile ? <Camera className="h-4 w-4" /> : <Smartphone className="h-4 w-4" />}
-          <span>{isMobile ? '立即扫码同步' : '打开同步二维码'}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {isMobile ? (
+            <>
+              <button
+                type="button"
+                onClick={() => onOpenSyncModal('file')}
+                className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+              >
+                <Upload className="h-4 w-4" />
+                <span>导入同步包 (.studyhub.gz)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenSyncModal('lan')}
+                className="inline-flex items-center gap-2 rounded-xl border border-blue-300 bg-white px-4 py-2.5 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-50 whitespace-nowrap dark:border-blue-700 dark:bg-slate-900 dark:text-blue-300"
+              >
+                <Camera className="h-4 w-4" />
+                <span>Wi-Fi 扫码同步</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => onOpenSyncModal('lan')}
+                className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+              >
+                <Smartphone className="h-4 w-4" />
+                <span>打开同步二维码</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenSyncModal('file')}
+                className="inline-flex items-center gap-2 rounded-xl border border-blue-300 bg-white px-4 py-2.5 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-50 whitespace-nowrap dark:border-blue-700 dark:bg-slate-900 dark:text-blue-300"
+              >
+                <Upload className="h-4 w-4" />
+                <span>文件包导出 / 导入</span>
+              </button>
+            </>
+          )}
+        </div>
       </section>
 
       {/* 软件更新（Rust 原生直连 GitHub Releases + SHA-256 校验） */}
@@ -1927,18 +1960,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="flex items-center gap-2">
           <Database className="h-5 w-5 text-blue-600 dark:text-blue-400" />
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            离线词典（ECDICT）与 vocab_inbox 导入
+            同步包、离线词典（ECDICT）与 vocab_inbox 导入
           </h2>
         </div>
 
         <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-          可将开源 <span className="font-mono">skywind3000/ECDICT</span> 的{' '}
+          可直接导入电脑导出的 <span className="font-mono">.studyhub.gz</span> 全量同步包，或将开源{' '}
+          <span className="font-mono">skywind3000/ECDICT</span> 的{' '}
           <span className="font-mono">ecdict.csv</span> 放入 <span className="font-mono">dict/</span>{' '}
           文件夹（或直接从下方导入）以扩展完整离线词库；也可直接测试导入{' '}
           <span className="font-mono">vocab_inbox/*.json</span> 自动去重合并并删除原文件。
         </p>
 
         <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => onOpenSyncModal('file')}
+            className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+          >
+            <Upload className="h-4 w-4" />
+            <span>导入全量同步包 (.studyhub.gz)</span>
+          </button>
           <input
             ref={inboxInputRef}
             type="file"

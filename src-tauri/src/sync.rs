@@ -860,7 +860,7 @@ fn build_sync_http_client(timeout_secs: u64) -> Result<reqwest::Client, String> 
     reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(timeout_secs))
-        .connect_timeout(Duration::from_secs(6))
+        .connect_timeout(Duration::from_secs(8))
         .build()
         .map_err(|e| format!("初始化同步网络客户端失败: {e}"))
 }
@@ -871,7 +871,7 @@ pub async fn probe_sync_peer_impl(input: ProbeSyncPeerInput) -> Result<SyncPeerI
         input.token.as_deref(),
         input.pair_code.as_deref(),
     )?;
-    let client = build_sync_http_client(8)?;
+    let client = build_sync_http_client(12)?;
     let resp = client
         .get(format!("{base_url}/api/sync/ping"))
         .header("X-Sync-Token", &secret)
@@ -1380,6 +1380,36 @@ mod desktop_server {
         resp
     }
 
+    fn count_subdir_files_fast(data_dir: &std::path::Path, subdir: &str, exts: &[&str]) -> usize {
+        let Ok(entries) = std::fs::read_dir(data_dir.join(subdir)) else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .filter(|entry| {
+                let path = entry.path();
+                if !path.is_file() {
+                    return false;
+                }
+                let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                exts.iter().any(|ext| lower.ends_with(ext))
+            })
+            .count()
+    }
+
+    fn cache_file_has_entries_fast(
+        path: &std::path::Path,
+        fallback: impl FnOnce() -> Value,
+    ) -> bool {
+        if let Ok(meta) = std::fs::metadata(path) {
+            // Empty cache skeleton JSON (`{"version":4,"entries":{}}`) is ~26 bytes
+            if meta.len() > 40 {
+                return true;
+            }
+        }
+        count_entries(&fallback()) > 0
+    }
+
     fn handle_http_request(
         mut req: tiny_http::Request,
         manager: &Arc<SyncServerManager>,
@@ -1419,6 +1449,7 @@ mod desktop_server {
 
         if req.method() == &Method::Get && path == "/sync" {
             let status = storage.lock().unwrap().get_status();
+            let package_href = format!("/api/sync/package?token={token}");
             let html = format!(
                 r#"<!doctype html>
 <html lang="zh-CN">
@@ -1431,20 +1462,24 @@ body{{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;backgro
 .card{{max-width:460px;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:20px;box-shadow:0 4px 20px rgba(15,23,42,.06)}}
 h1{{font-size:20px;margin:0 0 8px}}
 .muted{{color:#475569;font-size:14px;line-height:1.6}}
+.tip{{background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.5;margin-top:10px}}
 .box{{background:#f1f5f9;border-radius:12px;padding:12px 14px;margin:14px 0;font-family:ui-monospace,monospace;font-size:15px}}
 .btn{{display:block;text-align:center;background:#2563eb;color:#fff;text-decoration:none;padding:12px 16px;border-radius:12px;font-weight:600;margin-top:12px}}
+.btn-secondary{{display:block;text-align:center;background:#fff;color:#1e293b;border:1px solid #cbd5e1;text-decoration:none;padding:11px 16px;border-radius:12px;font-weight:600;margin-top:10px}}
 </style>
 </head>
 <body>
 <div class="card">
 <h1>Joel Study Hub 手机同步</h1>
-<p class="muted">请打开手机上的 <strong>StudyHub App → 扫码同步</strong> 扫描电脑端二维码；若尚未安装手机版，可先下载 Android APK。</p>
+<p class="muted">请打开手机上的 <strong>StudyHub App → 扫码同步</strong> 扫描电脑端二维码；如果 App 内连接超时，也可直接点击下方按钮通过 Wi-Fi 下载同步包再导入。</p>
+<div class="tip">看到此页面说明手机与电脑 Wi-Fi 局域网已畅通。下载后打开手机 StudyHub → 同步 → 文件包同步 → 选择该文件即可导入。</div>
+<a class="btn" href="{package_href}">通过 Wi-Fi 直接下载同步包 (.studyhub.gz)</a>
 <div class="box">
 <div>电脑地址：{primary_ip}:{port}</div>
 <div>配对码：<strong>{pair_code}</strong></div>
 <div>资料统计：{quiz_count} 测验 · {fc_count} 闪卡 · {vocab_count} 生词</div>
 </div>
-<a class="btn" href="{RELEASE_LATEST_URL}">下载最新 Android 手机版 (.apk)</a>
+<a class="btn-secondary" href="{RELEASE_LATEST_URL}">下载最新 Android 手机版 (.apk)</a>
 </div>
 </body>
 </html>"#,
@@ -1463,11 +1498,13 @@ h1{{font-size:20px;margin:0 0 8px}}
         if req.method() == &Method::Get && path == "/api/sync/ping" {
             let guard = storage.lock().unwrap();
             let status = guard.get_status();
-            let dict_count = guard
-                .list_raw_subdir_files("dict", &[".csv", ".json"])
-                .len();
-            let has_tc = count_entries(&guard.read_translation_cache()) > 0;
-            let has_pa = count_entries(&guard.read_page_analysis_cache()) > 0;
+            let dict_count = count_subdir_files_fast(guard.data_dir(), "dict", &[".csv", ".json"]);
+            let has_tc = cache_file_has_entries_fast(&guard.translation_cache_path(), || {
+                guard.read_translation_cache()
+            });
+            let has_pa = cache_file_has_entries_fast(&guard.page_analysis_cache_path(), || {
+                guard.read_page_analysis_cache()
+            });
             drop(guard);
 
             let peer = SyncPeerInfo {
@@ -1485,6 +1522,40 @@ h1{{font-size:20px;margin:0 0 8px}}
             };
             let body = serde_json::to_vec(&peer).unwrap_or_else(|_| b"{}".to_vec());
             let _ = req.respond(json_response(200, body, false));
+            return;
+        }
+
+        if req.method() == &Method::Get && path == "/api/sync/package" {
+            let pkg = {
+                let guard = storage.lock().unwrap();
+                build_sync_package_gz(&guard, app_version, include_cfg, prefs)
+            };
+            match pkg {
+                Ok((filename, gz_bytes, _summary)) => {
+                    let mut resp =
+                        Response::from_data(gz_bytes).with_status_code(StatusCode(200));
+                    if let Ok(h) = Header::from_bytes("Content-Type", "application/gzip") {
+                        resp.add_header(h);
+                    }
+                    if let Ok(h) = Header::from_bytes(
+                        "Content-Disposition",
+                        format!("attachment; filename=\"{filename}\""),
+                    ) {
+                        resp.add_header(h);
+                    }
+                    if let Ok(h) = Header::from_bytes("Cache-Control", "no-store") {
+                        resp.add_header(h);
+                    }
+                    let _ = req.respond(resp);
+                }
+                Err(err) => {
+                    let _ = req.respond(json_response(
+                        500,
+                        json!({ "error": err }).to_string().into_bytes(),
+                        false,
+                    ));
+                }
+            }
             return;
         }
 
@@ -2069,6 +2140,80 @@ mod tests {
             .start(None, Arc::clone(&store), "1.6.3".to_string(), StartSyncServerInput::default())
             .unwrap();
         assert!(info2.running);
+        mgr.stop(None);
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn server_ping_and_package_download_roundtrip() {
+        let _test_guard = TEST_SERVER_LOCK.lock().unwrap();
+        let pc_tmp = tempdir().unwrap();
+        let phone_tmp = tempdir().unwrap();
+
+        let mut pc_store = StudyHubStorage::new_with_dir(
+            pc_tmp.path().join("StudyHub"),
+            pc_tmp.path().join("config.json"),
+        );
+        pc_store
+            .add_vocab(&crate::models::AddVocabInput {
+                word: "bandwidth".to_string(),
+                meaning_zh: "带宽".to_string(),
+                phonetic: None,
+                pos: None,
+                context: None,
+                source: None,
+                subject: Some("ICT".to_string()),
+                ai_cache: None,
+            })
+            .unwrap();
+        let pc_arc = Arc::new(Mutex::new(pc_store));
+        let phone_arc = Arc::new(Mutex::new(StudyHubStorage::new_with_dir(
+            phone_tmp.path().join("StudyHub"),
+            phone_tmp.path().join("config.json"),
+        )));
+
+        let mgr = Arc::new(SyncServerManager::new());
+        let info = mgr
+            .start(
+                None,
+                Arc::clone(&pc_arc),
+                "1.6.4".to_string(),
+                StartSyncServerInput {
+                    include_translation_config: Some(false),
+                    preferences_json: Some(json!({ "theme": "light" })),
+                },
+            )
+            .unwrap();
+
+        let (peer, pkg_bytes) = tauri::async_runtime::block_on(async {
+            let client = build_sync_http_client(10).unwrap();
+            let base = format!("http://127.0.0.1:{}", info.port);
+            let ping_resp = client
+                .get(format!("{base}/api/sync/ping"))
+                .header("X-Sync-Token", &info.token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(ping_resp.status().as_u16(), 200);
+            let peer = ping_resp.json::<SyncPeerInfo>().await.unwrap();
+
+            let pkg_resp = client
+                .get(format!("{base}/api/sync/package?token={}", info.token))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(pkg_resp.status().as_u16(), 200);
+            let bytes = pkg_resp.bytes().await.unwrap().to_vec();
+            (peer, bytes)
+        });
+
+        assert_eq!(peer.vocab_count, 1);
+        assert!(pkg_bytes.len() >= 2 && pkg_bytes[0] == 0x1f && pkg_bytes[1] == 0x8b);
+
+        let report =
+            import_sync_package_bytes(None, &phone_arc, &pkg_bytes, "merge").unwrap();
+        assert_eq!(report.vocab_count, 1);
+
         mgr.stop(None);
     }
 }

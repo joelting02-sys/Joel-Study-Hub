@@ -52,6 +52,7 @@ function base64ToUint8Array(base64: string): Uint8Array {
 interface SyncModalProps {
   open: boolean;
   isMobile: boolean;
+  initialTab?: 'lan' | 'file';
   preferences: AppPreferences;
   onClose: () => void;
   onSyncSuccess: (report: SyncExchangeReport) => void;
@@ -60,6 +61,7 @@ interface SyncModalProps {
 export const SyncModal: React.FC<SyncModalProps> = ({
   open,
   isMobile,
+  initialTab = 'lan',
   preferences,
   onClose,
   onSyncSuccess,
@@ -96,12 +98,20 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const albumInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [syncTab, setSyncTab] = useState<'lan' | 'file'>('lan');
+  const [syncTab, setSyncTab] = useState<'lan' | 'file'>(initialTab);
   const [packageBusy, setPackageBusy] = useState(false);
   const [packageExportMsg, setPackageExportMsg] = useState('');
   const [packageError, setPackageError] = useState('');
   const [packageReport, setPackageReport] = useState<SyncExchangeReport | null>(null);
   const packageInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setSyncTab(initialTab);
+      setPackageError('');
+      setPackageExportMsg('');
+    }
+  }, [open, initialTab]);
 
   const stopCamera = useCallback(() => {
     if (scanTimerRef.current !== null) {
@@ -134,9 +144,9 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     };
   }, [open, syncTab, stopCamera]);
 
-  // Desktop: start LAN HTTP server while modal is open on LAN tab, stop immediately on close/switch
+  // Desktop: keep LAN HTTP server running while modal is open so switching tabs never kills port 47821
   useEffect(() => {
-    if (!open || isMobile || syncTab !== 'lan') return;
+    if (!open || isMobile) return;
     let cancelled = false;
     setServerLoading(true);
     setServerError('');
@@ -176,7 +186,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       setQrDataUrl('');
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, isMobile, syncTab]);
+  }, [open, isMobile]);
 
   // Sync updated preferences / config option to running desktop server
   useEffect(() => {
@@ -512,7 +522,13 @@ export const SyncModal: React.FC<SyncModalProps> = ({
             </div>
             <div>
               <h2 className="text-lg font-bold text-slate-900 dark:text-slate-50">
-                {isMobile ? '从电脑扫码同步' : '手机扫码同步全部资料'}
+                {syncTab === 'file'
+                  ? isMobile
+                    ? '导入 / 同步全部资料'
+                    : '文件包同步全部资料'
+                  : isMobile
+                    ? '从电脑扫码同步'
+                    : '手机扫码同步全部资料'}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 测验、闪卡、词库与复习进度、离线词典、AI 缓存及设置
@@ -561,117 +577,229 @@ export const SyncModal: React.FC<SyncModalProps> = ({
 
         {syncTab === 'file' ? (
           <div className="mt-5 space-y-4">
-            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-900/40">
-              <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                1. 导出本机同步包
-              </div>
-              <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                不依赖 Wi-Fi 局域网互通，生成单个 <span className="font-mono">.studyhub.gz</span> 压缩包（含全部测验、闪卡、词库与复习进度、成绩、离线词典、AI 缓存及设置），通过微信文件传输助手或数据线发送到另一台设备即可。
-              </p>
-              <label className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900">
-                <span className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
-                  <ShieldCheck className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-                  <span>同时包含 AI 翻译接口配置与密钥</span>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={includeTranslationConfig}
-                  onChange={(e) => setIncludeTranslationConfig(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                />
-              </label>
-              <button
-                type="button"
-                disabled={packageBusy}
-                onClick={() => void handleExportSyncPackage()}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:opacity-60 dark:bg-blue-500 dark:hover:bg-blue-600"
-              >
-                {packageBusy ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Download className="h-4 w-4" />
-                )}
-                <span>{packageBusy ? '正在处理…' : '一键导出同步包 (.studyhub.gz)'}</span>
-              </button>
-              {packageExportMsg && (
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs leading-relaxed text-emerald-800 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-200">
-                  {packageExportMsg}
+            <input
+              ref={packageInputRef}
+              type="file"
+              className="sr-only"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                void handleImportSyncPackage(file);
+              }}
+            />
+
+            {isMobile ? (
+              <>
+                <div className="space-y-3 rounded-xl border border-blue-200 bg-blue-50/70 p-4 dark:border-blue-800/60 dark:bg-blue-950/30">
+                  <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    导入电脑同步包 (.studyhub.gz)
+                  </div>
+                  <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                    选择电脑导出的 <span className="font-mono">.studyhub.gz</span> 文件（微信/QQ/下载目录均可），一键导入全部测验、闪卡、词库、词典与设置。
+                  </p>
+                  <div className="grid grid-cols-2 gap-2 rounded-xl bg-white/80 p-1 dark:bg-slate-800/80">
+                    <button
+                      type="button"
+                      disabled={packageBusy}
+                      onClick={() => setSyncMode('merge')}
+                      className={`rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+                        syncMode === 'merge'
+                          ? 'bg-blue-600 text-white shadow-xs dark:bg-blue-500'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      双向智能合并（推荐）
+                    </button>
+                    <button
+                      type="button"
+                      disabled={packageBusy}
+                      onClick={() => setSyncMode('pull_only')}
+                      className={`rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+                        syncMode === 'pull_only'
+                          ? 'bg-blue-600 text-white shadow-xs dark:bg-blue-500'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      以同步包为准覆盖本机
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={packageBusy}
+                    onClick={() => packageInputRef.current?.click()}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3.5 text-base font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 disabled:opacity-60 dark:bg-blue-500 dark:hover:bg-blue-600"
+                  >
+                    {packageBusy ? (
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                    ) : (
+                      <Upload className="h-5 w-5" />
+                    )}
+                    <span>{packageBusy ? '正在导入处理…' : '选择 .studyhub.gz 文件立即导入'}</span>
+                  </button>
                 </div>
-              )}
-            </div>
 
-            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-900/40">
-              <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                2. 导入同步包到本机
-              </div>
-              <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-800/80">
-                <button
-                  type="button"
-                  disabled={packageBusy}
-                  onClick={() => setSyncMode('merge')}
-                  className={`rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
-                    syncMode === 'merge'
-                      ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-700 dark:text-blue-300'
-                      : 'text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  双向智能合并（推荐）
-                </button>
-                <button
-                  type="button"
-                  disabled={packageBusy}
-                  onClick={() => setSyncMode('pull_only')}
-                  className={`rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
-                    syncMode === 'pull_only'
-                      ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-700 dark:text-blue-300'
-                      : 'text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  以同步包为准覆盖本机
-                </button>
-              </div>
-              <button
-                type="button"
-                disabled={packageBusy}
-                onClick={() => packageInputRef.current?.click()}
-                className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
-              >
-                {packageBusy ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Upload className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                {packageError && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:border-red-800/70 dark:bg-red-950/40 dark:text-red-300">
+                    {packageError}
+                  </div>
                 )}
-                <span>选择同步包导入 (.studyhub.gz)</span>
-              </button>
-              <input
-                ref={packageInputRef}
-                type="file"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  e.target.value = '';
-                  void handleImportSyncPackage(file);
-                }}
-              />
-            </div>
 
-            {packageError && (
-              <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:border-red-800/70 dark:bg-red-950/40 dark:text-red-300">
-                {packageError}
-              </div>
-            )}
+                {packageReport && (
+                  <div className="space-y-1.5 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs text-emerald-900 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-100">
+                    <div className="flex items-center gap-1.5 text-sm font-bold text-emerald-700 dark:text-emerald-300">
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>导入成功（来自 {packageReport.peerDevice}）</span>
+                    </div>
+                    <p>{packageReport.summary}</p>
+                    <p className="text-[11px] text-emerald-700/90 dark:text-emerald-300/90">
+                      翻译缓存 {packageReport.translationCacheEntries} 条 · 页面预译 {packageReport.pageAnalysisEntries} 块 · 离线词典更新 {packageReport.dictFilesSynced} 个
+                    </p>
+                  </div>
+                )}
 
-            {packageReport && (
-              <div className="space-y-1.5 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs text-emerald-900 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-100">
-                <div className="flex items-center gap-1.5 text-sm font-bold text-emerald-700 dark:text-emerald-300">
-                  <CheckCircle2 className="h-4 w-4" />
-                  <span>导入成功（来自 {packageReport.peerDevice}）</span>
+                <details className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-700 dark:bg-slate-900/40">
+                  <summary className="cursor-pointer select-none text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    需要把手机进度发回电脑？点击展开「导出手机同步包」
+                  </summary>
+                  <div className="mt-3 space-y-3">
+                    <label className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900">
+                      <span className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
+                        <ShieldCheck className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                        <span>同时包含 AI 翻译接口配置与密钥</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={includeTranslationConfig}
+                        onChange={(e) => setIncludeTranslationConfig(e.target.checked)}
+                        className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={packageBusy}
+                      onClick={() => void handleExportSyncPackage()}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+                    >
+                      {packageBusy ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Download className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                      )}
+                      <span>{packageBusy ? '正在处理…' : '导出本机同步包 (.studyhub.gz)'}</span>
+                    </button>
+                    {packageExportMsg && (
+                      <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs leading-relaxed text-emerald-800 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+                        {packageExportMsg}
+                      </div>
+                    )}
+                  </div>
+                </details>
+              </>
+            ) : (
+              <>
+                <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-900/40">
+                  <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    1. 导出本机同步包
+                  </div>
+                  <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                    不依赖 Wi-Fi 局域网互通，生成单个 <span className="font-mono">.studyhub.gz</span> 压缩包（含全部测验、闪卡、词库与复习进度、成绩、离线词典、AI 缓存及设置），通过微信文件传输助手或数据线发送到另一台设备即可。
+                  </p>
+                  <label className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900">
+                    <span className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
+                      <ShieldCheck className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                      <span>同时包含 AI 翻译接口配置与密钥</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={includeTranslationConfig}
+                      onChange={(e) => setIncludeTranslationConfig(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={packageBusy}
+                    onClick={() => void handleExportSyncPackage()}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:opacity-60 dark:bg-blue-500 dark:hover:bg-blue-600"
+                  >
+                    {packageBusy ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Download className="h-4 w-4" />
+                    )}
+                    <span>{packageBusy ? '正在处理…' : '一键导出同步包 (.studyhub.gz)'}</span>
+                  </button>
+                  {packageExportMsg && (
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs leading-relaxed text-emerald-800 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+                      {packageExportMsg}
+                    </div>
+                  )}
                 </div>
-                <p>{packageReport.summary}</p>
-                <p className="text-[11px] text-emerald-700/90 dark:text-emerald-300/90">
-                  翻译缓存 {packageReport.translationCacheEntries} 条 · 页面预译 {packageReport.pageAnalysisEntries} 块 · 离线词典更新 {packageReport.dictFilesSynced} 个
-                </p>
-              </div>
+
+                <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-900/40">
+                  <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    2. 导入同步包到本机
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-800/80">
+                    <button
+                      type="button"
+                      disabled={packageBusy}
+                      onClick={() => setSyncMode('merge')}
+                      className={`rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+                        syncMode === 'merge'
+                          ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-700 dark:text-blue-300'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      双向智能合并（推荐）
+                    </button>
+                    <button
+                      type="button"
+                      disabled={packageBusy}
+                      onClick={() => setSyncMode('pull_only')}
+                      className={`rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+                        syncMode === 'pull_only'
+                          ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-700 dark:text-blue-300'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      以同步包为准覆盖本机
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={packageBusy}
+                    onClick={() => packageInputRef.current?.click()}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+                  >
+                    {packageBusy ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Upload className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                    )}
+                    <span>选择同步包导入 (.studyhub.gz)</span>
+                  </button>
+                </div>
+
+                {packageError && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:border-red-800/70 dark:bg-red-950/40 dark:text-red-300">
+                    {packageError}
+                  </div>
+                )}
+
+                {packageReport && (
+                  <div className="space-y-1.5 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs text-emerald-900 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-100">
+                    <div className="flex items-center gap-1.5 text-sm font-bold text-emerald-700 dark:text-emerald-300">
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>导入成功（来自 {packageReport.peerDevice}）</span>
+                    </div>
+                    <p>{packageReport.summary}</p>
+                    <p className="text-[11px] text-emerald-700/90 dark:text-emerald-300/90">
+                      翻译缓存 {packageReport.translationCacheEntries} 条 · 页面预译 {packageReport.pageAnalysisEntries} 块 · 离线词典更新 {packageReport.dictFilesSynced} 个
+                    </p>
+                  </div>
+                )}
+              </>
             )}
           </div>
         ) : !isMobile ? (
@@ -808,7 +936,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                       </button>
                     </div>
                     <p className="text-[11px] text-blue-700/90 dark:text-blue-300/90">
-                      若路由器开启了 AP 隔离导致超时，请点击上方「文件包同步（无视隔离）」直接导出一个文件发给手机即可。
+                      提示：也可直接用手机浏览器扫上方二维码（或访问上方地址）测试 Wi-Fi 是否互通，并直接通过 Wi-Fi 下载 <span className="font-mono">.studyhub.gz</span> 同步包；或点击上方「文件包同步」离线导出/导入。
                     </p>
                   </div>
                 )}

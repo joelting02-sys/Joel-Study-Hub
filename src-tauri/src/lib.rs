@@ -787,40 +787,48 @@ async fn export_sync_package_file(
 }
 
 #[tauri::command]
-fn export_sync_package_base64(
+async fn export_sync_package_base64(
     app: AppHandle,
-    state: State<'_, AppState>,
     input: Option<ExportSyncPackageInput>,
 ) -> Result<ExportSyncPackageBytesResult, String> {
     let input = input.unwrap_or_default();
     let version = app.package_info().version.to_string();
-    let (filename, gz_bytes, summary) = {
-        let guard = state.storage.lock().unwrap();
-        sync::build_sync_package_gz(
-            &guard,
-            &version,
-            input.include_translation_config.unwrap_or(true),
-            input.preferences_json,
-        )?
-    };
-    let size_bytes = gz_bytes.len();
-    let base64 = tts::encode_base64(&gz_bytes);
-    Ok(ExportSyncPackageBytesResult {
-        filename,
-        base64,
-        size_bytes,
-        summary,
+    let storage = Arc::clone(&app.state::<AppState>().storage);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (filename, gz_bytes, summary) = {
+            let guard = storage.lock().unwrap();
+            sync::build_sync_package_gz(
+                &guard,
+                &version,
+                input.include_translation_config.unwrap_or(true),
+                input.preferences_json,
+            )?
+        };
+        let size_bytes = gz_bytes.len();
+        let base64 = tts::encode_base64(&gz_bytes);
+        Ok(ExportSyncPackageBytesResult {
+            filename,
+            base64,
+            size_bytes,
+            summary,
+        })
     })
+    .await
+    .map_err(|e| format!("后台生成同步包失败: {e}"))?
 }
 
 #[tauri::command]
-fn import_sync_package_base64(
+async fn import_sync_package_base64(
     app: AppHandle,
-    state: State<'_, AppState>,
     input: ImportSyncPackageInput,
 ) -> Result<SyncExchangeReport, String> {
-    let raw = sync::decode_base64(&input.base64)?;
-    sync::import_sync_package_bytes(Some(&app), &state.storage, &raw, &input.mode)
+    let storage = Arc::clone(&app.state::<AppState>().storage);
+    tauri::async_runtime::spawn_blocking(move || {
+        let raw = sync::decode_base64(&input.base64)?;
+        sync::import_sync_package_bytes(Some(&app), &storage, &raw, &input.mode)
+    })
+    .await
+    .map_err(|e| format!("后台导入同步包失败: {e}"))?
 }
 
 #[tauri::command]
