@@ -325,6 +325,19 @@ test('Android QR scanner and LAN sync contracts avoid crashing barcode plugin an
   const appSrc = fs.readFileSync(path.join(rootDir, 'src', 'App.tsx'), 'utf-8');
   assert.match(appSrc, /lockDesktopReviewViewport/);
   assert.match(appSrc, /<StudyHubLogo/);
+  assert.match(appSrc, /onGenerateSynonymCard/);
+  const modelsRs = fs.readFileSync(path.join(rootDir, 'src-tauri', 'src', 'models.rs'), 'utf-8');
+  assert.match(modelsRs, /pub synonym_card: Option<VocabSynonymCardCache>/);
+  const libRs = fs.readFileSync(path.join(rootDir, 'src-tauri', 'src', 'lib.rs'), 'utf-8');
+  assert.match(libRs, /generate_synonym_card_cmd/);
+  const serverTs = fs.readFileSync(path.join(rootDir, 'server.ts'), 'utf-8');
+  assert.match(serverTs, /\/api\/dict\/synonym-card/);
+  const reviewViewTsx = fs.readFileSync(
+    path.join(rootDir, 'src', 'components', 'ReviewView.tsx'),
+    'utf-8',
+  );
+  assert.match(reviewViewTsx, /data-testid="synonym-review-card"/);
+  assert.match(syncRs, /chosen_syn_card/);
   assert.match(releaseYml, /icon assets\/icon-manifest\.json/);
   assert.match(releaseYml, /--ks-pass "env:KEYSTORE_PW"/);
   assert.doesNotMatch(releaseYml, /--ks-pass "pass:\$\{KEYSTORE_PW\}"/);

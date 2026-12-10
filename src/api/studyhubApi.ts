@@ -14,6 +14,7 @@ import type {
   FetchModelsResult,
   FlashcardDeckFile,
   FolderStatus,
+  GenerateSynonymCardInput,
   LookupResult,
   PageBlockAnalysis,
   ProbeSyncPeerInput,
@@ -34,6 +35,7 @@ import type {
   VocabEntry,
   VocabFile,
   VocabStatus,
+  VocabSynonymCardCache,
   ExportSyncPackageInput,
   ExportSyncPackageFileResult,
   ExportSyncPackageBytesResult,
@@ -334,6 +336,16 @@ export const studyhubApi = {
       return invoke<AnalyzePageResult>('analyze_page_text_cmd', { input });
     }
     return requestJson<AnalyzePageResult>('/api/dict/analyze-page', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  generateSynonymCard(input: GenerateSynonymCardInput): Promise<VocabSynonymCardCache> {
+    if (isTauriDesktop()) {
+      return invoke<VocabSynonymCardCache>('generate_synonym_card_cmd', { input });
+    }
+    return requestJson<VocabSynonymCardCache>('/api/dict/synonym-card', {
       method: 'POST',
       body: JSON.stringify(input),
     });

@@ -473,7 +473,14 @@ export class StudyHubStorage extends EventEmitter {
         ai_cache: patch.clear_ai_cache
           ? undefined
           : patch.ai_cache !== undefined
-            ? patch.ai_cache
+            ? {
+                ...patch.ai_cache,
+                ...(patch.word === undefined &&
+                !patch.ai_cache.synonym_card &&
+                w.ai_cache?.synonym_card
+                  ? { synonym_card: w.ai_cache.synonym_card }
+                  : {}),
+              }
             : w.ai_cache,
       };
     });

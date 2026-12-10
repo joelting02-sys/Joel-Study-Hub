@@ -14,6 +14,32 @@ export interface VocabReview {
   interval_days: number;
 }
 
+export interface SynonymCardSentenceItem {
+  word: string;
+  form_in_sentence?: string;
+  phonetic?: string;
+  sentence_en: string;
+  nuance_zh: string;
+  is_target?: boolean;
+}
+
+export interface VocabSynonymCardCache {
+  shared_meaning_zh: string;
+  shared_sentence_zh: string;
+  items: SynonymCardSentenceItem[];
+  model?: string;
+  generated_at: string;
+}
+
+export interface GenerateSynonymCardInput {
+  word: string;
+  meaning_zh?: string;
+  pos?: string;
+  context?: string;
+  subject?: string;
+  existing_synonyms?: string[];
+}
+
 export interface VocabAiCache {
   meaning_zh: string;
   context_zh?: string;
@@ -25,6 +51,7 @@ export interface VocabAiCache {
   pos?: string;
   model?: string;
   cached_at: string;
+  synonym_card?: VocabSynonymCardCache;
 }
 
 export interface VocabEntry {

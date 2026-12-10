@@ -9,6 +9,7 @@ import {
   getTranslationApiStatus,
   parseModelsListPayload,
   parseModelTranslationPayload,
+  parseSynonymCardPayload,
   saveTranslationConfig,
   selectTranslationProfile,
   translateWordWithApi,
@@ -949,4 +950,41 @@ test('per-profile reasoningEffort persists and controls reasoning_effort payload
   } finally {
     fs.rmSync(path.dirname(cfgPath), { recursive: true, force: true });
   }
+});
+
+test('parseSynonymCardPayload parses fenced JSON, deduplicates, places target first, and rejects broken payloads', () => {
+  const parsed = parseSynonymCardPayload(
+    {
+      choices: [
+        {
+          message: {
+            content:
+              '```json\n{"shared_meaning_zh":"缓解、减轻","shared_sentence_zh":"新措施将缓解供应链压力。","items":[{"word":"alleviate","form_in_sentence":"alleviate","phonetic":"/əˈliːvieɪt/","sentence_en":"The new measure will alleviate supply chain pressure.","nuance_zh":"减轻痛苦或负担","is_target":false},{"word":"mitigate","form_in_sentence":"mitigate","phonetic":"/ˈmɪtɪɡeɪt/","sentence_en":"The new measure will mitigate supply chain pressure.","nuance_zh":"缓解负面影响（最正式）","is_target":true},{"word":"MITIGATE","sentence_en":"Duplicate","nuance_zh":"dup"},{"word":"ease","form_in_sentence":"ease","phonetic":"iːz","sentence_en":"The new measure will ease supply chain pressure.","nuance_zh":"缓和紧张状态","is_target":false}]}\n```',
+          },
+        },
+      ],
+    },
+    'mitigate',
+    'deepseek-chat',
+  );
+
+  assert.equal(parsed.shared_meaning_zh, '缓解、减轻');
+  assert.equal(parsed.shared_sentence_zh, '新措施将缓解供应链压力。');
+  assert.equal(parsed.model, 'deepseek-chat');
+  assert.equal(parsed.items.length, 3);
+  assert.equal(parsed.items[0].word, 'mitigate');
+  assert.equal(parsed.items[0].is_target, true);
+  assert.equal(parsed.items[0].phonetic, 'ˈmɪtɪɡeɪt');
+  assert.equal(parsed.items[1].word, 'alleviate');
+  assert.equal(parsed.items[1].is_target, false);
+  assert.equal(parsed.items[2].word, 'ease');
+
+  assert.throws(
+    () =>
+      parseSynonymCardPayload(
+        { choices: [{ message: { content: '{"items":[{"word":"mitigate","sentence_en":"{"}]}' } }] },
+        'mitigate',
+      ),
+    /同义词对比卡/,
+  );
 });

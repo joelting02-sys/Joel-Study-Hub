@@ -15,6 +15,7 @@ import {
   analyzePageTextWithApi,
   deleteTranslationProfile,
   fetchAvailableModels,
+  generateSynonymCardWithApi,
   getTranslationApiStatus,
   saveTranslationConfig,
   selectTranslationProfile,
@@ -227,6 +228,39 @@ async function startServer() {
       res.json(analyzed);
     } catch (err) {
       const message = err instanceof Error ? err.message : '调用页面预译接口失败';
+      const statusCode = message.includes('尚未完成') ? 503 : 502;
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
+  app.post('/api/dict/synonym-card', async (req, res) => {
+    try {
+      const { word, meaning_zh, pos, context, subject, existing_synonyms } = (req.body ||
+        {}) as {
+        word?: unknown;
+        meaning_zh?: unknown;
+        pos?: unknown;
+        context?: unknown;
+        subject?: unknown;
+        existing_synonyms?: unknown;
+      };
+      if (typeof word !== 'string' || !word.trim()) {
+        res.status(400).json({ error: '缺少待生成同义词卡的英文单词' });
+        return;
+      }
+      const card = await generateSynonymCardWithApi({
+        word,
+        meaning_zh: typeof meaning_zh === 'string' ? meaning_zh : undefined,
+        pos: typeof pos === 'string' ? pos : undefined,
+        context: typeof context === 'string' ? context : undefined,
+        subject: typeof subject === 'string' ? subject : undefined,
+        existing_synonyms: Array.isArray(existing_synonyms)
+          ? existing_synonyms.filter((s): s is string => typeof s === 'string')
+          : undefined,
+      });
+      res.json(card);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '调用同义词卡生成接口失败';
       const statusCode = message.includes('尚未完成') ? 503 : 502;
       res.status(statusCode).json({ error: message });
     }

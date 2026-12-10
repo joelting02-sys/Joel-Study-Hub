@@ -1,9 +1,9 @@
 use crate::dictionary::clean_token;
 use crate::models::{
-    AnalyzePageInput, AnalyzePageResult, FetchModelsInput, FetchModelsResult, LookupResult,
-    PageAnalysisBlockInput, PageBlockAnalysis, PagePhraseAnnotation, PageWordAnnotation,
-    SaveTranslationConfigInput, TranslateWordInput, TranslationApiStatus,
-    TranslationProfileSummary,
+    AnalyzePageInput, AnalyzePageResult, FetchModelsInput, FetchModelsResult,
+    GenerateSynonymCardInput, LookupResult, PageAnalysisBlockInput, PageBlockAnalysis,
+    PagePhraseAnnotation, PageWordAnnotation, SaveTranslationConfigInput, SynonymCardSentenceItem,
+    TranslateWordInput, TranslationApiStatus, TranslationProfileSummary, VocabSynonymCardCache,
 };
 use crate::storage::atomic_write_file;
 use reqwest::Url;
@@ -1758,7 +1758,7 @@ fn extract_json_object_from_payload(payload: &Value) -> Option<serde_json::Map<S
         if !text.is_empty() {
             return extract_first_json_object(&text);
         }
-    } else if map.contains_key("blocks") {
+    } else if map.contains_key("blocks") || map.contains_key("items") {
         return Some(map.clone());
     }
     None
@@ -2186,6 +2186,297 @@ pub async fn analyze_page_text_with_api(
     parse_page_analysis_payload(&payload, &blocks, Some(config.model))
 }
 
+const SYNONYM_CARD_SYSTEM_PROMPT: &str = "英语同义词同句对比卡片生成器。给定目标英文词/短语(word)、释义(meaning_zh)、词性(pos)、可选原句(context)、科目(subject)与参考同义词(existing_synonyms)，挑选 2 个在该语境下最地道、可直接替换的英文同义词或近义表达，连同主词共组成严格 3 行对比卡片。严格要求：1) 三行 sentence_en 必须使用【完全相同的英文句子框架】，只在同一个语法位置替换这 3 个词（允许因元音变化微调 a/an 或匹配时态/单复数，把句中实际词形填入 form_in_sentence）。2) 优先参考或精简用户提供的 context（若过长则精简到 10-18 个英文词），确保每行句长简短精炼（8-18 个英文词），适合单屏对比阅读。3) 第 1 项必须是目标主词本身（is_target=true），第 2、3 项为 2 个不同且真正可互换的同义词（is_target=false）。4) shared_meaning_zh 填三词共同核心中文释义（<=14字）；shared_sentence_zh 填共享句子的自然中文译文（<=28字）；每项 nuance_zh 填该词中文义及细微语体/搭配差别（<=18字），phonetic 填音标（无斜杠）。5) 只返回严格合法单行JSON：{\"shared_meaning_zh\":\"...\",\"shared_sentence_zh\":\"...\",\"items\":[{\"word\":\"...\",\"form_in_sentence\":\"...\",\"phonetic\":\"...\",\"sentence_en\":\"...\",\"nuance_zh\":\"...\",\"is_target\":true},{\"word\":\"...\",\"form_in_sentence\":\"...\",\"phonetic\":\"...\",\"sentence_en\":\"...\",\"nuance_zh\":\"...\",\"is_target\":false},{\"word\":\"...\",\"form_in_sentence\":\"...\",\"phonetic\":\"...\",\"sentence_en\":\"...\",\"nuance_zh\":\"...\",\"is_target\":false}]}";
+
+pub fn parse_synonym_card_payload(
+    payload: &Value,
+    target_word: &str,
+    model: Option<String>,
+) -> Result<VocabSynonymCardCache, String> {
+    let obj = extract_json_object_from_payload(payload)
+        .ok_or_else(|| "同义词对比卡返回格式无效，无法解析 JSON".to_string())?;
+    let raw_items = obj
+        .get("items")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "同义词对比卡缺少 items 字段".to_string())?;
+
+    let target_lower = target_word.trim().to_lowercase();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut parsed: Vec<SynonymCardSentenceItem> = Vec::new();
+
+    for raw in raw_items {
+        let Some(map) = raw.as_object() else {
+            continue;
+        };
+        let word = pick_str(map, &["word", "term", "synonym"]);
+        let sentence_en = pick_str(map, &["sentence_en", "sentenceEn", "sentence"]);
+        if word.is_empty()
+            || sentence_en.is_empty()
+            || looks_like_json_fragment(&word)
+            || looks_like_json_fragment(&sentence_en)
+        {
+            continue;
+        }
+        let lower = word.to_lowercase();
+        if !seen.insert(lower.clone()) {
+            continue;
+        }
+
+        let form_in_sentence = pick_str(map, &["form_in_sentence", "formInSentence", "surface"]);
+        let phonetic = pick_str(map, &["phonetic", "ipa"])
+            .trim_matches('/')
+            .trim()
+            .to_string();
+        let nuance_raw = pick_str(map, &["nuance_zh", "nuanceZh", "meaning_zh", "meaning"]);
+        let nuance_zh = if looks_like_json_fragment(&nuance_raw) {
+            String::new()
+        } else {
+            nuance_raw
+        };
+        let flagged_target = lower == target_lower
+            || map.get("is_target").and_then(|v| v.as_bool()).unwrap_or(false)
+            || map.get("isTarget").and_then(|v| v.as_bool()).unwrap_or(false);
+
+        parsed.push(SynonymCardSentenceItem {
+            word,
+            form_in_sentence: if form_in_sentence.is_empty() {
+                None
+            } else {
+                Some(form_in_sentence)
+            },
+            phonetic: if phonetic.is_empty() || looks_like_json_fragment(&phonetic) {
+                None
+            } else {
+                Some(phonetic)
+            },
+            sentence_en,
+            nuance_zh,
+            is_target: Some(flagged_target),
+        });
+    }
+
+    if parsed.len() < 2 {
+        return Err("同义词对比卡有效词条不足，请重试".to_string());
+    }
+
+    let target_idx = parsed
+        .iter()
+        .position(|i| i.word.eq_ignore_ascii_case(&target_lower))
+        .or_else(|| parsed.iter().position(|i| i.is_target == Some(true)))
+        .unwrap_or(0);
+
+    let mut ordered = Vec::with_capacity(3);
+    let mut primary = parsed[target_idx].clone();
+    primary.is_target = Some(true);
+    ordered.push(primary);
+    for (idx, item) in parsed.iter().enumerate() {
+        if idx == target_idx {
+            continue;
+        }
+        let mut cloned = item.clone();
+        cloned.is_target = Some(false);
+        ordered.push(cloned);
+        if ordered.len() >= 3 {
+            break;
+        }
+    }
+
+    let shared_meaning_raw = pick_str(&obj, &["shared_meaning_zh", "sharedMeaningZh", "meaning_zh"]);
+    let shared_sentence_raw = pick_str(
+        &obj,
+        &[
+            "shared_sentence_zh",
+            "sharedSentenceZh",
+            "sentence_zh",
+            "translation_zh",
+        ],
+    );
+    let shared_meaning_zh =
+        if !shared_meaning_raw.is_empty() && !looks_like_json_fragment(&shared_meaning_raw) {
+            shared_meaning_raw
+        } else {
+            ordered[0].nuance_zh.clone()
+        };
+    let shared_sentence_zh =
+        if !shared_sentence_raw.is_empty() && !looks_like_json_fragment(&shared_sentence_raw) {
+            shared_sentence_raw
+        } else {
+            String::new()
+        };
+
+    Ok(VocabSynonymCardCache {
+        shared_meaning_zh,
+        shared_sentence_zh,
+        items: ordered,
+        model,
+        generated_at: chrono::Utc::now().to_rfc3339(),
+    })
+}
+
+pub async fn generate_synonym_card_with_api(
+    config_path: &Path,
+    data_dir: Option<&Path>,
+    input: GenerateSynonymCardInput,
+) -> Result<VocabSynonymCardCache, String> {
+    let (config_opt, status) = resolve_config(config_path, data_dir);
+    let config = config_opt
+        .filter(|c| !c.model.is_empty())
+        .ok_or_else(|| {
+            status.error.unwrap_or_else(|| {
+                "尚未完成翻译模型配置，请在「设置 → 翻译模型」填写 Base URL、API Key 并选择模型"
+                    .to_string()
+            })
+        })?;
+
+    if is_dedicated_translation_model(&config.model) {
+        return Err(
+            "当前为纯直译模型，不支持生成三行同句同义词对比卡；请在设置改选通用对话模型（如 deepseek-v4.1-flash）"
+                .to_string(),
+        );
+    }
+
+    let clean_word = input.word.trim().to_string();
+    if clean_word.is_empty() {
+        return Err("缺少待生成同义词卡的目标单词".to_string());
+    }
+
+    let client = shared_http_client()?;
+    let chat_url = build_api_url(&config.base_url, "chat/completions");
+    let reasoning_effort =
+        resolve_reasoning_effort(&config.model, config.reasoning_effort.as_deref());
+
+    let user_payload = json!({
+        "word": clean_word,
+        "meaning_zh": input.meaning_zh.unwrap_or_default().trim().chars().take(120).collect::<String>(),
+        "pos": input.pos.unwrap_or_default().trim().chars().take(32).collect::<String>(),
+        "context": input.context.unwrap_or_default().trim().chars().take(400).collect::<String>(),
+        "subject": input.subject.unwrap_or_default().trim().chars().take(80).collect::<String>(),
+        "existing_synonyms": input.existing_synonyms.unwrap_or_default().into_iter().take(4).collect::<Vec<_>>(),
+    })
+    .to_string();
+
+    let build_chat_body =
+        |with_temperature: bool, with_reasoning_control: bool, max_tokens_override: Option<u32>| -> Value {
+            let mut obj = serde_json::Map::new();
+            obj.insert("model".to_string(), json!(config.model));
+            if with_temperature {
+                obj.insert("temperature".to_string(), json!(0.2));
+            }
+            obj.insert(
+                "messages".to_string(),
+                json!([
+                    { "role": "system", "content": SYNONYM_CARD_SYSTEM_PROMPT },
+                    { "role": "user", "content": user_payload }
+                ]),
+            );
+            let default_limit = if with_reasoning_control
+                && matches!(reasoning_effort, Some(e) if e != "none")
+            {
+                2400
+            } else {
+                1600
+            };
+            if with_reasoning_control {
+                if let Some(effort) = reasoning_effort {
+                    obj.insert("reasoning_effort".to_string(), json!(effort));
+                }
+            }
+            obj.insert(
+                "max_tokens".to_string(),
+                json!(max_tokens_override.unwrap_or(default_limit)),
+            );
+            Value::Object(obj)
+        };
+
+    let send_chat = |body: Value| {
+        let mut req = client
+            .post(&chat_url)
+            .timeout(Duration::from_secs(45))
+            .header("Content-Type", "application/json")
+            .json(&body);
+        if !config.api_key.is_empty() {
+            req = req.header("Authorization", format!("Bearer {}", config.api_key));
+        }
+        req.send()
+    };
+
+    let mut use_temperature = supports_custom_temperature(&config.model);
+    let mut use_reasoning_control = reasoning_effort.is_some();
+    let resp = send_chat(build_chat_body(use_temperature, use_reasoning_control, None))
+        .await
+        .map_err(|e| format!("调用同义词卡生成接口失败: {e}"))?;
+
+    let mut status_code = resp.status();
+    let mut raw_text = resp
+        .text()
+        .await
+        .map_err(|e| format!("读取同义词卡生成响应失败: {e}"))?;
+
+    if !status_code.is_success()
+        && matches!(status_code.as_u16(), 400 | 422)
+        && (use_temperature || use_reasoning_control)
+    {
+        let err_lower = raw_text.to_lowercase();
+        let mentions_temp = err_lower.contains("temperature");
+        let mentions_effort = err_lower.contains("reasoning") || err_lower.contains("effort");
+        if mentions_temp {
+            use_temperature = false;
+        }
+        if mentions_effort {
+            use_reasoning_control = false;
+        }
+        if !mentions_temp && !mentions_effort {
+            use_temperature = false;
+            use_reasoning_control = false;
+        }
+        let retry_resp = send_chat(build_chat_body(use_temperature, use_reasoning_control, None))
+            .await
+            .map_err(|e| format!("调用同义词卡生成接口失败: {e}"))?;
+        status_code = retry_resp.status();
+        raw_text = retry_resp
+            .text()
+            .await
+            .map_err(|e| format!("读取同义词卡生成响应失败: {e}"))?;
+    }
+
+    if !status_code.is_success() {
+        let snippet: String = raw_text.chars().take(240).collect();
+        return Err(format!(
+            "同义词卡生成接口返回 HTTP {}: {}",
+            status_code.as_u16(),
+            snippet
+        ));
+    }
+
+    let payload = serde_json::from_str::<Value>(&raw_text).unwrap_or(Value::String(raw_text));
+    if is_chat_response_incomplete(&payload) {
+        if let Ok(mut retry_resp) =
+            send_chat(build_chat_body(use_temperature, use_reasoning_control, Some(2600))).await
+        {
+            if !retry_resp.status().is_success()
+                && (use_temperature || use_reasoning_control)
+                && matches!(retry_resp.status().as_u16(), 400 | 422)
+            {
+                if let Ok(fallback_retry) = send_chat(build_chat_body(false, false, Some(2600))).await {
+                    retry_resp = fallback_retry;
+                }
+            }
+            if retry_resp.status().is_success() {
+                let retry_raw = retry_resp.text().await.unwrap_or_default();
+                let retry_payload =
+                    serde_json::from_str::<Value>(&retry_raw).unwrap_or(Value::String(retry_raw));
+                if let Ok(parsed) =
+                    parse_synonym_card_payload(&retry_payload, &clean_word, Some(config.model.clone()))
+                {
+                    return Ok(parsed);
+                }
+            }
+        }
+    }
+
+    parse_synonym_card_payload(&payload, &clean_word, Some(config.model))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2453,5 +2744,27 @@ mod tests {
             .map(|p| p.text.as_str())
             .collect();
         assert_eq!(kept, vec!["Hire Purchase", "Research and Development"]);
+    }
+
+    #[test]
+    fn parses_synonym_card_payload_and_orders_target_first() {
+        let payload = json!({
+            "choices": [{
+                "message": {
+                    "content": "{\"shared_meaning_zh\":\"缓解、减轻\",\"shared_sentence_zh\":\"新措施将缓解供应链压力。\",\"items\":[{\"word\":\"alleviate\",\"form_in_sentence\":\"alleviate\",\"phonetic\":\"/əˈliːvieɪt/\",\"sentence_en\":\"The new measure will alleviate supply chain pressure.\",\"nuance_zh\":\"减轻痛苦或负担\",\"is_target\":false},{\"word\":\"mitigate\",\"form_in_sentence\":\"mitigate\",\"phonetic\":\"/ˈmɪtɪɡeɪt/\",\"sentence_en\":\"The new measure will mitigate supply chain pressure.\",\"nuance_zh\":\"缓解负面风险（最正式）\",\"is_target\":true},{\"word\":\"mitigate\",\"sentence_en\":\"dup\",\"nuance_zh\":\"dup\"},{\"word\":\"ease\",\"form_in_sentence\":\"ease\",\"phonetic\":\"iːz\",\"sentence_en\":\"The new measure will ease supply chain pressure.\",\"nuance_zh\":\"使紧张局势缓和\",\"is_target\":false}]}"
+                }
+            }]
+        });
+        let parsed =
+            parse_synonym_card_payload(&payload, "mitigate", Some("deepseek-chat".to_string()))
+                .unwrap();
+        assert_eq!(parsed.shared_meaning_zh, "缓解、减轻");
+        assert_eq!(parsed.items.len(), 3);
+        assert_eq!(parsed.items[0].word, "mitigate");
+        assert_eq!(parsed.items[0].is_target, Some(true));
+        assert_eq!(parsed.items[0].phonetic.as_deref(), Some("ˈmɪtɪɡeɪt"));
+        assert_eq!(parsed.items[1].word, "alleviate");
+        assert_eq!(parsed.items[1].is_target, Some(false));
+        assert_eq!(parsed.items[2].word, "ease");
     }
 }

@@ -490,7 +490,12 @@ impl StudyHubStorage {
                 if patch.clear_ai_cache {
                     w.ai_cache = None;
                 } else if let Some(cache) = &patch.ai_cache {
-                    w.ai_cache = Some(cache.clone());
+                    let mut next_cache = cache.clone();
+                    if patch.word.is_none() && next_cache.synonym_card.is_none() {
+                        next_cache.synonym_card =
+                            w.ai_cache.as_ref().and_then(|c| c.synonym_card.clone());
+                    }
+                    w.ai_cache = Some(next_cache);
                 }
             }
         }

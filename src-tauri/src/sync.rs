@@ -482,6 +482,26 @@ fn merge_single_vocab_entry(local: &VocabEntry, remote: &VocabEntry) -> VocabEnt
         merged.ai_cache = remote.ai_cache.clone();
     }
 
+    let local_syn_card = local.ai_cache.as_ref().and_then(|c| c.synonym_card.as_ref());
+    let remote_syn_card = remote.ai_cache.as_ref().and_then(|c| c.synonym_card.as_ref());
+    let chosen_syn_card = match (local_syn_card, remote_syn_card) {
+        (Some(lc), Some(rc)) => {
+            if rc.generated_at > lc.generated_at {
+                Some(rc.clone())
+            } else {
+                Some(lc.clone())
+            }
+        }
+        (Some(lc), None) => Some(lc.clone()),
+        (None, Some(rc)) => Some(rc.clone()),
+        (None, None) => None,
+    };
+    if let Some(card) = chosen_syn_card {
+        if let Some(cache) = merged.ai_cache.as_mut() {
+            cache.synonym_card = Some(card);
+        }
+    }
+
     if merged.meaning_zh.trim().is_empty()
         || (remote.meaning_zh.trim().len() > merged.meaning_zh.trim().len()
             && local_cached_at == remote_cached_at)
@@ -2616,5 +2636,88 @@ mod tests {
             .unwrap();
         assert_ne!(info3.token, info1.token);
         mgr.stop(None);
+    }
+
+    #[test]
+    fn merge_single_vocab_entry_preserves_synonym_card() {
+        let base_review = crate::models::VocabReview {
+            next_review: "2026-12-10".to_string(),
+            interval_days: 1,
+        };
+        let card = crate::models::VocabSynonymCardCache {
+            shared_meaning_zh: "缓解、减轻".to_string(),
+            shared_sentence_zh: "新政策将缓解供应链压力。".to_string(),
+            items: vec![
+                crate::models::SynonymCardSentenceItem {
+                    word: "mitigate".to_string(),
+                    form_in_sentence: Some("mitigate".to_string()),
+                    phonetic: Some("ˈmɪtɪɡeɪt".to_string()),
+                    sentence_en: "The new policy will mitigate supply chain pressure.".to_string(),
+                    nuance_zh: "缓解负面影响（最正式）".to_string(),
+                    is_target: Some(true),
+                },
+                crate::models::SynonymCardSentenceItem {
+                    word: "alleviate".to_string(),
+                    form_in_sentence: Some("alleviate".to_string()),
+                    phonetic: Some("əˈliːvieɪt".to_string()),
+                    sentence_en: "The new policy will alleviate supply chain pressure.".to_string(),
+                    nuance_zh: "减轻痛苦或压力".to_string(),
+                    is_target: Some(false),
+                },
+            ],
+            model: Some("test-model".to_string()),
+            generated_at: "2026-12-10T01:00:00Z".to_string(),
+        };
+        let local = VocabEntry {
+            id: "1".to_string(),
+            word: "mitigate".to_string(),
+            meaning_zh: "缓解".to_string(),
+            phonetic: "ˈmɪtɪɡeɪt".to_string(),
+            pos: "v.".to_string(),
+            context: String::new(),
+            source: "BO".to_string(),
+            subject: "BO".to_string(),
+            status: "learning".to_string(),
+            added_at: "2026-12-01T00:00:00Z".to_string(),
+            learned_at: None,
+            lookup_count: 1,
+            review: base_review.clone(),
+            ai_cache: Some(crate::models::VocabAiCache {
+                meaning_zh: "缓解".to_string(),
+                cached_at: "2026-12-09T00:00:00Z".to_string(),
+                synonym_card: Some(card.clone()),
+                ..Default::default()
+            }),
+        };
+        let remote = VocabEntry {
+            id: "2".to_string(),
+            word: "mitigate".to_string(),
+            meaning_zh: "缓解、缓和".to_string(),
+            phonetic: "ˈmɪtɪɡeɪt".to_string(),
+            pos: "v.".to_string(),
+            context: String::new(),
+            source: "BO".to_string(),
+            subject: "BO".to_string(),
+            status: "learning".to_string(),
+            added_at: "2026-12-01T00:00:00Z".to_string(),
+            learned_at: None,
+            lookup_count: 2,
+            review: base_review,
+            ai_cache: Some(crate::models::VocabAiCache {
+                meaning_zh: "缓解、缓和".to_string(),
+                cached_at: "2026-12-10T02:00:00Z".to_string(),
+                synonym_card: None,
+                ..Default::default()
+            }),
+        };
+
+        let merged = merge_single_vocab_entry(&local, &remote);
+        let merged_card = merged
+            .ai_cache
+            .as_ref()
+            .and_then(|c| c.synonym_card.as_ref())
+            .expect("synonym_card should be preserved across newer remote ai_cache");
+        assert_eq!(merged_card.items.len(), 2);
+        assert_eq!(merged_card.shared_meaning_zh, "缓解、减轻");
     }
 }

@@ -42,9 +42,11 @@ import type {
   TranslationApiStatus,
   VocabEntry,
   VocabStatus,
+  VocabSynonymCardCache,
 } from './types/studyhub';
 import { studyhubApi } from './api/studyhubApi';
 import { extractErrorMessage } from './lib/errors';
+import { mergeSynonymCardIntoAiCache } from './lib/synonymCard';
 import { isMobileClient, mergeSyncedPreferences } from './lib/syncLogic';
 import { buildVocabLookupMap, collectSortedSubjects, findVocabEntryForWord, formatDateYmd, getDueReviewWords, normalizeWordKey } from './lib/vocabLogic';
 import { normalizeQuizLayoutMode } from './lib/quizLogic';
@@ -1190,7 +1192,7 @@ export default function App() {
           failedAutoTranslateIdsRef.current.add(nextWord.id);
           return;
         }
-        const aiCache = vocabAiCacheFromLookup(res, translationStatus.model);
+        const aiCache = vocabAiCacheFromLookup(res, translationStatus.model, nextWord.ai_cache);
         const patch: Parameters<typeof studyhubApi.updateVocab>[1] = {
           ai_cache: aiCache,
         };
@@ -1234,6 +1236,24 @@ export default function App() {
     setWords(updated.words);
     void studyhubApi.getStatus().then(setFolderStatus);
   }, []);
+
+  const handleGenerateSynonymCard = useCallback(
+    async (entry: VocabEntry): Promise<VocabSynonymCardCache> => {
+      const card = await studyhubApi.generateSynonymCard({
+        word: entry.word,
+        meaning_zh: entry.meaning_zh,
+        pos: entry.pos,
+        context: entry.context,
+        subject: entry.subject,
+        existing_synonyms: entry.ai_cache?.synonyms,
+      });
+      await handleUpdateWord(entry.id, {
+        ai_cache: mergeSynonymCardIntoAiCache(entry, card),
+      });
+      return card;
+    },
+    [handleUpdateWord],
+  );
 
   const handleSaveResult = useCallback(async (filename: string, result: QuizResultFile) => {
     await studyhubApi.saveResult(filename, result);
@@ -2013,6 +2033,9 @@ export default function App() {
                 speechRate={preferences.speechRate}
                 speechEngine={preferences.speechEngine}
                 isPopoverOpen={isModalOrPopoverBlocking}
+                canGenerateSynonymCard={canAutoPreAnalyze}
+                translationConfigured={Boolean(translationStatus?.configured)}
+                onGenerateSynonymCard={handleGenerateSynonymCard}
                 onRecordReview={handleRecordReview}
                 onMarkWordStatus={(id, status) => handleUpdateWord(id, { status })}
                 onWordClick={handleWordClickStable}

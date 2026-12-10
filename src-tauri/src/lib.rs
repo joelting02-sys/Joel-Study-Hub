@@ -566,6 +566,19 @@ async fn analyze_page_text_cmd(
 }
 
 #[tauri::command]
+async fn generate_synonym_card_cmd(
+    app: AppHandle,
+    input: crate::models::GenerateSynonymCardInput,
+) -> Result<crate::models::VocabSynonymCardCache, String> {
+    let (config_path, data_dir) = {
+        let state = app.state::<AppState>();
+        let guard = state.storage.lock().unwrap();
+        (guard.config_path().to_path_buf(), guard.data_dir().to_path_buf())
+    };
+    translator::generate_synonym_card_with_api(&config_path, Some(&data_dir), input).await
+}
+
+#[tauri::command]
 async fn fetch_tts_audio(input: TtsAudioInput) -> Result<TtsAudioResult, String> {
     tts::fetch_tts_audio(input).await
 }
@@ -968,6 +981,7 @@ pub fn run() {
             fetch_translation_models,
             translate_word_cmd,
             analyze_page_text_cmd,
+            generate_synonym_card_cmd,
             fetch_tts_audio,
             get_update_state,
             check_for_updates,

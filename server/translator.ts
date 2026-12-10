@@ -14,6 +14,7 @@ import type {
   AnalyzePageResult,
   FetchModelsInput,
   FetchModelsResult,
+  GenerateSynonymCardInput,
   LookupResult,
   PageAnalysisBlockInput,
   PageBlockAnalysis,
@@ -21,9 +22,11 @@ import type {
   PageWordAnnotation,
   ReasoningEffortSetting,
   SaveTranslationConfigInput,
+  SynonymCardSentenceItem,
   TranslateWordInput,
   TranslationApiStatus,
   TranslationProfileSummary,
+  VocabSynonymCardCache,
 } from '../src/types/studyhub.ts';
 import { isConjunctionMergedPhrase } from '../src/lib/pageAnalysis.ts';
 import { cleanToken } from '../src/lib/textTokenize.ts';
@@ -1745,4 +1748,238 @@ export async function analyzePageTextWithApi(
   }
 
   return parsePageAnalysisPayload(chatResp.payload, blocks, config.model);
+}
+
+const SYNONYM_CARD_SYSTEM_PROMPT =
+  '英语同义词同句对比卡片生成器。给定目标英文词/短语(word)、释义(meaning_zh)、词性(pos)、可选原句(context)、科目(subject)与参考同义词(existing_synonyms)，挑选 2 个在该语境下最地道、可直接替换的英文同义词或近义表达，连同主词共组成严格 3 行对比卡片。严格要求：1) 三行 sentence_en 必须使用【完全相同的英文句子框架】，只在同一个语法位置替换这 3 个词（允许因元音变化微调 a/an 或匹配时态/单复数，把句中实际词形填入 form_in_sentence）。2) 优先参考或精简用户提供的 context（若过长则精简到 10-18 个英文词），确保每行句长简短精炼（8-18 个英文词），适合单屏对比阅读。3) 第 1 项必须是目标主词本身（is_target=true），第 2、3 项为 2 个不同且真正可互换的同义词（is_target=false）。4) shared_meaning_zh 填三词共同核心中文释义（<=14字）；shared_sentence_zh 填共享句子的自然中文译文（<=28字）；每项 nuance_zh 填该词中文义及细微语体/搭配差别（<=18字），phonetic 填音标（无斜杠）。5) 只返回严格合法单行JSON：{"shared_meaning_zh":"...","shared_sentence_zh":"...","items":[{"word":"...","form_in_sentence":"...","phonetic":"...","sentence_en":"...","nuance_zh":"...","is_target":true},{"word":"...","form_in_sentence":"...","phonetic":"...","sentence_en":"...","nuance_zh":"...","is_target":false},{"word":"...","form_in_sentence":"...","phonetic":"...","sentence_en":"...","nuance_zh":"...","is_target":false}]}';
+
+export function parseSynonymCardPayload(
+  rawPayload: unknown,
+  targetWord: string,
+  model?: string,
+): VocabSynonymCardCache {
+  let obj = extractPageAnalysisJsonObject(rawPayload);
+  if (!obj && rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)) {
+    const rec = rawPayload as Record<string, unknown>;
+    if (Array.isArray(rec.items)) {
+      obj = rec;
+    }
+  }
+  if (!obj) {
+    throw new Error('同义词对比卡返回格式无效，无法解析 JSON');
+  }
+  const rawItems = Array.isArray(obj.items) ? obj.items : null;
+  if (!rawItems) {
+    throw new Error('同义词对比卡缺少 items 字段');
+  }
+
+  const targetLower = targetWord.trim().toLowerCase();
+  const seen = new Set<string>();
+  const parsed: SynonymCardSentenceItem[] = [];
+
+  for (const raw of rawItems) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Record<string, unknown>;
+    const word = pickString(item, ['word', 'term', 'synonym']);
+    const sentenceEn = pickString(item, ['sentence_en', 'sentenceEn', 'sentence']);
+    if (!word || !sentenceEn || looksLikeJsonFragment(word) || looksLikeJsonFragment(sentenceEn)) {
+      continue;
+    }
+    const key = word.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const formInSentence = pickString(item, ['form_in_sentence', 'formInSentence', 'surface']);
+    const phonetic = pickString(item, ['phonetic', 'ipa']).replace(/^\/+|\/+$/g, '');
+    const nuanceRaw = pickString(item, ['nuance_zh', 'nuanceZh', 'meaning_zh', 'meaning']);
+    const nuanceZh = looksLikeJsonFragment(nuanceRaw) ? '' : nuanceRaw;
+    const flaggedTarget =
+      key === targetLower ||
+      item.is_target === true ||
+      item.isTarget === true;
+
+    parsed.push({
+      word,
+      ...(formInSentence ? { form_in_sentence: formInSentence } : {}),
+      ...(phonetic && !looksLikeJsonFragment(phonetic) ? { phonetic } : {}),
+      sentence_en: sentenceEn,
+      nuance_zh: nuanceZh,
+      is_target: flaggedTarget,
+    });
+  }
+
+  if (parsed.length < 2) {
+    throw new Error('同义词对比卡有效词条不足，请重试');
+  }
+
+  let targetIdx = parsed.findIndex((item) => item.word.toLowerCase() === targetLower);
+  if (targetIdx === -1) {
+    targetIdx = parsed.findIndex((item) => Boolean(item.is_target));
+  }
+  if (targetIdx === -1) {
+    targetIdx = 0;
+  }
+
+  const ordered = [
+    { ...parsed[targetIdx], is_target: true },
+    ...parsed
+      .filter((_, idx) => idx !== targetIdx)
+      .slice(0, 2)
+      .map((item) => ({ ...item, is_target: false })),
+  ];
+
+  const sharedMeaningRaw = pickString(obj, ['shared_meaning_zh', 'sharedMeaningZh', 'meaning_zh']);
+  const sharedSentenceRaw = pickString(obj, [
+    'shared_sentence_zh',
+    'sharedSentenceZh',
+    'sentence_zh',
+    'translation_zh',
+  ]);
+  const sharedMeaningZh =
+    sharedMeaningRaw && !looksLikeJsonFragment(sharedMeaningRaw)
+      ? sharedMeaningRaw
+      : ordered[0].nuance_zh || '';
+  const sharedSentenceZh =
+    sharedSentenceRaw && !looksLikeJsonFragment(sharedSentenceRaw) ? sharedSentenceRaw : '';
+
+  return {
+    shared_meaning_zh: sharedMeaningZh,
+    shared_sentence_zh: sharedSentenceZh,
+    items: ordered,
+    ...(model ? { model } : {}),
+    generated_at: new Date().toISOString(),
+  };
+}
+
+export async function generateSynonymCardWithApi(
+  input: GenerateSynonymCardInput,
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = fetch,
+  configPath: string = CONFIG_FILE_PATH,
+): Promise<VocabSynonymCardCache> {
+  const { config, status } = readEffectiveConfig(env, configPath);
+  if (!config || !config.model) {
+    throw new Error(
+      status.error ||
+        '尚未完成翻译模型配置，请在「设置 → 翻译模型」填写 Base URL、API Key 并选择模型',
+    );
+  }
+  if (isDedicatedTranslationModel(config.model)) {
+    throw new Error(
+      '当前为纯直译模型，不支持生成三行同句同义词对比卡；请在设置改选通用对话模型（如 deepseek-v4.1-flash）',
+    );
+  }
+  const cleanWord = (input.word || '').trim();
+  if (!cleanWord) {
+    throw new Error('缺少待生成同义词卡的目标单词');
+  }
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (config.apiKey) {
+    headers.Authorization = `Bearer ${config.apiKey}`;
+  }
+
+  const chatUrl = buildApiPathUrl(config.baseUrl, 'chat/completions');
+  const reasoningEffort = resolveReasoningEffort(config.model, config.reasoningEffort);
+  const userContent = JSON.stringify({
+    word: cleanWord,
+    meaning_zh: (input.meaning_zh || '').trim().slice(0, 120),
+    pos: (input.pos || '').trim().slice(0, 32),
+    context: (input.context || '').trim().slice(0, 400),
+    subject: (input.subject || '').trim().slice(0, 80),
+    existing_synonyms: Array.isArray(input.existing_synonyms)
+      ? input.existing_synonyms.slice(0, 4)
+      : [],
+  });
+
+  const buildChatPayload = (
+    withTemperature: boolean,
+    withReasoningControl: boolean,
+    maxTokensOverride?: number,
+  ): Record<string, unknown> => {
+    const payload: Record<string, unknown> = {
+      model: config.model,
+      ...(withTemperature ? { temperature: 0.2 } : {}),
+      messages: [
+        { role: 'system', content: SYNONYM_CARD_SYSTEM_PROMPT },
+        { role: 'user', content: userContent },
+      ],
+      max_tokens: maxTokensOverride ?? 1600,
+    };
+    if (withReasoningControl && reasoningEffort) {
+      payload.reasoning_effort = reasoningEffort;
+      if (reasoningEffort !== 'none' && !maxTokensOverride) {
+        payload.max_tokens = 2400;
+      }
+    }
+    return payload;
+  };
+
+  let useTemperature = supportsCustomTemperature(config.model);
+  let useReasoningControl = Boolean(reasoningEffort);
+  let chatResp = await postJsonWithCustomTimeout(
+    chatUrl,
+    headers,
+    buildChatPayload(useTemperature, useReasoningControl),
+    fetchImpl,
+    45_000,
+  );
+  if (
+    !chatResp.ok &&
+    (useTemperature || useReasoningControl) &&
+    (chatResp.status === 400 || chatResp.status === 422)
+  ) {
+    const errLower = chatResp.rawText.toLowerCase();
+    const mentionsTemp = errLower.includes('temperature');
+    const mentionsEffort = errLower.includes('reasoning') || errLower.includes('effort');
+    if (mentionsTemp) useTemperature = false;
+    if (mentionsEffort) useReasoningControl = false;
+    if (!mentionsTemp && !mentionsEffort) {
+      useTemperature = false;
+      useReasoningControl = false;
+    }
+    chatResp = await postJsonWithCustomTimeout(
+      chatUrl,
+      headers,
+      buildChatPayload(useTemperature, useReasoningControl),
+      fetchImpl,
+      45_000,
+    );
+  }
+  if (!chatResp.ok) {
+    const snippet = chatResp.rawText.slice(0, 240);
+    throw new Error(`同义词卡生成接口返回 HTTP ${chatResp.status}${snippet ? `: ${snippet}` : ''}`);
+  }
+
+  if (isChatResponseIncomplete(chatResp.payload)) {
+    try {
+      let retryResp = await postJsonWithCustomTimeout(
+        chatUrl,
+        headers,
+        buildChatPayload(useTemperature, useReasoningControl, 2600),
+        fetchImpl,
+        45_000,
+      );
+      if (
+        !retryResp.ok &&
+        (useTemperature || useReasoningControl) &&
+        (retryResp.status === 400 || retryResp.status === 422)
+      ) {
+        retryResp = await postJsonWithCustomTimeout(
+          chatUrl,
+          headers,
+          buildChatPayload(false, false, 2600),
+          fetchImpl,
+          45_000,
+        );
+      }
+      if (retryResp.ok) {
+        return parseSynonymCardPayload(retryResp.payload, cleanWord, config.model);
+      }
+    } catch {
+      // fallback to first response
+    }
+  }
+
+  return parseSynonymCardPayload(chatResp.payload, cleanWord, config.model);
 }

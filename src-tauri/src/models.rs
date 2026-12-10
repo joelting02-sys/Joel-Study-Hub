@@ -8,6 +8,36 @@ pub struct VocabReview {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SynonymCardSentenceItem {
+    #[serde(default)]
+    pub word: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form_in_sentence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phonetic: Option<String>,
+    #[serde(default)]
+    pub sentence_en: String,
+    #[serde(default)]
+    pub nuance_zh: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_target: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VocabSynonymCardCache {
+    #[serde(default)]
+    pub shared_meaning_zh: String,
+    #[serde(default)]
+    pub shared_sentence_zh: String,
+    #[serde(default)]
+    pub items: Vec<SynonymCardSentenceItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub generated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VocabAiCache {
     #[serde(default)]
     pub meaning_zh: String,
@@ -29,6 +59,8 @@ pub struct VocabAiCache {
     pub model: Option<String>,
     #[serde(default)]
     pub cached_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synonym_card: Option<VocabSynonymCardCache>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -428,6 +460,21 @@ pub struct TranslateWordInput {
     pub sentence: Option<String>,
     #[serde(default)]
     pub subject: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GenerateSynonymCardInput {
+    pub word: String,
+    #[serde(default)]
+    pub meaning_zh: Option<String>,
+    #[serde(default)]
+    pub pos: Option<String>,
+    #[serde(default)]
+    pub context: Option<String>,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub existing_synonyms: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

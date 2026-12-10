@@ -352,7 +352,11 @@ export class PersistentTranslationCache {
   }
 }
 
-export function vocabAiCacheFromLookup(result: LookupResult, model?: string): VocabAiCache {
+export function vocabAiCacheFromLookup(
+  result: LookupResult,
+  model?: string,
+  existing?: VocabAiCache,
+): VocabAiCache {
   return {
     meaning_zh: result.meaning_zh.trim(),
     ...(result.context_zh?.trim() ? { context_zh: result.context_zh.trim() } : {}),
@@ -366,6 +370,7 @@ export function vocabAiCacheFromLookup(result: LookupResult, model?: string): Vo
     ...(result.pos?.trim() ? { pos: result.pos.trim() } : {}),
     ...(model?.trim() ? { model: model.trim() } : {}),
     cached_at: new Date().toISOString(),
+    ...(existing?.synonym_card ? { synonym_card: existing.synonym_card } : {}),
   };
 }
 
