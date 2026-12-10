@@ -13,8 +13,10 @@ import { createServer as createViteServer } from 'vite';
 import { StudyHubStorage, type StorageChangeEvent } from './server/storage.ts';
 import {
   analyzePageTextWithApi,
+  coachSpeakingWithApi,
   deleteTranslationProfile,
   fetchAvailableModels,
+  generateSpeakingDrillsWithApi,
   generateSynonymCardWithApi,
   getTranslationApiStatus,
   saveTranslationConfig,
@@ -461,6 +463,90 @@ async function startServer() {
       res.json({ ok: true });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : '保存页面预译缓存失败' });
+    }
+  });
+
+  // ==================== B2 句构与口语工坊 ====================
+  app.get('/api/speaking/bank', (_req, res) => {
+    res.json(storage.readSpeakingBank());
+  });
+
+  app.put('/api/speaking/bank', (req, res) => {
+    try {
+      const body = req.body;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({ error: '句构口语数据格式无效' });
+        return;
+      }
+      storage.writeSpeakingBank(body as Record<string, unknown>);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '保存句构口语数据失败' });
+    }
+  });
+
+  app.post('/api/speaking/coach', async (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        domain?: unknown;
+        situation_zh?: unknown;
+        user_text?: unknown;
+        framework?: unknown;
+        target_words?: unknown;
+      };
+      if (typeof body.user_text !== 'string' || !body.user_text.trim()) {
+        res.status(400).json({ error: '请先输入或说出你的英文句子' });
+        return;
+      }
+      const evaluation = await coachSpeakingWithApi({
+        domain:
+          body.domain === 'daily' || body.domain === 'college' || body.domain === 'business'
+            ? body.domain
+            : 'business',
+        situation_zh: typeof body.situation_zh === 'string' ? body.situation_zh : '',
+        user_text: body.user_text,
+        framework:
+          body.framework === 'prep' ||
+          body.framework === 'what_so_what' ||
+          body.framework === 'ack_bridge'
+            ? body.framework
+            : undefined,
+        target_words: Array.isArray(body.target_words)
+          ? body.target_words.filter((w): w is string => typeof w === 'string')
+          : undefined,
+      });
+      res.json(evaluation);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '调用 AI 口语语法批改失败';
+      const statusCode = message.includes('尚未完成') ? 503 : 502;
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
+  app.post('/api/speaking/generate-drills', async (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        pillar?: unknown;
+        domain?: unknown;
+        target_words?: unknown;
+        count?: unknown;
+      };
+      const result = await generateSpeakingDrillsWithApi({
+        pillar: typeof body.pillar === 'string' ? (body.pillar as never) : undefined,
+        domain:
+          body.domain === 'daily' || body.domain === 'college' || body.domain === 'business'
+            ? body.domain
+            : undefined,
+        target_words: Array.isArray(body.target_words)
+          ? body.target_words.filter((w): w is string => typeof w === 'string')
+          : undefined,
+        count: typeof body.count === 'number' ? body.count : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '调用 AI 句骨闯关生成失败';
+      const statusCode = message.includes('尚未完成') ? 503 : 502;
+      res.status(statusCode).json({ error: message });
     }
   });
 

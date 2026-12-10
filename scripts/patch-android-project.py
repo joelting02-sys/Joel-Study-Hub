@@ -8,6 +8,8 @@ def patch_manifest() -> None:
     header_inserts = []
     if "android.permission.CAMERA" not in text:
         header_inserts.append('<uses-permission android:name="android.permission.CAMERA" />')
+    if "android.permission.RECORD_AUDIO" not in text:
+        header_inserts.append('<uses-permission android:name="android.permission.RECORD_AUDIO" />')
     if "android.permission.ACCESS_NETWORK_STATE" not in text:
         header_inserts.append(
             '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />'
@@ -15,6 +17,10 @@ def patch_manifest() -> None:
     if "android.hardware.camera" not in text:
         header_inserts.append(
             '<uses-feature android:name="android.hardware.camera" android:required="false" />'
+        )
+    if "android.hardware.microphone" not in text:
+        header_inserts.append(
+            '<uses-feature android:name="android.hardware.microphone" android:required="false" />'
         )
     if "android.hardware.camera.autofocus" not in text:
         header_inserts.append(
@@ -157,15 +163,23 @@ class MainActivity : TauriActivity() {{
                 override fun onPermissionRequest(request: PermissionRequest?) {{
                     if (request == null) return
                     val needsCamera = request.resources?.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE) == true
-                    if (needsCamera) {{
-                        if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {{
+                    val needsAudio = request.resources?.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE) == true
+                    if (needsCamera || needsAudio) {{
+                        val permsToAsk = mutableListOf<String>()
+                        if (needsCamera && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {{
+                            permsToAsk.add(Manifest.permission.CAMERA)
+                        }}
+                        if (needsAudio && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {{
+                            permsToAsk.add(Manifest.permission.RECORD_AUDIO)
+                        }}
+                        if (permsToAsk.isEmpty()) {{
                             request.grant(request.resources)
                         }} else {{
                             pendingCameraPermissionRequest?.deny()
                             pendingCameraPermissionRequest = request
                             ActivityCompat.requestPermissions(
                                 this@MainActivity,
-                                arrayOf(Manifest.permission.CAMERA),
+                                permsToAsk.toTypedArray(),
                                 cameraPermissionReqCode
                             )
                         }}

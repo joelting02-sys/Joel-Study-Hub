@@ -9,6 +9,8 @@ import {
   getTranslationApiStatus,
   parseModelsListPayload,
   parseModelTranslationPayload,
+  parseSpeakingCoachPayload,
+  parseSpeakingDrillsPayload,
   parseSynonymCardPayload,
   saveTranslationConfig,
   selectTranslationProfile,
@@ -1013,4 +1015,45 @@ test('parseSynonymCardPayload parses fenced JSON, deduplicates, places target fi
       ),
     /同义词对比卡/,
   );
+});
+
+test('parseSpeakingCoachPayload and parseSpeakingDrillsPayload parse B2 evaluations and filter trap overlaps', () => {
+  const evaluation = parseSpeakingCoachPayload(
+    {
+      choices: [
+        {
+          message: {
+            content:
+              '{"overall_level":"B1+","score":75,"summary_zh":"思路清楚，但漏掉形式主语 it 和冠词。","grammar_fixes":[{"original":"and is too early","fixed":"and it\'s too early","reason_zh":"英文不可省略形式主语 it","category":"主语骨架"}],"minimal_fix_en":"Currently, the data is not enough, and it\'s too early to make a decision.","b2_casual_en":"We don\'t have enough data yet, so it\'s too early to make a call.","b2_business_en":"Right now, the data isn\'t sufficient to draw a firm conclusion.","extracted_pattern":{"template_en":"It\'s too early to [V] before [V-ing].","meaning_zh":"在……之前下结论太早","category":"形式主语","casual_en":"It\'s too early to decide.","business_en":"It\'s premature to commit.","grammar_note_zh":"before 后接 V-ing"}}',
+          },
+        },
+      ],
+    },
+    'Currently, data not enough',
+    'deepseek-chat',
+  );
+
+  assert.equal(evaluation.overall_level, 'B1+');
+  assert.equal(evaluation.score, 75);
+  assert.equal(evaluation.grammar_fixes.length, 1);
+  assert.equal(evaluation.extracted_pattern.template_en, "It's too early to [V] before [V-ing].");
+
+  const drillsRes = parseSpeakingDrillsPayload(
+    {
+      choices: [
+        {
+          message: {
+            content:
+              '{"drills":[{"pillar":"it_gerund_subject","domain":"business","intent_zh":"现在下结论太早了","b1_pitfall_en":"Is too early","target_chunks":["Right now,","it\'s too early","to draw","a firm conclusion."],"trap_chunks":["is too early","to draw","to do decision"],"casual_en":"Too early to call.","business_en":"Right now, it\'s too early to draw a firm conclusion.","pattern_template":"It\'s too early to [V].","grammar_tip_zh":"别漏掉 it"}]}',
+          },
+        },
+      ],
+    },
+    'it_gerund_subject',
+    'business',
+    'deepseek-chat',
+  );
+
+  assert.equal(drillsRes.drills.length, 1);
+  assert.deepEqual(drillsRes.drills[0].trap_chunks, ['is too early', 'to do decision']);
 });

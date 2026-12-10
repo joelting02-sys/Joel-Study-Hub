@@ -907,6 +907,49 @@ fn save_page_analysis_cache(
     })
 }
 
+#[tauri::command]
+fn get_speaking_bank(state: State<'_, AppState>) -> serde_json::Value {
+    state.storage.lock().unwrap().read_speaking_bank()
+}
+
+#[tauri::command]
+fn save_speaking_bank(
+    state: State<'_, AppState>,
+    payload: serde_json::Value,
+) -> Result<ActionResult, String> {
+    state.storage.lock().unwrap().write_speaking_bank(&payload)?;
+    Ok(ActionResult {
+        ok: true,
+        error: None,
+    })
+}
+
+#[tauri::command]
+async fn coach_speaking_cmd(
+    app: AppHandle,
+    input: crate::models::SpeakingCoachInput,
+) -> Result<crate::models::SpeakingCoachEvaluation, String> {
+    let (config_path, data_dir) = {
+        let state = app.state::<AppState>();
+        let guard = state.storage.lock().unwrap();
+        (guard.config_path().to_path_buf(), guard.data_dir().to_path_buf())
+    };
+    translator::coach_speaking_with_api(&config_path, Some(&data_dir), input).await
+}
+
+#[tauri::command]
+async fn generate_speaking_drills_cmd(
+    app: AppHandle,
+    input: crate::models::GenerateSpeakingDrillsInput,
+) -> Result<crate::models::GenerateSpeakingDrillsResult, String> {
+    let (config_path, data_dir) = {
+        let state = app.state::<AppState>();
+        let guard = state.storage.lock().unwrap();
+        (guard.config_path().to_path_buf(), guard.data_dir().to_path_buf())
+    };
+    translator::generate_speaking_drills_with_api(&config_path, Some(&data_dir), input).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
@@ -1003,7 +1046,11 @@ pub fn run() {
             get_quiz_progress,
             save_quiz_progress,
             get_page_analysis_cache,
-            save_page_analysis_cache
+            save_page_analysis_cache,
+            get_speaking_bank,
+            save_speaking_bank,
+            coach_speaking_cmd,
+            generate_speaking_drills_cmd
         ])
         .run(tauri::generate_context!())
         .expect("error while running StudyHub Tauri application");

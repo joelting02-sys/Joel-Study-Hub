@@ -14,6 +14,7 @@ import {
   Layers,
   Library,
   Loader2,
+  MessageSquareQuote,
   Moon,
   MousePointerClick,
   PanelLeftClose,
@@ -38,6 +39,7 @@ import type {
   QuizProgressFile,
   QuizResultFile,
   SaveTranslationConfigInput,
+  SpeakingBankFile,
   SyncExchangeReport,
   TranslationApiStatus,
   VocabEntry,
@@ -48,6 +50,11 @@ import { studyhubApi } from './api/studyhubApi';
 import { extractErrorMessage } from './lib/errors';
 import { mergeSynonymCardIntoAiCache } from './lib/synonymCard';
 import { isMobileClient, mergeSyncedPreferences } from './lib/syncLogic';
+import {
+  createEmptySpeakingBank,
+  getDueSpeakingPatterns,
+  normalizeSpeakingBank,
+} from './lib/speakingLogic';
 import { buildVocabLookupMap, collectSortedSubjects, findVocabEntryForWord, formatDateYmd, getDueReviewWords, normalizeWordKey } from './lib/vocabLogic';
 import { normalizeQuizLayoutMode } from './lib/quizLogic';
 import { isDedicatedTranslationModel, mergeLookupEnrichment, shouldIgnoreHoverLookup } from './lib/lookupHelpers';
@@ -94,6 +101,7 @@ import {
 } from './components/WordLookupPopover';
 import { QuizView } from './components/QuizView';
 import { FlashcardsView } from './components/FlashcardsView';
+import { SpeakingLabView } from './components/SpeakingLabView';
 import { VocabView } from './components/VocabView';
 import { ReviewView } from './components/ReviewView';
 import { SettingsView } from './components/SettingsView';
@@ -101,11 +109,24 @@ import { SyncModal } from './components/SyncModal';
 import { PaneloCommandPalette } from './components/ui/PaneloPrimitives';
 import { StudyHubLogo } from './components/ui/StudyHubLogo';
 
-type NavTab = 'quiz' | 'flashcards' | 'vocab' | 'review' | 'settings';
+type NavTab = 'quiz' | 'flashcards' | 'speaking' | 'vocab' | 'review' | 'settings';
 
 const PREFS_STORAGE_KEY = 'studyhub_preferences_v1';
 const QUIZ_PROGRESS_STORAGE_KEY = 'studyhub_quiz_progress_v1';
+const SPEAKING_BANK_STORAGE_KEY = 'studyhub_speaking_bank_v1';
 const SIDEBAR_COLLAPSED_KEY = 'studyhub_sidebar_collapsed_v1';
+
+function loadLocalSpeakingBank(): SpeakingBankFile {
+  try {
+    const raw = localStorage.getItem(SPEAKING_BANK_STORAGE_KEY);
+    if (raw) {
+      return normalizeSpeakingBank(JSON.parse(raw));
+    }
+  } catch {
+    // 忽略本地句构库缓存异常
+  }
+  return createEmptySpeakingBank();
+}
 
 function normalizeQuizProgressFile(raw: unknown): QuizProgressFile {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
@@ -210,6 +231,7 @@ export default function App() {
   const [quizProgress, setQuizProgress] = useState<QuizProgressFile>(loadLocalQuizProgress);
   const quizProgressRef = useRef<QuizProgressFile>(quizProgress);
   quizProgressRef.current = quizProgress;
+  const [speakingBank, setSpeakingBank] = useState<SpeakingBankFile>(loadLocalSpeakingBank);
   const [folderStatus, setFolderStatus] = useState<FolderStatus | null>(null);
   const [translationStatus, setTranslationStatus] = useState<TranslationApiStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -369,7 +391,7 @@ export default function App() {
   const refreshAll = useCallback(async () => {
     setLoadError('');
     try {
-      const [vocabRes, quizRes, flashcardRes, resultRes, statusRes, tStatus, fileCache, diskProgress, pageCache] = await Promise.all([
+      const [vocabRes, quizRes, flashcardRes, resultRes, statusRes, tStatus, fileCache, diskProgress, pageCache, diskSpeakingBank] = await Promise.all([
         studyhubApi.getVocab(),
         studyhubApi.getQuizzes(),
         studyhubApi.getFlashcards().catch(() => ({ decks: [] as FlashcardDeckFile[] })),
@@ -379,7 +401,17 @@ export default function App() {
         studyhubApi.getTranslationCache().catch(() => ({ version: 4, entries: {} })),
         studyhubApi.getQuizProgress().catch(() => null),
         studyhubApi.getPageAnalysisCache().catch(() => ({ version: 1, entries: {} })),
+        studyhubApi.getSpeakingBank().catch(() => null),
       ]);
+      if (diskSpeakingBank && typeof diskSpeakingBank === 'object') {
+        const normalizedBank = normalizeSpeakingBank(diskSpeakingBank);
+        setSpeakingBank(normalizedBank);
+        try {
+          localStorage.setItem(SPEAKING_BANK_STORAGE_KEY, JSON.stringify(normalizedBank));
+        } catch {
+          // 忽略存储配额异常
+        }
+      }
       if (fileCache && fileCache.version === 4 && fileCache.entries) {
         persistentCacheRef.current?.importEntries(fileCache.entries);
         setVocabAliasTick((t) => t + 1);
@@ -518,6 +550,10 @@ export default function App() {
   const dueReviewCount = useMemo(
     () => getDueReviewWords(words, formatDateYmd()).length,
     [words],
+  );
+  const dueSpeakingCount = useMemo(
+    () => getDueSpeakingPatterns(speakingBank.patterns, formatDateYmd()).length,
+    [speakingBank.patterns],
   );
   const learningCount = useMemo(
     () => words.filter((w) => w.status === 'learning').length,
@@ -1310,6 +1346,17 @@ export default function App() {
     setFolderStatus(nextStatus);
   }, []);
 
+  const handleSaveSpeakingBank = useCallback(async (nextBank: SpeakingBankFile) => {
+    const normalized = normalizeSpeakingBank(nextBank);
+    setSpeakingBank(normalized);
+    try {
+      localStorage.setItem(SPEAKING_BANK_STORAGE_KEY, JSON.stringify(normalized));
+    } catch {
+      // 忽略存储配额异常
+    }
+    await studyhubApi.saveSpeakingBank(normalized);
+  }, []);
+
   const existingPopoverEntry = useMemo(() => {
     if (!activeLookup?.result) return null;
     return (
@@ -1322,12 +1369,14 @@ export default function App() {
   const navItems: Array<{
     id: NavTab;
     label: string;
+    mobileLabel?: string;
     icon: React.ComponentType<{ className?: string }>;
     count?: number;
   }> = [
     { id: 'quiz', label: '测验', icon: ClipboardCheck, count: quizzes.length },
     { id: 'flashcards', label: '闪卡', icon: BookOpen, count: flashcards.length },
-    { id: 'vocab', label: '单词库', icon: Library, count: learningCount },
+    { id: 'speaking', label: '句构口语', mobileLabel: '口语', icon: MessageSquareQuote, count: dueSpeakingCount },
+    { id: 'vocab', label: '单词库', mobileLabel: '词库', icon: Library, count: learningCount },
     { id: 'review', label: '复习', icon: Layers, count: dueReviewCount },
     { id: 'settings', label: '设置', icon: Settings },
   ];
@@ -2005,6 +2054,24 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'speaking' && (
+              <SpeakingLabView
+                speakingBank={speakingBank}
+                words={words}
+                vocabLookupMap={vocabLookupMap}
+                fontScale={preferences.fontScale}
+                speechAccent={preferences.speechAccent}
+                speechRate={preferences.speechRate}
+                speechEngine={preferences.speechEngine}
+                canUseAiCoach={canAutoPreAnalyze}
+                translationConfigured={Boolean(translationStatus?.configured)}
+                onSaveSpeakingBank={handleSaveSpeakingBank}
+                onCoachSpeaking={(input) => studyhubApi.coachSpeaking(input)}
+                onGenerateDrills={(input) => studyhubApi.generateSpeakingDrills(input)}
+                onWordClick={handleWordClickStable}
+              />
+            )}
+
             {activeTab === 'vocab' && (
               <VocabView
                 words={words}
@@ -2346,7 +2413,7 @@ export default function App() {
                       <span className="absolute -right-1 -top-0.5 h-1.5 w-1.5 rounded-full bg-[#4062e0] dark:bg-[#7498ff]" />
                     )}
                   </span>
-                  <span className="truncate">{item.label}</span>
+                  <span className="truncate">{item.mobileLabel || item.label}</span>
                 </button>
               );
             })}

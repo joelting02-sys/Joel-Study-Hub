@@ -14,6 +14,8 @@ import type {
   FetchModelsResult,
   FlashcardDeckFile,
   FolderStatus,
+  GenerateSpeakingDrillsInput,
+  GenerateSpeakingDrillsResult,
   GenerateSynonymCardInput,
   LookupResult,
   PageBlockAnalysis,
@@ -22,6 +24,9 @@ import type {
   QuizProgressFile,
   QuizResultFile,
   SaveTranslationConfigInput,
+  SpeakingBankFile,
+  SpeakingCoachEvaluation,
+  SpeakingCoachInput,
   StartSyncServerInput,
   SyncExchangeReport,
   SyncPeerInfo,
@@ -409,6 +414,45 @@ export const studyhubApi = {
     return requestJson<{ ok: boolean }>('/api/page-analysis-cache', {
       method: 'PUT',
       body: JSON.stringify(payload),
+    });
+  },
+
+  getSpeakingBank(): Promise<SpeakingBankFile> {
+    if (isTauriDesktop()) {
+      return invoke<SpeakingBankFile>('get_speaking_bank');
+    }
+    return requestJson<SpeakingBankFile>('/api/speaking/bank');
+  },
+
+  saveSpeakingBank(payload: SpeakingBankFile): Promise<{ ok: boolean }> {
+    if (isTauriDesktop()) {
+      return invoke<{ ok: boolean }>('save_speaking_bank', { payload });
+    }
+    return requestJson<{ ok: boolean }>('/api/speaking/bank', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  coachSpeaking(input: SpeakingCoachInput): Promise<SpeakingCoachEvaluation> {
+    if (isTauriDesktop()) {
+      return invoke<SpeakingCoachEvaluation>('coach_speaking_cmd', { input });
+    }
+    return requestJson<SpeakingCoachEvaluation>('/api/speaking/coach', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  generateSpeakingDrills(
+    input: GenerateSpeakingDrillsInput = {},
+  ): Promise<GenerateSpeakingDrillsResult> {
+    if (isTauriDesktop()) {
+      return invoke<GenerateSpeakingDrillsResult>('generate_speaking_drills_cmd', { input });
+    }
+    return requestJson<GenerateSpeakingDrillsResult>('/api/speaking/generate-drills', {
+      method: 'POST',
+      body: JSON.stringify(input),
     });
   },
 

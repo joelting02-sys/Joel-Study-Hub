@@ -346,4 +346,18 @@ test('Android QR scanner and LAN sync contracts avoid crashing barcode plugin an
   assert.match(releaseYml, /icon assets\/icon-manifest\.json/);
   assert.match(releaseYml, /--ks-pass "env:KEYSTORE_PW"/);
   assert.doesNotMatch(releaseYml, /--ks-pass "pass:\$\{KEYSTORE_PW\}"/);
+  assert.equal(
+    fs.existsSync(path.join(rootDir, 'src', 'components', 'SpeakingLabView.tsx')),
+    true,
+    'SpeakingLabView.tsx must exist',
+  );
+  assert.match(libRs, /get_speaking_bank/);
+  assert.match(libRs, /save_speaking_bank/);
+  assert.match(libRs, /coach_speaking_cmd/);
+  assert.match(libRs, /generate_speaking_drills_cmd/);
+  assert.match(serverTs, /\/api\/speaking\/coach/);
+  assert.match(serverTs, /\/api\/speaking\/generate-drills/);
+  assert.match(androidPatchPy, /RECORD_AUDIO/);
+  assert.match(androidPatchPy, /RESOURCE_AUDIO_CAPTURE/);
+  assert.match(syncRs, /merge_speaking_bank_values/);
 });

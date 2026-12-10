@@ -18,6 +18,7 @@ Default Windows path: `C:\Users\<username>\Documents\StudyHub\` (or the custom p
 | `vocab.json` | **READ-ONLY** | Joel's vocabulary database. **NEVER write directly to `vocab.json`** (StudyHub is the sole writer). Read it to see `learning` vs `learned` words and high `lookup_count` weak spots. |
 | `results/*.json` | **READ-ONLY** | Written automatically by StudyHub each time Joel finishes a quiz. Read these to analyze mistakes, skipped questions, hints used, and `words_looked_up`. |
 | `exports/单词库.md` | **READ-ONLY** | Auto-generated Markdown table of `vocab.json`. |
+| `speaking_bank.json` | **READ-ONLY** | Joel's B2 sentence pattern SRS deck, custom chunk drills, and AI speaking coaching history. |
 | `dict/` | **OPTIONAL WRITE** | Optional offline ECDICT dictionary (`ecdict.csv` or `*.json`) for click-to-translate. |
 
 ### Safe Atomic Write Rule (Important)

@@ -12,9 +12,14 @@ import path from 'path';
 import type {
   AnalyzePageInput,
   AnalyzePageResult,
+  B2GrammarPillarId,
+  ExtractedB2Pattern,
   FetchModelsInput,
   FetchModelsResult,
+  GenerateSpeakingDrillsInput,
+  GenerateSpeakingDrillsResult,
   GenerateSynonymCardInput,
+  GrammarFixItem,
   LookupResult,
   PageAnalysisBlockInput,
   PageBlockAnalysis,
@@ -22,6 +27,10 @@ import type {
   PageWordAnnotation,
   ReasoningEffortSetting,
   SaveTranslationConfigInput,
+  SpeakingChunkDrill,
+  SpeakingCoachEvaluation,
+  SpeakingCoachInput,
+  SpeakingDomain,
   SynonymCardSentenceItem,
   TranslateWordInput,
   TranslationApiStatus,
@@ -2068,4 +2077,343 @@ export async function generateSynonymCardWithApi(
   }
 
   return parseSynonymCardPayload(chatResp.payload, cleanWord, config.model);
+}
+
+const SPEAKING_COACH_SYSTEM_PROMPT =
+  'CEFR B1→B2 英语口语与语法结构教练（专注解决马来西亚/华语背景学习者常见断层）。给定沟通场景(domain: daily/college/business)、中文情境(situation_zh)、学习者英文原话(user_text)、可选逻辑框架(framework)和目标词(target_words)，完成诊断并给出结构化升级。重点排查：1) 中文无主语直译漏掉形式主语 it 或动名词主语 V-ing；2) 单数可数名词裸奔缺 a/the 及 do/got 万能动词误用；3) "then we..." 流水账未压缩成 before/by/instead of + V-ing；4) "Although/While... but..." 重复连词；5) 语气过硬缺少 could/would/I\'d suggest 缓冲。只返回严格合法单行JSON：{"overall_level":"B1|B1+|B2|B2+","score":0-100,"summary_zh":"<=45字中文总评(先肯定思路再点最关键结构卡点)","grammar_fixes":[{"original":"出错片段","fixed":"正确改法","reason_zh":"<=28字简明原因","category":"主语骨架|冠词搭配|动词压缩|从句连接|语域缓冲"}],"minimal_fix_en":"保留原意仅修语法漏洞的正确英文","b2_casual_en":"地道B2日常口语版(1-3句)","b2_business_en":"得体B2商务/课堂汇报版(1-3句)","extracted_pattern":{"template_en":"可复用B2句型骨架如 While [A], [B]","meaning_zh":"<=22字中文意图","category":"句架分类(4-8字)","casual_en":"日常例句","business_en":"商务例句","grammar_note_zh":"<=28字语法避坑点"}}';
+
+const SPEAKING_DRILLS_SYSTEM_PROMPT =
+  'CEFR B2 句骨拼装闯关题生成器。根据指定语法靶点(pillar)、场景(domain: daily/college/business)与可选目标生词(target_words)，生成严格 count 道中译英句骨拼装题，专门训练 B1→B2 句子结构化能力。严格要求：1) target_chunks 拆成 4 到 5 个自然语块，按顺序用空格拼接即是一句语法完全正确的地道 B2 英文；2) trap_chunks 提供 2 个典型马来西亚/中式 B1 错法干扰语块（必须与 target_chunks 无任何文本重复）；3) casual_en 和 business_en 分别给出同原意日常版与商务版。只返回严格合法单行JSON：{"drills":[{"pillar":"it_gerund_subject|collocation_articles|compact_participle|concession_framing|polite_hedging|clause_causality","domain":"daily|college|business","intent_zh":"<=26字中文意图","b1_pitfall_en":"典型B1错句","target_chunks":["...","...","...","..."],"trap_chunks":["...","..."],"casual_en":"...","business_en":"...","pattern_template":"...","grammar_tip_zh":"<=30字语法点拨"}]}';
+
+export function parseSpeakingCoachPayload(
+  rawPayload: unknown,
+  fallbackUserText: string,
+  model?: string,
+): SpeakingCoachEvaluation {
+  let obj = extractPageAnalysisJsonObject(rawPayload);
+  if (!obj && rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)) {
+    const rec = rawPayload as Record<string, unknown>;
+    if (typeof rec.minimal_fix_en === 'string' || typeof rec.b2_business_en === 'string') {
+      obj = rec;
+    }
+  }
+  if (!obj) {
+    throw new Error('AI 口语语法批改返回格式无效，无法解析 JSON');
+  }
+
+  const overallLevel = pickString(obj, ['overall_level', 'overallLevel', 'cefr_level']) || 'B1+';
+  const rawScore = Number(obj.score);
+  const score = Number.isFinite(rawScore) ? Math.max(0, Math.min(100, Math.round(rawScore))) : 72;
+  const summaryZh =
+    pickString(obj, ['summary_zh', 'summaryZh', 'summary']) || '已完成语法与句法结构诊断。';
+  const minimalFixEn =
+    pickString(obj, ['minimal_fix_en', 'minimalFixEn']) || fallbackUserText.trim();
+  const b2CasualEn = pickString(obj, ['b2_casual_en', 'b2CasualEn']) || minimalFixEn;
+  const b2BusinessEn = pickString(obj, ['b2_business_en', 'b2BusinessEn']) || b2CasualEn;
+
+  const grammarFixes: GrammarFixItem[] = [];
+  if (Array.isArray(obj.grammar_fixes)) {
+    for (const rawFix of obj.grammar_fixes) {
+      if (!rawFix || typeof rawFix !== 'object') continue;
+      const fixRec = rawFix as Record<string, unknown>;
+      const original = pickString(fixRec, ['original', 'wrong', 'before']);
+      const fixed = pickString(fixRec, ['fixed', 'corrected', 'after']);
+      const reasonZh = pickString(fixRec, ['reason_zh', 'reasonZh', 'reason']);
+      const category = pickString(fixRec, ['category', 'type']) || '句法结构';
+      if (!fixed && !reasonZh) continue;
+      grammarFixes.push({
+        original: original || '(缺失成分)',
+        fixed: fixed || minimalFixEn,
+        reason_zh: reasonZh || '建议按 B2 结构补齐语法成分。',
+        category,
+      });
+    }
+  }
+
+  const patRaw =
+    obj.extracted_pattern && typeof obj.extracted_pattern === 'object' && !Array.isArray(obj.extracted_pattern)
+      ? (obj.extracted_pattern as Record<string, unknown>)
+      : {};
+  const extractedPattern: ExtractedB2Pattern = {
+    template_en:
+      pickString(patRaw, ['template_en', 'templateEn', 'template']) || b2BusinessEn,
+    meaning_zh: pickString(patRaw, ['meaning_zh', 'meaningZh']) || 'B2 核心表达句架',
+    category: pickString(patRaw, ['category', 'type']) || 'B2 句法骨架',
+    casual_en: pickString(patRaw, ['casual_en', 'casualEn']) || b2CasualEn,
+    business_en: pickString(patRaw, ['business_en', 'businessEn']) || b2BusinessEn,
+    grammar_note_zh:
+      pickString(patRaw, ['grammar_note_zh', 'grammarNoteZh']) ||
+      grammarFixes[0]?.reason_zh ||
+      '注意补齐主语、冠词与介词搭配。',
+  };
+
+  return {
+    overall_level: overallLevel,
+    score,
+    summary_zh: summaryZh,
+    grammar_fixes: grammarFixes.slice(0, 6),
+    minimal_fix_en: minimalFixEn,
+    b2_casual_en: b2CasualEn,
+    b2_business_en: b2BusinessEn,
+    extracted_pattern: extractedPattern,
+    ...(model ? { model } : {}),
+    evaluated_at: new Date().toISOString(),
+  };
+}
+
+function normalizeSpeakingDomain(raw: string): SpeakingDomain {
+  if (raw === 'daily' || raw === 'college' || raw === 'business') return raw;
+  return 'business';
+}
+
+function normalizePillarId(raw: string, fallback: B2GrammarPillarId): B2GrammarPillarId {
+  const valid: B2GrammarPillarId[] = [
+    'it_gerund_subject',
+    'collocation_articles',
+    'compact_participle',
+    'concession_framing',
+    'polite_hedging',
+    'clause_causality',
+  ];
+  return valid.includes(raw as B2GrammarPillarId) ? (raw as B2GrammarPillarId) : fallback;
+}
+
+export function parseSpeakingDrillsPayload(
+  rawPayload: unknown,
+  defaultPillar: B2GrammarPillarId = 'it_gerund_subject',
+  defaultDomain: SpeakingDomain = 'business',
+  model?: string,
+): GenerateSpeakingDrillsResult {
+  let obj = extractPageAnalysisJsonObject(rawPayload);
+  if (!obj && rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)) {
+    const rec = rawPayload as Record<string, unknown>;
+    if (Array.isArray(rec.drills)) obj = rec;
+  }
+  if (!obj || !Array.isArray(obj.drills)) {
+    throw new Error('AI 句骨闯关题返回格式无效，无法解析 drills 数组');
+  }
+
+  const drills: SpeakingChunkDrill[] = [];
+  const nowStamp = Date.now();
+  for (let i = 0; i < obj.drills.length; i += 1) {
+    const raw = obj.drills[i];
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Record<string, unknown>;
+    const intentZh = pickString(item, ['intent_zh', 'intentZh', 'intent']);
+    const rawTargets = Array.isArray(item.target_chunks)
+      ? item.target_chunks
+          .filter((x): x is string => typeof x === 'string')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+    if (!intentZh || rawTargets.length < 3) continue;
+
+    const targetKeys = new Set(rawTargets.map((t) => t.toLowerCase()));
+    const rawTraps = Array.isArray(item.trap_chunks)
+      ? item.trap_chunks
+          .filter((x): x is string => typeof x === 'string')
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0 && !targetKeys.has(s.toLowerCase()))
+      : [];
+
+    const joined = rawTargets.join(' ');
+    drills.push({
+      id: `ai-drill-${nowStamp}-${i + 1}`,
+      pillar: normalizePillarId(pickString(item, ['pillar']), defaultPillar),
+      domain: normalizeSpeakingDomain(pickString(item, ['domain']) || defaultDomain),
+      intent_zh: intentZh,
+      b1_pitfall_en: pickString(item, ['b1_pitfall_en', 'b1PitfallEn']) || '',
+      target_chunks: rawTargets,
+      trap_chunks: rawTraps.slice(0, 3),
+      casual_en: pickString(item, ['casual_en', 'casualEn']) || joined,
+      business_en: pickString(item, ['business_en', 'businessEn']) || joined,
+      pattern_template: pickString(item, ['pattern_template', 'patternTemplate']) || joined,
+      grammar_tip_zh: pickString(item, ['grammar_tip_zh', 'grammarTipZh']) || '注意 B2 主干与语块连接。',
+      custom: true,
+    });
+  }
+
+  if (drills.length === 0) {
+    throw new Error('AI 未生成有效的句骨闯关题，请重试');
+  }
+
+  return {
+    drills,
+    ...(model ? { model } : {}),
+  };
+}
+
+async function callConfiguredChatJson(
+  systemPrompt: string,
+  userContent: string,
+  errorLabel: string,
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = fetch,
+  configPath: string = CONFIG_FILE_PATH,
+): Promise<{ payload: unknown; model: string }> {
+  const { config, status } = readEffectiveConfig(env, configPath);
+  if (!config || !config.model) {
+    throw new Error(
+      status.error ||
+        '尚未完成翻译模型配置，请在「设置 → 翻译模型」填写 Base URL、API Key 并选择模型',
+    );
+  }
+  if (isDedicatedTranslationModel(config.model)) {
+    throw new Error(
+      `当前为纯直译模型，不支持${errorLabel}；请在设置改选通用对话模型（如 deepseek-v4.1-flash）`,
+    );
+  }
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (config.apiKey) {
+    headers.Authorization = `Bearer ${config.apiKey}`;
+  }
+
+  const chatUrl = buildApiPathUrl(config.baseUrl, 'chat/completions');
+  const reasoningEffort = resolveReasoningEffort(config.model, config.reasoningEffort);
+
+  const buildChatPayload = (
+    withTemperature: boolean,
+    withReasoningControl: boolean,
+    maxTokensOverride?: number,
+  ): Record<string, unknown> => {
+    const payload: Record<string, unknown> = {
+      model: config.model,
+      ...(withTemperature ? { temperature: 0.25 } : {}),
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userContent },
+      ],
+      max_tokens: maxTokensOverride ?? 2000,
+    };
+    if (withReasoningControl && reasoningEffort) {
+      payload.reasoning_effort = reasoningEffort;
+      if (reasoningEffort !== 'none' && !maxTokensOverride) {
+        payload.max_tokens = 2800;
+      }
+    }
+    return payload;
+  };
+
+  let useTemperature = supportsCustomTemperature(config.model);
+  let useReasoningControl = Boolean(reasoningEffort);
+  let chatResp = await postJsonWithCustomTimeout(
+    chatUrl,
+    headers,
+    buildChatPayload(useTemperature, useReasoningControl),
+    fetchImpl,
+    55_000,
+  );
+  if (
+    !chatResp.ok &&
+    (useTemperature || useReasoningControl) &&
+    (chatResp.status === 400 || chatResp.status === 422)
+  ) {
+    const errLower = chatResp.rawText.toLowerCase();
+    const mentionsTemp = errLower.includes('temperature');
+    const mentionsEffort = errLower.includes('reasoning') || errLower.includes('effort');
+    if (mentionsTemp) useTemperature = false;
+    if (mentionsEffort) useReasoningControl = false;
+    if (!mentionsTemp && !mentionsEffort) {
+      useTemperature = false;
+      useReasoningControl = false;
+    }
+    chatResp = await postJsonWithCustomTimeout(
+      chatUrl,
+      headers,
+      buildChatPayload(useTemperature, useReasoningControl),
+      fetchImpl,
+      55_000,
+    );
+  }
+  if (!chatResp.ok) {
+    const snippet = chatResp.rawText.slice(0, 240);
+    throw new Error(`${errorLabel}接口返回 HTTP ${chatResp.status}${snippet ? `: ${snippet}` : ''}`);
+  }
+
+  if (isChatResponseIncomplete(chatResp.payload)) {
+    try {
+      let retryResp = await postJsonWithCustomTimeout(
+        chatUrl,
+        headers,
+        buildChatPayload(useTemperature, useReasoningControl, 3400),
+        fetchImpl,
+        55_000,
+      );
+      if (
+        !retryResp.ok &&
+        (useTemperature || useReasoningControl) &&
+        (retryResp.status === 400 || retryResp.status === 422)
+      ) {
+        retryResp = await postJsonWithCustomTimeout(
+          chatUrl,
+          headers,
+          buildChatPayload(false, false, 3400),
+          fetchImpl,
+          55_000,
+        );
+      }
+      if (retryResp.ok) {
+        return { payload: retryResp.payload, model: config.model };
+      }
+    } catch {
+      // fallback to first response
+    }
+  }
+
+  return { payload: chatResp.payload, model: config.model };
+}
+
+export async function coachSpeakingWithApi(
+  input: SpeakingCoachInput,
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = fetch,
+  configPath: string = CONFIG_FILE_PATH,
+): Promise<SpeakingCoachEvaluation> {
+  const cleanUserText = (input.user_text || '').trim().slice(0, 1500);
+  if (!cleanUserText) {
+    throw new Error('请先输入或说出你的英文句子');
+  }
+  const userContent = JSON.stringify({
+    domain: input.domain || 'business',
+    situation_zh: (input.situation_zh || '').trim().slice(0, 300),
+    user_text: cleanUserText,
+    framework: input.framework || undefined,
+    target_words: Array.isArray(input.target_words) ? input.target_words.slice(0, 5) : undefined,
+  });
+  const { payload, model } = await callConfiguredChatJson(
+    SPEAKING_COACH_SYSTEM_PROMPT,
+    userContent,
+    'AI 口语语法批改',
+    env,
+    fetchImpl,
+    configPath,
+  );
+  return parseSpeakingCoachPayload(payload, cleanUserText, model);
+}
+
+export async function generateSpeakingDrillsWithApi(
+  input: GenerateSpeakingDrillsInput,
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = fetch,
+  configPath: string = CONFIG_FILE_PATH,
+): Promise<GenerateSpeakingDrillsResult> {
+  const defaultPillar = input.pillar || 'it_gerund_subject';
+  const defaultDomain = input.domain || 'business';
+  const count = Math.max(1, Math.min(5, Number(input.count) || 3));
+  const userContent = JSON.stringify({
+    pillar: defaultPillar,
+    domain: defaultDomain,
+    target_words: Array.isArray(input.target_words) ? input.target_words.slice(0, 5) : [],
+    count,
+  });
+  const { payload, model } = await callConfiguredChatJson(
+    SPEAKING_DRILLS_SYSTEM_PROMPT,
+    userContent,
+    'AI 句骨闯关生成',
+    env,
+    fetchImpl,
+    configPath,
+  );
+  return parseSpeakingDrillsPayload(payload, defaultPillar, defaultDomain, model);
 }

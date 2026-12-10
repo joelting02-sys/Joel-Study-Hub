@@ -512,3 +512,126 @@ export interface ImportSyncPackageInput {
   base64: string;
   mode: SyncMode;
 }
+
+// ==================== B2 句构与口语工坊（Speaking Lab） ====================
+
+export type SpeakingDomain = 'daily' | 'college' | 'business';
+
+export type B2GrammarPillarId =
+  | 'it_gerund_subject'
+  | 'collocation_articles'
+  | 'compact_participle'
+  | 'concession_framing'
+  | 'polite_hedging'
+  | 'clause_causality';
+
+export type SpeakingFrameworkId = 'prep' | 'what_so_what' | 'ack_bridge';
+
+export interface SpeakingChunkDrill {
+  id: string;
+  pillar: B2GrammarPillarId;
+  domain: SpeakingDomain;
+  intent_zh: string;
+  b1_pitfall_en: string;
+  target_chunks: string[];
+  trap_chunks: string[];
+  casual_en: string;
+  business_en: string;
+  pattern_template: string;
+  grammar_tip_zh: string;
+  custom?: boolean;
+}
+
+export interface SpeakingScenarioPrompt {
+  id: string;
+  domain: SpeakingDomain;
+  title_zh: string;
+  situation_zh: string;
+  recommended_framework: SpeakingFrameworkId;
+  starter_slots: string[];
+  grammar_focus_zh: string;
+  sample_b2_en: string;
+}
+
+export interface GrammarFixItem {
+  original: string;
+  fixed: string;
+  reason_zh: string;
+  category: string;
+}
+
+export interface ExtractedB2Pattern {
+  template_en: string;
+  meaning_zh: string;
+  category: string;
+  casual_en: string;
+  business_en: string;
+  grammar_note_zh: string;
+}
+
+export interface SpeakingCoachInput {
+  domain: SpeakingDomain;
+  situation_zh: string;
+  user_text: string;
+  framework?: SpeakingFrameworkId;
+  target_words?: string[];
+}
+
+export interface SpeakingCoachEvaluation {
+  overall_level: string;
+  score: number;
+  summary_zh: string;
+  grammar_fixes: GrammarFixItem[];
+  minimal_fix_en: string;
+  b2_casual_en: string;
+  b2_business_en: string;
+  extracted_pattern: ExtractedB2Pattern;
+  model?: string;
+  evaluated_at: string;
+}
+
+export interface GenerateSpeakingDrillsInput {
+  pillar?: B2GrammarPillarId;
+  domain?: SpeakingDomain;
+  target_words?: string[];
+  count?: number;
+}
+
+export interface GenerateSpeakingDrillsResult {
+  drills: SpeakingChunkDrill[];
+  model?: string;
+}
+
+export type SpeakingPatternStatus = 'learning' | 'mastered';
+
+export interface SpeakingPatternEntry {
+  id: string;
+  template_en: string;
+  meaning_zh: string;
+  category: string;
+  casual_en: string;
+  business_en: string;
+  grammar_note_zh: string;
+  status: SpeakingPatternStatus;
+  practice_count: number;
+  added_at: string;
+  mastered_at: string | null;
+  review: VocabReview;
+}
+
+export interface SpeakingAttemptRecord {
+  id: string;
+  domain: SpeakingDomain;
+  situation_zh: string;
+  user_text: string;
+  duration_seconds?: number;
+  evaluation: SpeakingCoachEvaluation;
+  created_at: string;
+}
+
+export interface SpeakingBankFile {
+  version: 1;
+  patterns: SpeakingPatternEntry[];
+  custom_drills: SpeakingChunkDrill[];
+  history: SpeakingAttemptRecord[];
+}

@@ -782,3 +782,117 @@ pub struct ImportSyncPackageInput {
     pub base64: String,
     pub mode: String,
 }
+
+// ==================== B2 句构与口语工坊（Speaking Lab） ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpeakingCoachInput {
+    pub domain: String,
+    #[serde(default)]
+    pub situation_zh: String,
+    pub user_text: String,
+    #[serde(default)]
+    pub framework: Option<String>,
+    #[serde(default)]
+    pub target_words: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GrammarFixItem {
+    #[serde(default)]
+    pub original: String,
+    #[serde(default)]
+    pub fixed: String,
+    #[serde(default)]
+    pub reason_zh: String,
+    #[serde(default)]
+    pub category: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExtractedB2Pattern {
+    #[serde(default)]
+    pub template_en: String,
+    #[serde(default)]
+    pub meaning_zh: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub casual_en: String,
+    #[serde(default)]
+    pub business_en: String,
+    #[serde(default)]
+    pub grammar_note_zh: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SpeakingCoachEvaluation {
+    #[serde(default)]
+    pub overall_level: String,
+    #[serde(default)]
+    pub score: u32,
+    #[serde(default)]
+    pub summary_zh: String,
+    #[serde(default)]
+    pub grammar_fixes: Vec<GrammarFixItem>,
+    #[serde(default)]
+    pub minimal_fix_en: String,
+    #[serde(default)]
+    pub b2_casual_en: String,
+    #[serde(default)]
+    pub b2_business_en: String,
+    #[serde(default)]
+    pub extracted_pattern: ExtractedB2Pattern,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub evaluated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GenerateSpeakingDrillsInput {
+    #[serde(default)]
+    pub pillar: Option<String>,
+    #[serde(default)]
+    pub domain: Option<String>,
+    #[serde(default)]
+    pub target_words: Option<Vec<String>>,
+    #[serde(default)]
+    pub count: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SpeakingChunkDrillDto {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub pillar: String,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default)]
+    pub intent_zh: String,
+    #[serde(default)]
+    pub b1_pitfall_en: String,
+    #[serde(default)]
+    pub target_chunks: Vec<String>,
+    #[serde(default)]
+    pub trap_chunks: Vec<String>,
+    #[serde(default)]
+    pub casual_en: String,
+    #[serde(default)]
+    pub business_en: String,
+    #[serde(default)]
+    pub pattern_template: String,
+    #[serde(default)]
+    pub grammar_tip_zh: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GenerateSpeakingDrillsResult {
+    #[serde(default)]
+    pub drills: Vec<SpeakingChunkDrillDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}

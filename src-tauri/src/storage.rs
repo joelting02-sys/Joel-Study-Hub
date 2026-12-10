@@ -908,6 +908,34 @@ impl StudyHubStorage {
         atomic_write_file(&path, &text)
     }
 
+    pub fn speaking_bank_path(&self) -> PathBuf {
+        self.data_dir.join("speaking_bank.json")
+    }
+
+    pub fn read_speaking_bank(&self) -> serde_json::Value {
+        let path = self.speaking_bank_path();
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if parsed.is_object() {
+                    return parsed;
+                }
+            }
+        }
+        serde_json::json!({
+            "version": 1,
+            "patterns": [],
+            "custom_drills": [],
+            "history": []
+        })
+    }
+
+    pub fn write_speaking_bank(&self, payload: &serde_json::Value) -> Result<(), String> {
+        let path = self.speaking_bank_path();
+        let text = serde_json::to_string_pretty(payload)
+            .map_err(|e| format!("序列化句构口语库失败: {e}"))?;
+        atomic_write_file(&path, &text)
+    }
+
     pub fn write_vocab_file_public(&mut self, vocab: &VocabFile) -> Result<(), String> {
         self.write_vocab_file(vocab)?;
         self.touch_synced();
@@ -1142,5 +1170,19 @@ mod tests {
         assert_eq!(listed_results[0].duration_seconds, Some(125));
         assert_eq!(listed_results[1].quiz_id, "z-quiz");
         assert_eq!(listed_results[1].duration_seconds, None);
+
+        // Speaking bank read/write round-trip
+        let default_bank = store.read_speaking_bank();
+        assert_eq!(default_bank["version"], 1);
+        assert_eq!(default_bank["patterns"].as_array().unwrap().len(), 0);
+        let bank_payload = serde_json::json!({
+            "version": 1,
+            "patterns": [{ "id": "p1", "template_en": "It's too early to [V].", "status": "learning" }],
+            "custom_drills": [],
+            "history": []
+        });
+        store.write_speaking_bank(&bank_payload).unwrap();
+        let loaded_bank = store.read_speaking_bank();
+        assert_eq!(loaded_bank["patterns"][0]["id"], "p1");
     }
 }

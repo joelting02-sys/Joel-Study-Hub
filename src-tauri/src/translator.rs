@@ -1,9 +1,11 @@
 use crate::dictionary::clean_token;
 use crate::models::{
-    AnalyzePageInput, AnalyzePageResult, FetchModelsInput, FetchModelsResult,
-    GenerateSynonymCardInput, LookupResult, PageAnalysisBlockInput, PageBlockAnalysis,
-    PagePhraseAnnotation, PageWordAnnotation, SaveTranslationConfigInput, SynonymCardSentenceItem,
-    TranslateWordInput, TranslationApiStatus, TranslationProfileSummary, VocabSynonymCardCache,
+    AnalyzePageInput, AnalyzePageResult, ExtractedB2Pattern, FetchModelsInput, FetchModelsResult,
+    GenerateSpeakingDrillsInput, GenerateSpeakingDrillsResult, GenerateSynonymCardInput,
+    GrammarFixItem, LookupResult, PageAnalysisBlockInput, PageBlockAnalysis, PagePhraseAnnotation,
+    PageWordAnnotation, SaveTranslationConfigInput, SpeakingChunkDrillDto,
+    SpeakingCoachEvaluation, SpeakingCoachInput, SynonymCardSentenceItem, TranslateWordInput,
+    TranslationApiStatus, TranslationProfileSummary, VocabSynonymCardCache,
 };
 use crate::storage::atomic_write_file;
 use reqwest::Url;
@@ -2576,6 +2578,539 @@ pub async fn generate_synonym_card_with_api(
     parse_synonym_card_payload(&payload, &clean_word, Some(config.model))
 }
 
+const SPEAKING_COACH_SYSTEM_PROMPT: &str = "CEFR B1→B2 英语口语与语法结构教练（专注解决马来西亚/华语背景学习者常见断层）。给定沟通场景(domain: daily/college/business)、中文情境(situation_zh)、学习者英文原话(user_text)、可选逻辑框架(framework)和目标词(target_words)，完成诊断并给出结构化升级。重点排查：1) 中文无主语直译漏掉形式主语 it 或动名词主语 V-ing；2) 单数可数名词裸奔缺 a/the 及 do/got 万能动词误用；3) \"then we...\" 流水账未压缩成 before/by/instead of + V-ing；4) \"Although/While... but...\" 重复连词；5) 语气过硬缺少 could/would/I'd suggest 缓冲。只返回严格合法单行JSON：{\"overall_level\":\"B1|B1+|B2|B2+\",\"score\":0-100,\"summary_zh\":\"<=45字中文总评(先肯定思路再点最关键结构卡点)\",\"grammar_fixes\":[{\"original\":\"出错片段\",\"fixed\":\"正确改法\",\"reason_zh\":\"<=28字简明原因\",\"category\":\"主语骨架|冠词搭配|动词压缩|从句连接|语域缓冲\"}],\"minimal_fix_en\":\"保留原意仅修语法漏洞的正确英文\",\"b2_casual_en\":\"地道B2日常口语版(1-3句)\",\"b2_business_en\":\"得体B2商务/课堂汇报版(1-3句)\",\"extracted_pattern\":{\"template_en\":\"可复用B2句型骨架如 While [A], [B]\",\"meaning_zh\":\"<=22字中文意图\",\"category\":\"句架分类(4-8字)\",\"casual_en\":\"日常例句\",\"business_en\":\"商务例句\",\"grammar_note_zh\":\"<=28字语法避坑点\"}}";
+
+const SPEAKING_DRILLS_SYSTEM_PROMPT: &str = "CEFR B2 句骨拼装闯关题生成器。根据指定语法靶点(pillar)、场景(domain: daily/college/business)与可选目标生词(target_words)，生成严格 count 道中译英句骨拼装题，专门训练 B1→B2 句子结构化能力。严格要求：1) target_chunks 拆成 4 到 5 个自然语块，按顺序用空格拼接即是一句语法完全正确的地道 B2 英文；2) trap_chunks 提供 2 个典型马来西亚/中式 B1 错法干扰语块（必须与 target_chunks 无任何文本重复）；3) casual_en 和 business_en 分别给出同原意日常版与商务版。只返回严格合法单行JSON：{\"drills\":[{\"pillar\":\"it_gerund_subject|collocation_articles|compact_participle|concession_framing|polite_hedging|clause_causality\",\"domain\":\"daily|college|business\",\"intent_zh\":\"<=26字中文意图\",\"b1_pitfall_en\":\"典型B1错句\",\"target_chunks\":[\"...\",\"...\",\"...\",\"...\"],\"trap_chunks\":[\"...\",\"...\"],\"casual_en\":\"...\",\"business_en\":\"...\",\"pattern_template\":\"...\",\"grammar_tip_zh\":\"<=30字语法点拨\"}]}";
+
+pub fn parse_speaking_coach_payload(
+    payload: &Value,
+    fallback_user_text: &str,
+    model: Option<String>,
+) -> Result<SpeakingCoachEvaluation, String> {
+    let mut obj = extract_json_object_from_payload(payload);
+    if obj.is_none() {
+        if let Some(map) = payload.as_object() {
+            if map.contains_key("minimal_fix_en") || map.contains_key("b2_business_en") {
+                obj = Some(map.clone());
+            }
+        }
+    }
+    let obj = obj.ok_or_else(|| "AI 口语语法批改返回格式无效，无法解析 JSON".to_string())?;
+
+    let overall_level = {
+        let s = pick_str(&obj, &["overall_level", "overallLevel", "cefr_level"]);
+        if s.is_empty() {
+            "B1+".to_string()
+        } else {
+            s
+        }
+    };
+    let score = obj
+        .get("score")
+        .and_then(|v| v.as_f64())
+        .map(|n| n.round().clamp(0.0, 100.0) as u32)
+        .unwrap_or(72);
+    let summary_zh = {
+        let s = pick_str(&obj, &["summary_zh", "summaryZh", "summary"]);
+        if s.is_empty() {
+            "已完成语法与句法结构诊断。".to_string()
+        } else {
+            s
+        }
+    };
+    let minimal_fix_en = {
+        let s = pick_str(&obj, &["minimal_fix_en", "minimalFixEn"]);
+        if s.is_empty() {
+            fallback_user_text.trim().to_string()
+        } else {
+            s
+        }
+    };
+    let b2_casual_en = {
+        let s = pick_str(&obj, &["b2_casual_en", "b2CasualEn"]);
+        if s.is_empty() {
+            minimal_fix_en.clone()
+        } else {
+            s
+        }
+    };
+    let b2_business_en = {
+        let s = pick_str(&obj, &["b2_business_en", "b2BusinessEn"]);
+        if s.is_empty() {
+            b2_casual_en.clone()
+        } else {
+            s
+        }
+    };
+
+    let mut grammar_fixes = Vec::new();
+    if let Some(arr) = obj.get("grammar_fixes").and_then(|v| v.as_array()) {
+        for raw in arr {
+            let Some(map) = raw.as_object() else {
+                continue;
+            };
+            let original = pick_str(map, &["original", "wrong", "before"]);
+            let fixed = pick_str(map, &["fixed", "corrected", "after"]);
+            let reason_zh = pick_str(map, &["reason_zh", "reasonZh", "reason"]);
+            let category = pick_str(map, &["category", "type"]);
+            if fixed.is_empty() && reason_zh.is_empty() {
+                continue;
+            }
+            grammar_fixes.push(GrammarFixItem {
+                original: if original.is_empty() {
+                    "(缺失成分)".to_string()
+                } else {
+                    original
+                },
+                fixed: if fixed.is_empty() {
+                    minimal_fix_en.clone()
+                } else {
+                    fixed
+                },
+                reason_zh: if reason_zh.is_empty() {
+                    "建议按 B2 结构补齐语法成分。".to_string()
+                } else {
+                    reason_zh
+                },
+                category: if category.is_empty() {
+                    "句法结构".to_string()
+                } else {
+                    category
+                },
+            });
+            if grammar_fixes.len() >= 6 {
+                break;
+            }
+        }
+    }
+
+    let pat_map = obj
+        .get("extracted_pattern")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let template_en = {
+        let s = pick_str(&pat_map, &["template_en", "templateEn", "template"]);
+        if s.is_empty() {
+            b2_business_en.clone()
+        } else {
+            s
+        }
+    };
+    let meaning_zh = {
+        let s = pick_str(&pat_map, &["meaning_zh", "meaningZh"]);
+        if s.is_empty() {
+            "B2 核心表达句架".to_string()
+        } else {
+            s
+        }
+    };
+    let category = {
+        let s = pick_str(&pat_map, &["category", "type"]);
+        if s.is_empty() {
+            "B2 句法骨架".to_string()
+        } else {
+            s
+        }
+    };
+    let pat_casual = {
+        let s = pick_str(&pat_map, &["casual_en", "casualEn"]);
+        if s.is_empty() {
+            b2_casual_en.clone()
+        } else {
+            s
+        }
+    };
+    let pat_business = {
+        let s = pick_str(&pat_map, &["business_en", "businessEn"]);
+        if s.is_empty() {
+            b2_business_en.clone()
+        } else {
+            s
+        }
+    };
+    let grammar_note_zh = {
+        let s = pick_str(&pat_map, &["grammar_note_zh", "grammarNoteZh"]);
+        if !s.is_empty() {
+            s
+        } else if let Some(first_fix) = grammar_fixes.first() {
+            first_fix.reason_zh.clone()
+        } else {
+            "注意补齐主语、冠词与介词搭配。".to_string()
+        }
+    };
+
+    Ok(SpeakingCoachEvaluation {
+        overall_level,
+        score,
+        summary_zh,
+        grammar_fixes,
+        minimal_fix_en,
+        b2_casual_en,
+        b2_business_en,
+        extracted_pattern: ExtractedB2Pattern {
+            template_en,
+            meaning_zh,
+            category,
+            casual_en: pat_casual,
+            business_en: pat_business,
+            grammar_note_zh,
+        },
+        model,
+        evaluated_at: chrono::Utc::now().to_rfc3339(),
+    })
+}
+
+pub fn parse_speaking_drills_payload(
+    payload: &Value,
+    default_pillar: &str,
+    default_domain: &str,
+    model: Option<String>,
+) -> Result<GenerateSpeakingDrillsResult, String> {
+    let mut obj = extract_json_object_from_payload(payload);
+    if obj.is_none() {
+        if let Some(map) = payload.as_object() {
+            if map.get("drills").and_then(|v| v.as_array()).is_some() {
+                obj = Some(map.clone());
+            }
+        }
+    }
+    let obj = obj.ok_or_else(|| "AI 句骨闯关题返回格式无效，无法解析 JSON".to_string())?;
+    let raw_drills = obj
+        .get("drills")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "AI 句骨闯关题缺少 drills 数组".to_string())?;
+
+    let valid_pillars = [
+        "it_gerund_subject",
+        "collocation_articles",
+        "compact_participle",
+        "concession_framing",
+        "polite_hedging",
+        "clause_causality",
+    ];
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+
+    let mut drills = Vec::new();
+    for (idx, raw) in raw_drills.iter().enumerate() {
+        let Some(map) = raw.as_object() else {
+            continue;
+        };
+        let intent_zh = pick_str(map, &["intent_zh", "intentZh", "intent"]);
+        let target_chunks: Vec<String> = map
+            .get("target_chunks")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if intent_zh.is_empty() || target_chunks.len() < 3 {
+            continue;
+        }
+
+        let target_keys: BTreeSet<String> =
+            target_chunks.iter().map(|t| t.to_lowercase()).collect();
+        let trap_chunks: Vec<String> = map
+            .get("trap_chunks")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty() && !target_keys.contains(&s.to_lowercase()))
+                    .take(3)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let raw_pillar = pick_str(map, &["pillar"]);
+        let pillar = if valid_pillars.contains(&raw_pillar.as_str()) {
+            raw_pillar
+        } else {
+            default_pillar.to_string()
+        };
+        let raw_domain = pick_str(map, &["domain"]);
+        let domain = match raw_domain.as_str() {
+            "daily" | "college" | "business" => raw_domain,
+            _ => default_domain.to_string(),
+        };
+        let joined = target_chunks.join(" ");
+        let casual_en = {
+            let s = pick_str(map, &["casual_en", "casualEn"]);
+            if s.is_empty() {
+                joined.clone()
+            } else {
+                s
+            }
+        };
+        let business_en = {
+            let s = pick_str(map, &["business_en", "businessEn"]);
+            if s.is_empty() {
+                joined.clone()
+            } else {
+                s
+            }
+        };
+        let pattern_template = {
+            let s = pick_str(map, &["pattern_template", "patternTemplate"]);
+            if s.is_empty() {
+                joined
+            } else {
+                s
+            }
+        };
+        let grammar_tip_zh = {
+            let s = pick_str(map, &["grammar_tip_zh", "grammarTipZh"]);
+            if s.is_empty() {
+                "注意 B2 主干与语块连接。".to_string()
+            } else {
+                s
+            }
+        };
+
+        drills.push(SpeakingChunkDrillDto {
+            id: format!("ai-drill-{now_ms}-{}", idx + 1),
+            pillar,
+            domain,
+            intent_zh,
+            b1_pitfall_en: pick_str(map, &["b1_pitfall_en", "b1PitfallEn"]),
+            target_chunks,
+            trap_chunks,
+            casual_en,
+            business_en,
+            pattern_template,
+            grammar_tip_zh,
+            custom: Some(true),
+        });
+    }
+
+    if drills.is_empty() {
+        return Err("AI 未生成有效的句骨闯关题，请重试".to_string());
+    }
+
+    Ok(GenerateSpeakingDrillsResult { drills, model })
+}
+
+async fn call_configured_chat_json(
+    config_path: &Path,
+    data_dir: Option<&Path>,
+    system_prompt: &str,
+    user_payload: String,
+    error_label: &str,
+) -> Result<(Value, String), String> {
+    let (config_opt, status) = resolve_config(config_path, data_dir);
+    let config = config_opt
+        .filter(|c| !c.model.is_empty())
+        .ok_or_else(|| {
+            status.error.unwrap_or_else(|| {
+                "尚未完成翻译模型配置，请在「设置 → 翻译模型」填写 Base URL、API Key 并选择模型"
+                    .to_string()
+            })
+        })?;
+
+    if is_dedicated_translation_model(&config.model) {
+        return Err(format!(
+            "当前为纯直译模型，不支持{error_label}；请在设置改选通用对话模型（如 deepseek-v4.1-flash）"
+        ));
+    }
+
+    let client = shared_http_client()?;
+    let chat_url = build_api_url(&config.base_url, "chat/completions");
+    let reasoning_effort =
+        resolve_reasoning_effort(&config.model, config.reasoning_effort.as_deref());
+
+    let build_chat_body =
+        |with_temperature: bool, with_reasoning_control: bool, max_tokens_override: Option<u32>| -> Value {
+            let mut obj = serde_json::Map::new();
+            obj.insert("model".to_string(), json!(config.model));
+            if with_temperature {
+                obj.insert("temperature".to_string(), json!(0.25));
+            }
+            obj.insert(
+                "messages".to_string(),
+                json!([
+                    { "role": "system", "content": system_prompt },
+                    { "role": "user", "content": user_payload }
+                ]),
+            );
+            let default_limit = if with_reasoning_control
+                && matches!(reasoning_effort, Some(e) if e != "none")
+            {
+                2800
+            } else {
+                2000
+            };
+            if with_reasoning_control {
+                if let Some(effort) = reasoning_effort {
+                    obj.insert("reasoning_effort".to_string(), json!(effort));
+                }
+            }
+            obj.insert(
+                "max_tokens".to_string(),
+                json!(max_tokens_override.unwrap_or(default_limit)),
+            );
+            Value::Object(obj)
+        };
+
+    let send_chat = |body: Value| {
+        let mut req = client
+            .post(&chat_url)
+            .timeout(Duration::from_secs(55))
+            .header("Content-Type", "application/json")
+            .json(&body);
+        if !config.api_key.is_empty() {
+            req = req.header("Authorization", format!("Bearer {}", config.api_key));
+        }
+        req.send()
+    };
+
+    let mut use_temperature = supports_custom_temperature(&config.model);
+    let mut use_reasoning_control = reasoning_effort.is_some();
+    let resp = send_chat(build_chat_body(use_temperature, use_reasoning_control, None))
+        .await
+        .map_err(|e| format!("调用{error_label}接口失败: {e}"))?;
+
+    let mut status_code = resp.status();
+    let mut raw_text = resp
+        .text()
+        .await
+        .map_err(|e| format!("读取{error_label}响应失败: {e}"))?;
+
+    if !status_code.is_success()
+        && matches!(status_code.as_u16(), 400 | 422)
+        && (use_temperature || use_reasoning_control)
+    {
+        let err_lower = raw_text.to_lowercase();
+        let mentions_temp = err_lower.contains("temperature");
+        let mentions_effort = err_lower.contains("reasoning") || err_lower.contains("effort");
+        if mentions_temp {
+            use_temperature = false;
+        }
+        if mentions_effort {
+            use_reasoning_control = false;
+        }
+        if !mentions_temp && !mentions_effort {
+            use_temperature = false;
+            use_reasoning_control = false;
+        }
+        let retry_resp = send_chat(build_chat_body(use_temperature, use_reasoning_control, None))
+            .await
+            .map_err(|e| format!("调用{error_label}接口失败: {e}"))?;
+        status_code = retry_resp.status();
+        raw_text = retry_resp
+            .text()
+            .await
+            .map_err(|e| format!("读取{error_label}响应失败: {e}"))?;
+    }
+
+    if !status_code.is_success() {
+        let snippet: String = raw_text.chars().take(240).collect();
+        return Err(format!(
+            "{error_label}接口返回 HTTP {}: {}",
+            status_code.as_u16(),
+            snippet
+        ));
+    }
+
+    let payload = serde_json::from_str::<Value>(&raw_text).unwrap_or(Value::String(raw_text));
+    if is_chat_response_incomplete(&payload) {
+        if let Ok(mut retry_resp) =
+            send_chat(build_chat_body(use_temperature, use_reasoning_control, Some(3400))).await
+        {
+            if !retry_resp.status().is_success()
+                && (use_temperature || use_reasoning_control)
+                && matches!(retry_resp.status().as_u16(), 400 | 422)
+            {
+                if let Ok(fallback_retry) = send_chat(build_chat_body(false, false, Some(3400))).await {
+                    retry_resp = fallback_retry;
+                }
+            }
+            if retry_resp.status().is_success() {
+                let retry_raw = retry_resp.text().await.unwrap_or_default();
+                let retry_payload =
+                    serde_json::from_str::<Value>(&retry_raw).unwrap_or(Value::String(retry_raw));
+                return Ok((retry_payload, config.model));
+            }
+        }
+    }
+
+    Ok((payload, config.model))
+}
+
+pub async fn coach_speaking_with_api(
+    config_path: &Path,
+    data_dir: Option<&Path>,
+    input: SpeakingCoachInput,
+) -> Result<SpeakingCoachEvaluation, String> {
+    let clean_text: String = input.user_text.trim().chars().take(1500).collect();
+    if clean_text.is_empty() {
+        return Err("请先输入或说出你的英文句子".to_string());
+    }
+    let user_payload = json!({
+        "domain": if input.domain.trim().is_empty() { "business" } else { input.domain.trim() },
+        "situation_zh": input.situation_zh.trim().chars().take(300).collect::<String>(),
+        "user_text": clean_text,
+        "framework": input.framework,
+        "target_words": input.target_words.unwrap_or_default().into_iter().take(5).collect::<Vec<_>>(),
+    })
+    .to_string();
+
+    let (payload, model) = call_configured_chat_json(
+        config_path,
+        data_dir,
+        SPEAKING_COACH_SYSTEM_PROMPT,
+        user_payload,
+        "AI 口语语法批改",
+    )
+    .await?;
+    parse_speaking_coach_payload(&payload, &clean_text, Some(model))
+}
+
+pub async fn generate_speaking_drills_with_api(
+    config_path: &Path,
+    data_dir: Option<&Path>,
+    input: GenerateSpeakingDrillsInput,
+) -> Result<GenerateSpeakingDrillsResult, String> {
+    let default_pillar = input
+        .pillar
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("it_gerund_subject")
+        .to_string();
+    let default_domain = input
+        .domain
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("business")
+        .to_string();
+    let count = input.count.unwrap_or(3).clamp(1, 5);
+
+    let user_payload = json!({
+        "pillar": default_pillar,
+        "domain": default_domain,
+        "target_words": input.target_words.unwrap_or_default().into_iter().take(5).collect::<Vec<_>>(),
+        "count": count,
+    })
+    .to_string();
+
+    let (payload, model) = call_configured_chat_json(
+        config_path,
+        data_dir,
+        SPEAKING_DRILLS_SYSTEM_PROMPT,
+        user_payload,
+        "AI 句骨闯关生成",
+    )
+    .await?;
+    parse_speaking_drills_payload(&payload, &default_pillar, &default_domain, Some(model))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2890,5 +3425,47 @@ mod tests {
         assert_eq!(parsed.items[1].word, "alleviate");
         assert_eq!(parsed.items[1].is_target, Some(false));
         assert_eq!(parsed.items[2].word, "ease");
+    }
+
+    #[test]
+    fn parses_speaking_coach_and_drills_payloads() {
+        let coach_payload = json!({
+            "choices": [{
+                "message": {
+                    "content": "{\"overall_level\":\"B1+\",\"score\":74,\"summary_zh\":\"逻辑清晰，但漏了形式主语和冠词。\",\"grammar_fixes\":[{\"original\":\"and is too early\",\"fixed\":\"and it's too early\",\"reason_zh\":\"不可省略形式主语 it\",\"category\":\"主语骨架\"}],\"minimal_fix_en\":\"Currently, the data is not enough, and it's too early to make a decision.\",\"b2_casual_en\":\"We don't have enough data yet, so it's too early to make a call.\",\"b2_business_en\":\"Right now, the data isn't sufficient to draw a firm conclusion.\",\"extracted_pattern\":{\"template_en\":\"It's too early to [V] before [V-ing].\",\"meaning_zh\":\"在……之前下结论太早\",\"category\":\"形式主语\",\"casual_en\":\"It's too early to decide.\",\"business_en\":\"It's premature to commit.\",\"grammar_note_zh\":\"before 后接 V-ing\"}}"
+                }
+            }]
+        });
+        let eval = parse_speaking_coach_payload(
+            &coach_payload,
+            "Currently, data not enough",
+            Some("deepseek-chat".to_string()),
+        )
+        .unwrap();
+        assert_eq!(eval.overall_level, "B1+");
+        assert_eq!(eval.score, 74);
+        assert_eq!(eval.grammar_fixes.len(), 1);
+        assert_eq!(eval.grammar_fixes[0].fixed, "and it's too early");
+        assert_eq!(
+            eval.extracted_pattern.template_en,
+            "It's too early to [V] before [V-ing]."
+        );
+
+        let drills_payload = json!({
+            "choices": [{
+                "message": {
+                    "content": "{\"drills\":[{\"pillar\":\"it_gerund_subject\",\"domain\":\"business\",\"intent_zh\":\"现在下结论太早了\",\"b1_pitfall_en\":\"Is too early\",\"target_chunks\":[\"Right now,\",\"it's too early\",\"to draw\",\"a firm conclusion.\"],\"trap_chunks\":[\"is too early\",\"to draw\",\"to do decision\"],\"casual_en\":\"Too early to call.\",\"business_en\":\"Right now, it's too early to draw a firm conclusion.\",\"pattern_template\":\"It's too early to [V].\",\"grammar_tip_zh\":\"别漏掉 it\"}]}"
+                }
+            }]
+        });
+        let drills_res = parse_speaking_drills_payload(
+            &drills_payload,
+            "it_gerund_subject",
+            "business",
+            Some("deepseek-chat".to_string()),
+        )
+        .unwrap();
+        assert_eq!(drills_res.drills.len(), 1);
+        assert_eq!(drills_res.drills[0].trap_chunks, vec!["is too early", "to do decision"]);
     }
 }

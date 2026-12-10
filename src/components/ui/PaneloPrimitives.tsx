@@ -6,6 +6,7 @@ import {
   ClipboardCheck,
   Layers,
   Library,
+  MessageSquareQuote,
   Moon,
   Search,
   Settings,
@@ -313,7 +314,7 @@ export function PaneloCommandPalette({
   flashcards: FlashcardDeckFile[];
   words: VocabEntry[];
   theme: 'light' | 'dark';
-  onSelectTab: (tab: 'quiz' | 'flashcards' | 'vocab' | 'review' | 'settings') => void;
+  onSelectTab: (tab: 'quiz' | 'flashcards' | 'speaking' | 'vocab' | 'review' | 'settings') => void;
   onSelectQuiz: (quizId: string) => void;
   onSelectFlashcardDeck: (deckId: string) => void;
   onOpenSync: () => void;
@@ -348,6 +349,14 @@ export function PaneloCommandPalette({
         subtitle: `共 ${flashcards.length} 套闪卡`,
         icon: <BookOpen className="h-4 w-4" />,
         onSelect: () => onSelectTab('flashcards'),
+      },
+      {
+        id: 'nav-speaking',
+        group: '导航',
+        title: '句构口语（B2 语法与开口工坊）',
+        subtitle: '句骨闯关、AI 语法纠偏与 B2 句架复习',
+        icon: <MessageSquareQuote className="h-4 w-4 text-[#4062e0] dark:text-[#7498ff]" />,
+        onSelect: () => onSelectTab('speaking'),
       },
       {
         id: 'nav-vocab',

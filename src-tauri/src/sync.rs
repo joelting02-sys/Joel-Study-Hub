@@ -56,6 +56,8 @@ pub struct SyncBundle {
     pub translation_cache: Value,
     pub page_analysis_cache: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaking_bank: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub translation_config: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferences: Option<Value>,
@@ -425,6 +427,7 @@ pub fn build_local_bundle(
     let quiz_progress = storage.read_quiz_progress();
     let translation_cache = storage.read_translation_cache();
     let page_analysis_cache = storage.read_page_analysis_cache();
+    let speaking_bank = Some(storage.read_speaking_bank());
     let translation_config = if include_translation_config {
         export_translation_config_value(storage.config_path())
     } else {
@@ -446,6 +449,7 @@ pub fn build_local_bundle(
         quiz_progress,
         translation_cache,
         page_analysis_cache,
+        speaking_bank,
         translation_config,
         preferences,
         sync_peer_hint,
@@ -454,6 +458,141 @@ pub fn build_local_bundle(
 
 fn entry_richness_score(val: &Value) -> usize {
     serde_json::to_string(val).map(|s| s.len()).unwrap_or(0)
+}
+
+fn normalize_speaking_key(raw: &str) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+pub fn merge_speaking_bank_values(local: &Value, remote: &Value) -> Value {
+    let mut pattern_order: Vec<String> = Vec::new();
+    let mut pattern_map: HashMap<String, Value> = HashMap::new();
+
+    for source in [local, remote] {
+        if let Some(arr) = source.get("patterns").and_then(|v| v.as_array()) {
+            for item in arr {
+                let Some(obj) = item.as_object() else {
+                    continue;
+                };
+                let tpl = obj
+                    .get("template_en")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let id = obj.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let key = if !tpl.is_empty() {
+                    normalize_speaking_key(tpl)
+                } else if !id.is_empty() {
+                    id.to_string()
+                } else {
+                    continue;
+                };
+
+                if let Some(prev) = pattern_map.get(&key).and_then(|v| v.as_object()) {
+                    let mut merged = prev.clone();
+                    let prev_count = prev.get("practice_count").and_then(|v| v.as_u64()).unwrap_or(1);
+                    let next_count = obj.get("practice_count").and_then(|v| v.as_u64()).unwrap_or(1);
+                    merged.insert("practice_count".to_string(), json!(prev_count.max(next_count)));
+
+                    let prev_status = prev.get("status").and_then(|v| v.as_str()).unwrap_or("learning");
+                    let next_status = obj.get("status").and_then(|v| v.as_str()).unwrap_or("learning");
+                    if prev_status == "mastered" || next_status == "mastered" {
+                        merged.insert("status".to_string(), json!("mastered"));
+                        if merged
+                            .get("mastered_at")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .is_empty()
+                        {
+                            if let Some(m_at) = obj.get("mastered_at").cloned() {
+                                merged.insert("mastered_at".to_string(), m_at);
+                            }
+                        }
+                    }
+
+                    let prev_next = prev
+                        .get("review")
+                        .and_then(|r| r.get("next_review"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let next_next = obj
+                        .get("review")
+                        .and_then(|r| r.get("next_review"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if next_next > prev_next {
+                        if let Some(rev) = obj.get("review").cloned() {
+                            merged.insert("review".to_string(), rev);
+                        }
+                    }
+                    pattern_map.insert(key, Value::Object(merged));
+                } else {
+                    pattern_order.push(key.clone());
+                    pattern_map.insert(key, item.clone());
+                }
+            }
+        }
+    }
+
+    let mut drill_order: Vec<String> = Vec::new();
+    let mut drill_map: HashMap<String, Value> = HashMap::new();
+    for source in [local, remote] {
+        if let Some(arr) = source.get("custom_drills").and_then(|v| v.as_array()) {
+            for item in arr {
+                let Some(obj) = item.as_object() else {
+                    continue;
+                };
+                let intent = obj
+                    .get("intent_zh")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let id = obj.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let key = if !intent.is_empty() {
+                    normalize_speaking_key(intent)
+                } else if !id.is_empty() {
+                    id.to_string()
+                } else {
+                    continue;
+                };
+                if !drill_map.contains_key(&key) {
+                    drill_order.push(key.clone());
+                    drill_map.insert(key, item.clone());
+                }
+            }
+        }
+    }
+
+    let mut history_map: HashMap<String, Value> = HashMap::new();
+    for source in [local, remote] {
+        if let Some(arr) = source.get("history").and_then(|v| v.as_array()) {
+            for item in arr {
+                let Some(id) = item.get("id").and_then(|v| v.as_str()).map(str::trim) else {
+                    continue;
+                };
+                if !id.is_empty() && !history_map.contains_key(id) {
+                    history_map.insert(id.to_string(), item.clone());
+                }
+            }
+        }
+    }
+    let mut history: Vec<Value> = history_map.into_values().collect();
+    history.sort_by(|a, b| {
+        let ca = a.get("created_at").and_then(|v| v.as_str()).unwrap_or("");
+        let cb = b.get("created_at").and_then(|v| v.as_str()).unwrap_or("");
+        cb.cmp(ca)
+    });
+    history.truncate(50);
+
+    json!({
+        "version": 1,
+        "patterns": pattern_order.into_iter().filter_map(|k| pattern_map.remove(&k)).collect::<Vec<_>>(),
+        "custom_drills": drill_order.into_iter().filter_map(|k| drill_map.remove(&k)).take(80).collect::<Vec<_>>(),
+        "history": history,
+    })
 }
 
 fn merge_single_vocab_entry(local: &VocabEntry, remote: &VocabEntry) -> VocabEntry {
@@ -866,6 +1005,17 @@ pub fn apply_sync_bundle(
     };
     stats.page_analysis_entries = count_entries(&next_page_cache);
     storage.write_page_analysis_cache(&next_page_cache)?;
+
+    // 8.5. Speaking bank
+    if let Some(remote_speaking) = &bundle.speaking_bank {
+        let next_speaking = if overwrite {
+            remote_speaking.clone()
+        } else {
+            let local_speaking = storage.read_speaking_bank();
+            merge_speaking_bank_values(&local_speaking, remote_speaking)
+        };
+        storage.write_speaking_bank(&next_speaking)?;
+    }
 
     // 9. Optional AI translation API config
     if apply_translation_config {
@@ -2719,5 +2869,47 @@ mod tests {
             .expect("synonym_card should be preserved across newer remote ai_cache");
         assert_eq!(merged_card.items.len(), 2);
         assert_eq!(merged_card.shared_meaning_zh, "缓解、减轻");
+    }
+
+    #[test]
+    fn merge_speaking_bank_values_deduplicates_patterns_and_keeps_mastered() {
+        let local = json!({
+            "version": 1,
+            "patterns": [
+                {
+                    "id": "p1",
+                    "template_en": "It's too early to [draw a conclusion].",
+                    "status": "learning",
+                    "practice_count": 1,
+                    "review": { "next_review": "2026-12-11", "interval_days": 1 }
+                }
+            ],
+            "custom_drills": [],
+            "history": [{ "id": "h1", "created_at": "2026-12-11T01:00:00Z", "user_text": "hello" }]
+        });
+        let remote = json!({
+            "version": 1,
+            "patterns": [
+                {
+                    "id": "p2",
+                    "template_en": "It's too early to [draw a conclusion].",
+                    "status": "mastered",
+                    "practice_count": 4,
+                    "mastered_at": "2026-12-11T02:00:00Z",
+                    "review": { "next_review": "2026-12-26", "interval_days": 15 }
+                }
+            ],
+            "custom_drills": [{ "id": "d1", "intent_zh": "测试意图" }],
+            "history": [{ "id": "h2", "created_at": "2026-12-11T03:00:00Z", "user_text": "world" }]
+        });
+
+        let merged = merge_speaking_bank_values(&local, &remote);
+        let patterns = merged["patterns"].as_array().unwrap();
+        assert_eq!(patterns.len(), 1);
+        assert_eq!(patterns[0]["status"], "mastered");
+        assert_eq!(patterns[0]["practice_count"], 4);
+        assert_eq!(merged["custom_drills"].as_array().unwrap().len(), 1);
+        assert_eq!(merged["history"].as_array().unwrap().len(), 2);
+        assert_eq!(merged["history"][0]["id"], "h2");
     }
 }
