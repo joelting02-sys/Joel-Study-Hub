@@ -1187,6 +1187,7 @@ pub async fn sync_with_peer_impl(
                 quiz_progress: json!({ "version": 1, "entries": {} }),
                 translation_cache: json!({ "version": 4, "entries": {} }),
                 page_analysis_cache: json!({ "version": 1, "entries": {} }),
+                speaking_bank: None,
                 translation_config: None,
                 preferences: input.preferences_json.clone(),
                 sync_peer_hint: None,
