@@ -918,6 +918,89 @@ function extractTextFromResponsesApi(record: Record<string, unknown>): string {
 /**
  * 解析翻译模型返回内容（兼容 OpenAI /chat/completions、豆包翻译 /responses 与纯文本）
  */
+function isMorphologicalInflection(surface: string, lemma: string): boolean {
+  const s = (surface || '')
+    .trim()
+    .replace(/^[^a-zA-Z0-9']+|[^a-zA-Z0-9']+$/g, '')
+    .toLowerCase();
+  const w = (lemma || '')
+    .trim()
+    .replace(/^[^a-zA-Z0-9']+|[^a-zA-Z0-9']+$/g, '')
+    .toLowerCase();
+  if (!s || !w || s === w || s.includes(' ') || w.includes(' ')) {
+    return false;
+  }
+
+  if (
+    s === `${w}s` ||
+    s === `${w}es` ||
+    s === `${w}'s` ||
+    s === `${w}s'` ||
+    s === `${w}d` ||
+    s === `${w}ed` ||
+    s === `${w}ing` ||
+    s === `${w}r` ||
+    s === `${w}er` ||
+    s === `${w}st` ||
+    s === `${w}est`
+  ) {
+    return true;
+  }
+
+  if (w.endsWith('e') && w.length >= 3) {
+    const stem = w.slice(0, -1);
+    if (
+      s === `${stem}ing` ||
+      s === `${stem}ed` ||
+      s === `${stem}er` ||
+      s === `${stem}est`
+    ) {
+      return true;
+    }
+  }
+
+  if (w.endsWith('y') && w.length >= 2) {
+    const stem = w.slice(0, -1);
+    if (
+      s === `${stem}ies` ||
+      s === `${stem}ied` ||
+      s === `${stem}ier` ||
+      s === `${stem}iest`
+    ) {
+      return true;
+    }
+  }
+
+  if (w.endsWith('ie') && w.length >= 3 && s === `${w.slice(0, -2)}ying`) {
+    return true;
+  }
+
+  if (
+    (w.endsWith('f') && w.length >= 2 && s === `${w.slice(0, -1)}ves`) ||
+    (w.endsWith('fe') && w.length >= 3 && s === `${w.slice(0, -2)}ves`)
+  ) {
+    return true;
+  }
+
+  if (w.endsWith('ic') && (s === `${w}ked` || s === `${w}king`)) {
+    return true;
+  }
+
+  if (w.length >= 3 && /[bcdfghjklmnpqrstvwxz]$/.test(w)) {
+    const last = w[w.length - 1];
+    if (
+      s === `${w}${last}ed` ||
+      s === `${w}${last}ing` ||
+      s === `${w}${last}er` ||
+      s === `${w}${last}est`
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export function parseModelTranslationPayload(
   rawPayload: unknown,
   fallbackSurface: string,
@@ -977,7 +1060,10 @@ export function parseModelTranslationPayload(
       'typoFrom',
       'original_typo',
     ]);
-    if (correctedFrom.toLowerCase() === word.toLowerCase()) {
+    if (
+      correctedFrom.toLowerCase() === word.toLowerCase() ||
+      isMorphologicalInflection(correctedFrom, word)
+    ) {
       correctedFrom = '';
     }
     phonetic = pickString(obj, ['phonetic', 'ipa']).replace(/^\/+|\/+$/g, '');
@@ -1278,7 +1364,7 @@ export async function translateWordWithApi(
         {
           role: 'system',
           content:
-            '英汉学习词典。先检查拼写：若拼错在word纠错并在corrected_from填原错词，无错留空。若用户提供原句(句:)，example_en留空，context_zh必须给出该原句的完整自然中文翻译。若未提供原句，在example_en生成1句简洁英文例句(<=15词)并在context_zh给出该例句的完整中文翻译。只返回完整合法单行JSON：{"word":"正确词原形或短语","corrected_from":"","phonetic":"音标(无斜杠)","pos":"词性","example_en":"","context_zh":"原句或例句的完整中文翻译","meaning_zh":"2-3个最常用核心中文义项，；分隔","plain_zh":"<=15字超直白口语大白话，像朋友聊天一样秒懂，禁止写\'指……的过程/一种……的行为\'等词典腔","alternatives":["2个直观中文说法(必填)"],"synonyms":["2个常用英文同义词或近义短语(必填，短语给近义短语如 warehouse staff)"]}',
+            '英汉学习词典。先检查拼写：仅在明显拼写错误时在word纠错并在corrected_from填原错词；正常的复数/三单/时态/分词/比较级等词形变化（如uses/used/using/companies/went）不是拼写错误，corrected_from必须留空。若用户提供原句(句:)，example_en留空，context_zh必须给出该原句的完整自然中文翻译。若未提供原句，在example_en生成1句简洁英文例句(<=15词)并在context_zh给出该例句的完整中文翻译。只返回完整合法单行JSON：{"word":"正确词原形或短语","corrected_from":"","phonetic":"音标(无斜杠)","pos":"词性","example_en":"","context_zh":"原句或例句的完整中文翻译","meaning_zh":"2-3个最常用核心中文义项，；分隔","plain_zh":"<=15字超直白口语大白话，像朋友聊天一样秒懂，禁止写\'指……的过程/一种……的行为\'等词典腔","alternatives":["2个直观中文说法(必填)"],"synonyms":["2个常用英文同义词或近义短语(必填，短语给近义短语如 warehouse staff)"]}',
         },
         {
           role: 'user',

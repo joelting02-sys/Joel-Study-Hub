@@ -418,11 +418,6 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
                   </>
                 )}
               </div>
-              {result.correctedFrom && (
-                <p className="mt-1.5 inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
-                  已纠错：{result.correctedFrom} → {result.word}
-                </p>
-              )}
             </>
           )}
         </div>

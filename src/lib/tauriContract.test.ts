@@ -337,6 +337,11 @@ test('Android QR scanner and LAN sync contracts avoid crashing barcode plugin an
     'utf-8',
   );
   assert.match(reviewViewTsx, /data-testid="synonym-review-card"/);
+  const popoverSrc = fs.readFileSync(
+    path.join(rootDir, 'src', 'components', 'WordLookupPopover.tsx'),
+    'utf-8',
+  );
+  assert.doesNotMatch(popoverSrc, /已纠错/);
   assert.match(syncRs, /chosen_syn_card/);
   assert.match(releaseYml, /icon assets\/icon-manifest\.json/);
   assert.match(releaseYml, /--ks-pass "env:KEYSTORE_PW"/);

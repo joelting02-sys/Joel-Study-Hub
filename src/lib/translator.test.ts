@@ -581,6 +581,32 @@ test('parseModelTranslationPayload extracts context_zh, correctedFrom, plain_zh,
     'margin',
   );
   assert.equal(noSelfCorrection.correctedFrom, undefined);
+
+  for (const [surface, lemma] of [
+    ['uses', 'use'],
+    ['using', 'use'],
+    ['studies', 'study'],
+    ['running', 'run'],
+  ] as const) {
+    const inflected = parseModelTranslationPayload(
+      {
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                word: lemma,
+                corrected_from: surface,
+                meaning_zh: '释义',
+              }),
+            },
+          },
+        ],
+      },
+      surface,
+    );
+    assert.equal(inflected.correctedFrom, undefined);
+    assert.equal(inflected.lemmaNote, `${surface} → ${lemma}`);
+  }
 });
 
 test('pickFastReasoningEffort disables reasoning for DeepSeek Flash and retries on 400 fallback', async () => {

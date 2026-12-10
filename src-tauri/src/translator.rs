@@ -1091,6 +1091,103 @@ fn extract_text_from_responses_api(map: &serde_json::Map<String, Value>) -> Stri
     String::new()
 }
 
+fn is_morphological_inflection(surface: &str, lemma: &str) -> bool {
+    let trim_token = |raw: &str| -> String {
+        raw.trim()
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '\'')
+            .to_ascii_lowercase()
+    };
+    let s = trim_token(surface);
+    let w = trim_token(lemma);
+    if s.is_empty() || w.is_empty() || s == w || s.contains(' ') || w.contains(' ') {
+        return false;
+    }
+
+    if s == format!("{w}s")
+        || s == format!("{w}es")
+        || s == format!("{w}'s")
+        || s == format!("{w}s'")
+        || s == format!("{w}d")
+        || s == format!("{w}ed")
+        || s == format!("{w}ing")
+        || s == format!("{w}r")
+        || s == format!("{w}er")
+        || s == format!("{w}st")
+        || s == format!("{w}est")
+    {
+        return true;
+    }
+
+    if w.len() >= 3 {
+        if let Some(stem) = w.strip_suffix('e') {
+            if s == format!("{stem}ing")
+                || s == format!("{stem}ed")
+                || s == format!("{stem}er")
+                || s == format!("{stem}est")
+            {
+                return true;
+            }
+        }
+    }
+
+    if w.len() >= 2 {
+        if let Some(stem) = w.strip_suffix('y') {
+            if s == format!("{stem}ies")
+                || s == format!("{stem}ied")
+                || s == format!("{stem}ier")
+                || s == format!("{stem}iest")
+            {
+                return true;
+            }
+        }
+    }
+
+    if w.len() >= 3 {
+        if let Some(stem) = w.strip_suffix("ie") {
+            if s == format!("{stem}ying") {
+                return true;
+            }
+        }
+    }
+
+    if w.len() >= 2 {
+        if let Some(stem) = w.strip_suffix('f') {
+            if s == format!("{stem}ves") {
+                return true;
+            }
+        }
+    }
+
+    if w.len() >= 3 {
+        if let Some(stem) = w.strip_suffix("fe") {
+            if s == format!("{stem}ves") {
+                return true;
+            }
+        }
+    }
+
+    if w.ends_with("ic") && (s == format!("{w}ked") || s == format!("{w}king")) {
+        return true;
+    }
+
+    if w.len() >= 3 {
+        if let Some(last) = w.chars().last() {
+            if matches!(
+                last,
+                'b' | 'c' | 'd' | 'f' | 'g' | 'h' | 'j' | 'k' | 'l' | 'm' | 'n' | 'p' | 'q' | 'r' | 's' | 't' | 'v' | 'w' | 'x' | 'z'
+            ) && (s == format!("{w}{last}ed")
+                || s == format!("{w}{last}ing")
+                || s == format!("{w}{last}er")
+                || s == format!("{w}{last}est"))
+            {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
 pub fn parse_translation_payload(
     payload: &Value,
     fallback_surface: &str,
@@ -1165,7 +1262,9 @@ pub fn parse_translation_payload(
                 "original_typo",
             ],
         );
-        if corrected_from.eq_ignore_ascii_case(&word) {
+        if corrected_from.eq_ignore_ascii_case(&word)
+            || is_morphological_inflection(&corrected_from, &word)
+        {
             corrected_from.clear();
         }
         phonetic = pick_str(&map, &["phonetic", "ipa"])
@@ -1491,7 +1590,7 @@ pub async fn translate_word_with_api(
                 json!([
                     {
                         "role": "system",
-                        "content": "英汉学习词典。先检查拼写：若拼错在word纠错并在corrected_from填原错词，无错留空。若用户提供原句(句:)，example_en留空，context_zh必须给出该原句的完整自然中文翻译。若未提供原句，在example_en生成1句简洁英文例句(<=15词)并在context_zh给出该例句的完整中文翻译。只返回完整合法单行JSON：{\"word\":\"正确词原形或短语\",\"corrected_from\":\"\",\"phonetic\":\"音标(无斜杠)\",\"pos\":\"词性\",\"example_en\":\"\",\"context_zh\":\"原句或例句的完整中文翻译\",\"meaning_zh\":\"2-3个最常用核心中文义项，；分隔\",\"plain_zh\":\"<=15字超直白口语大白话，像朋友聊天一样秒懂，禁止写'指……的过程/一种……的行为'等词典腔\",\"alternatives\":[\"2个直观中文说法(必填)\"],\"synonyms\":[\"2个常用英文同义词或近义短语(必填，短语给近义短语如 warehouse staff)\"]}"
+                        "content": "英汉学习词典。先检查拼写：仅在明显拼写错误时在word纠错并在corrected_from填原错词；正常的复数/三单/时态/分词/比较级等词形变化（如uses/used/using/companies/went）不是拼写错误，corrected_from必须留空。若用户提供原句(句:)，example_en留空，context_zh必须给出该原句的完整自然中文翻译。若未提供原句，在example_en生成1句简洁英文例句(<=15词)并在context_zh给出该例句的完整中文翻译。只返回完整合法单行JSON：{\"word\":\"正确词原形或短语\",\"corrected_from\":\"\",\"phonetic\":\"音标(无斜杠)\",\"pos\":\"词性\",\"example_en\":\"\",\"context_zh\":\"原句或例句的完整中文翻译\",\"meaning_zh\":\"2-3个最常用核心中文义项，；分隔\",\"plain_zh\":\"<=15字超直白口语大白话，像朋友聊天一样秒懂，禁止写'指……的过程/一种……的行为'等词典腔\",\"alternatives\":[\"2个直观中文说法(必填)\"],\"synonyms\":[\"2个常用英文同义词或近义短语(必填，短语给近义短语如 warehouse staff)\"]}"
                     },
                     {
                         "role": "user",
@@ -2554,6 +2653,31 @@ mod tests {
         );
         assert_eq!(rich.alternatives, vec!["股东", "利益方", "相关方"]);
         assert_eq!(rich.synonyms, vec!["shareholder", "interested party"]);
+
+        for (surface, lemma) in [
+            ("uses", "use"),
+            ("using", "use"),
+            ("studies", "study"),
+            ("running", "run"),
+        ] {
+            let inflected_resp = json!({
+                "choices": [{
+                    "message": {
+                        "content": json!({
+                            "word": lemma,
+                            "corrected_from": surface,
+                            "meaning_zh": "释义"
+                        }).to_string()
+                    }
+                }]
+            });
+            let inflected = parse_translation_payload(&inflected_resp, surface).unwrap();
+            assert_eq!(inflected.corrected_from, None);
+            assert_eq!(
+                inflected.lemma_note.as_deref(),
+                Some(format!("{surface} → {lemma}").as_str())
+            );
+        }
 
         let salvaged_resp = json!({
             "choices": [{

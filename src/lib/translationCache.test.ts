@@ -156,6 +156,15 @@ test('inferTypoCorrection detects misspelled inputs while skipping valid inflect
   assert.equal(inferTypoCorrection('stakholder', 'stakeholder', false), 'stakholder');
   assert.equal(inferTypoCorrection('stakeholders', 'stakeholder', false), undefined);
   assert.equal(inferTypoCorrection('stakeholder', 'stakeholder', true), undefined);
+  assert.equal(inferTypoCorrection('uses', 'use', false), undefined);
+  assert.equal(inferTypoCorrection('used', 'use', false), undefined);
+  assert.equal(inferTypoCorrection('using', 'use', false), undefined);
+  assert.equal(inferTypoCorrection('companies', 'company', false), undefined);
+  assert.equal(inferTypoCorrection('running', 'run', false), undefined);
+  assert.equal(inferTypoCorrection('stopped', 'stop', false), undefined);
+  assert.equal(inferTypoCorrection('bigger', 'big', false), undefined);
+  assert.equal(inferTypoCorrection('leaves', 'leaf', false), undefined);
+  assert.equal(inferTypoCorrection('lying', 'lie', false), undefined);
 
   const baseNotFound: LookupResult = {
     word: 'stakholder',
@@ -173,12 +182,50 @@ test('inferTypoCorrection detects misspelled inputs while skipping valid inflect
     phonetic: 'ˈsteɪkhəʊldə(r)',
     pos: 'n.',
     meaning_zh: '利益相关者',
+    correctedFrom: 'stakholder',
     source: 'api',
     found: true,
   };
   const merged = mergeLookupEnrichment(baseNotFound, apiCorrected);
   assert.equal(merged.correctedFrom, 'stakholder');
   assert.equal(merged.suggestions, undefined);
+
+  const baseFoundInflection: LookupResult = {
+    word: 'use',
+    surface: 'uses',
+    phonetic: 'juːz',
+    pos: 'v.',
+    meaning_zh: '使用',
+    lemmaNote: 'uses → use',
+    source: 'ecdict',
+    found: true,
+  };
+  const apiFalseCorrection: LookupResult = {
+    word: 'use',
+    surface: 'uses',
+    phonetic: 'juːz',
+    pos: 'v.',
+    meaning_zh: '使用；利用',
+    correctedFrom: 'uses',
+    source: 'api',
+    found: true,
+  };
+  const mergedInflection = mergeLookupEnrichment(baseFoundInflection, apiFalseCorrection);
+  assert.equal(mergedInflection.correctedFrom, undefined);
+  assert.equal(mergedInflection.lemmaNote, 'uses → use');
+
+  const baseMissingInflection: LookupResult = {
+    word: 'uses',
+    surface: 'uses',
+    phonetic: '',
+    pos: '',
+    meaning_zh: '',
+    source: 'not_found',
+    found: false,
+  };
+  const mergedMissingInflection = mergeLookupEnrichment(baseMissingInflection, apiFalseCorrection);
+  assert.equal(mergedMissingInflection.correctedFrom, undefined);
+  assert.equal(mergedMissingInflection.lemmaNote, 'uses → use');
 });
 
 test('deleteByWord purges all entries for a deleted word and vocab ai_cache helpers preserve permanent cache', () => {

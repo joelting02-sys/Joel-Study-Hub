@@ -58,6 +58,87 @@ export function formatPhoneticDisplay(raw?: string): string {
 }
 
 /**
+ * Return true when `surface` is a standard English morphological inflection of `lemma`
+ * (plurals, 3rd-person singular, past/participle forms, comparatives/superlatives, possessives).
+ */
+export function isMorphologicalInflection(surface: string, lemma: string): boolean {
+  const s = (cleanToken(surface) || (surface || '').trim()).toLowerCase();
+  const w = (cleanToken(lemma) || (lemma || '').trim()).toLowerCase();
+  if (!s || !w || s === w || s.includes(' ') || w.includes(' ')) {
+    return false;
+  }
+
+  if (
+    s === `${w}s` ||
+    s === `${w}es` ||
+    s === `${w}'s` ||
+    s === `${w}s'` ||
+    s === `${w}d` ||
+    s === `${w}ed` ||
+    s === `${w}ing` ||
+    s === `${w}r` ||
+    s === `${w}er` ||
+    s === `${w}st` ||
+    s === `${w}est`
+  ) {
+    return true;
+  }
+
+  if (w.endsWith('e') && w.length >= 3) {
+    const stem = w.slice(0, -1);
+    if (
+      s === `${stem}ing` ||
+      s === `${stem}ed` ||
+      s === `${stem}er` ||
+      s === `${stem}est`
+    ) {
+      return true;
+    }
+  }
+
+  if (w.endsWith('y') && w.length >= 2) {
+    const stem = w.slice(0, -1);
+    if (
+      s === `${stem}ies` ||
+      s === `${stem}ied` ||
+      s === `${stem}ier` ||
+      s === `${stem}iest`
+    ) {
+      return true;
+    }
+  }
+
+  if (w.endsWith('ie') && w.length >= 3 && s === `${w.slice(0, -2)}ying`) {
+    return true;
+  }
+
+  if (
+    (w.endsWith('f') && w.length >= 2 && s === `${w.slice(0, -1)}ves`) ||
+    (w.endsWith('fe') && w.length >= 3 && s === `${w.slice(0, -2)}ves`)
+  ) {
+    return true;
+  }
+
+  if (w.endsWith('ic') && (s === `${w}ked` || s === `${w}king`)) {
+    return true;
+  }
+
+  if (w.length >= 3 && /[bcdfghjklmnpqrstvwxz]$/.test(w)) {
+    const last = w[w.length - 1];
+    if (
+      s === `${w}${last}ed` ||
+      s === `${w}${last}ing` ||
+      s === `${w}${last}er` ||
+      s === `${w}${last}est`
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
  * Infer whether an unknown input token was silently spell-corrected by an LLM.
  */
 export function inferTypoCorrection(
@@ -73,17 +154,7 @@ export function inferTypoCorrection(
   if (!sLower || !wLower || sLower === wLower) return undefined;
   if (sLower.includes(' ') || wLower.includes(' ')) return undefined;
 
-  // Skip standard English morphological inflections
-  if (
-    sLower === `${wLower}s` ||
-    sLower === `${wLower}es` ||
-    sLower === `${wLower}ed` ||
-    sLower === `${wLower}ing` ||
-    sLower === `${wLower}er` ||
-    sLower === `${wLower}est` ||
-    (wLower.endsWith('y') &&
-      (sLower === `${wLower.slice(0, -1)}ies` || sLower === `${wLower.slice(0, -1)}ied`))
-  ) {
+  if (isMorphologicalInflection(cleanedSurface, cleanedResolved)) {
     return undefined;
   }
 
@@ -135,9 +206,32 @@ export function mergeLookupEnrichment(base: LookupResult, api: LookupResult): Lo
       ? base.meaning_zh.trim()
       : api.glossaryNote;
 
-  const correctedFrom =
-    api.correctedFrom?.trim() ||
-    inferTypoCorrection(base.surface || api.surface, api.word, base.found);
+  const { correctedFrom: rawApiCorrectedFrom, lemmaNote: rawApiLemmaNote, ...apiRest } = api;
+
+  let correctedFrom: string | undefined;
+  if (!base.found) {
+    const trimmedApi = rawApiCorrectedFrom?.trim() || '';
+    if (
+      trimmedApi &&
+      trimmedApi.toLowerCase() !== api.word.trim().toLowerCase() &&
+      !isMorphologicalInflection(trimmedApi, api.word)
+    ) {
+      correctedFrom = trimmedApi;
+    } else {
+      correctedFrom = inferTypoCorrection(base.surface || api.surface, api.word, base.found);
+    }
+  }
+
+  const cleanSurface = (base.surface || api.surface || '').trim();
+  const resolvedWord = api.word.trim();
+  const lemmaNote =
+    rawApiLemmaNote?.trim() ||
+    base.lemmaNote?.trim() ||
+    (cleanSurface &&
+    resolvedWord &&
+    cleanSurface.toLowerCase() !== resolvedWord.toLowerCase()
+      ? `${cleanSurface} → ${resolvedWord}`
+      : undefined);
 
   const rawSuggestions = api.suggestions ?? base.suggestions ?? [];
   const filteredSuggestions = correctedFrom
@@ -145,13 +239,14 @@ export function mergeLookupEnrichment(base: LookupResult, api: LookupResult): Lo
     : rawSuggestions.filter((s) => s.trim().toLowerCase() !== api.word.trim().toLowerCase());
 
   return {
-    ...api,
+    ...apiRest,
     context_zh: contextZh,
     example_en: api.example_en?.trim() || base.example_en?.trim() || undefined,
     phonetic: api.phonetic || base.phonetic,
     pos: api.pos || base.pos,
     alternatives: mergedAlternatives.slice(0, 6),
     glossaryNote,
+    ...(lemmaNote ? { lemmaNote } : {}),
     ...(correctedFrom ? { correctedFrom } : {}),
     ...(filteredSuggestions.length > 0 ? { suggestions: filteredSuggestions } : {}),
   };
