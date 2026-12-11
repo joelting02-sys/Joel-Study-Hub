@@ -3380,7 +3380,7 @@ pub async fn check_grammar_sentence_with_api(
     parse_grammar_check_payload(&payload, &fallback, Some(model))
 }
 
-pub async function generate_grammar_drills_with_api(
+pub async fn generate_grammar_drills_with_api(
     config_path: &Path,
     data_dir: Option<&Path>,
     input: GenerateGrammarDrillsInput,
