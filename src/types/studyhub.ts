@@ -629,9 +629,157 @@ export interface SpeakingAttemptRecord {
   created_at: string;
 }
 
+export type GrammarStageId =
+  | 'stage1_foundation'
+  | 'stage2_verbs'
+  | 'stage3_expansion'
+  | 'stage4_clauses';
+
+export type GrammarSlotRole =
+  | 'subject'
+  | 'verb'
+  | 'object'
+  | 'modifier'
+  | 'connector'
+  | 'aux';
+
+export interface GrammarFormulaSlot {
+  label: string;
+  role: GrammarSlotRole;
+  hint?: string;
+}
+
+export interface GrammarContrastRow {
+  kind: 'core' | 'shift' | 'pitfall';
+  badge: string;
+  sentence_en: string;
+  wrong_en?: string;
+  highlight: string;
+  note_zh: string;
+}
+
+export interface GrammarChoiceExercise {
+  id: string;
+  type: 'choice';
+  prompt_zh: string;
+  sentence_en: string;
+  options: string[];
+  answer: string;
+  explanation_zh: string;
+  custom?: boolean;
+}
+
+export interface GrammarFillExercise {
+  id: string;
+  type: 'fill';
+  prompt_zh: string;
+  sentence_en: string;
+  base_hint?: string;
+  answers: string[];
+  explanation_zh: string;
+  custom?: boolean;
+}
+
+export interface GrammarSpotFixExercise {
+  id: string;
+  type: 'spot_fix';
+  prompt_zh: string;
+  segments: string[];
+  error_index: number;
+  fix_options: string[];
+  answer: string;
+  explanation_zh: string;
+  custom?: boolean;
+}
+
+export interface GrammarComposeExercise {
+  id: string;
+  type: 'compose';
+  prompt_zh: string;
+  formula_hint: string;
+  starter_hint?: string;
+  reference_en: string;
+  alt_references?: string[];
+  required_keywords?: string[];
+  explanation_zh: string;
+  custom?: boolean;
+}
+
+export type GrammarExercise =
+  | GrammarChoiceExercise
+  | GrammarFillExercise
+  | GrammarSpotFixExercise
+  | GrammarComposeExercise;
+
+export interface GrammarStageMeta {
+  id: GrammarStageId;
+  order: number;
+  title_zh: string;
+  subtitle_zh: string;
+  badge_en: string;
+}
+
+export interface GrammarLessonNode {
+  id: string;
+  stage: GrammarStageId;
+  order: number;
+  title_zh: string;
+  subtitle_en: string;
+  one_liner_zh: string;
+  formula_slots: GrammarFormulaSlot[];
+  contrast_rows: [GrammarContrastRow, GrammarContrastRow, GrammarContrastRow];
+  exercises: GrammarExercise[];
+}
+
+export type GrammarNodeStatus = 'not_started' | 'learning' | 'mastered';
+
+export interface GrammarNodeProgress {
+  node_id: string;
+  status: GrammarNodeStatus;
+  attempts: number;
+  best_score: number;
+  last_score: number;
+  missed_exercise_ids: string[];
+  last_practiced_at: string;
+  mastered_at: string | null;
+  review: VocabReview;
+}
+
+export interface CheckGrammarSentenceInput {
+  node_id: string;
+  node_title: string;
+  rule_formula: string;
+  target_zh: string;
+  reference_en: string;
+  user_sentence: string;
+}
+
+export interface CheckGrammarSentenceResult {
+  is_correct: boolean;
+  verdict_zh: string;
+  corrected_en: string;
+  highlight_fix?: string;
+  model?: string;
+}
+
+export interface GenerateGrammarDrillsInput {
+  node_id: string;
+  node_title: string;
+  rule_formula: string;
+  target_words?: string[];
+  count?: number;
+}
+
+export interface GenerateGrammarDrillsResult {
+  exercises: GrammarExercise[];
+  model?: string;
+}
+
 export interface SpeakingBankFile {
   version: 1;
   patterns: SpeakingPatternEntry[];
   custom_drills: SpeakingChunkDrill[];
   history: SpeakingAttemptRecord[];
+  grammar_progress?: Record<string, GrammarNodeProgress>;
+  custom_grammar_drills?: Record<string, GrammarExercise[]>;
 }

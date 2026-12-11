@@ -950,6 +950,32 @@ async fn generate_speaking_drills_cmd(
     translator::generate_speaking_drills_with_api(&config_path, Some(&data_dir), input).await
 }
 
+#[tauri::command]
+async fn check_grammar_sentence_cmd(
+    app: AppHandle,
+    input: crate::models::CheckGrammarSentenceInput,
+) -> Result<crate::models::CheckGrammarSentenceResult, String> {
+    let (config_path, data_dir) = {
+        let state = app.state::<AppState>();
+        let guard = state.storage.lock().unwrap();
+        (guard.config_path().to_path_buf(), guard.data_dir().to_path_buf())
+    };
+    translator::check_grammar_sentence_with_api(&config_path, Some(&data_dir), input).await
+}
+
+#[tauri::command]
+async fn generate_grammar_drills_cmd(
+    app: AppHandle,
+    input: crate::models::GenerateGrammarDrillsInput,
+) -> Result<crate::models::GenerateGrammarDrillsResult, String> {
+    let (config_path, data_dir) = {
+        let state = app.state::<AppState>();
+        let guard = state.storage.lock().unwrap();
+        (guard.config_path().to_path_buf(), guard.data_dir().to_path_buf())
+    };
+    translator::generate_grammar_drills_with_api(&config_path, Some(&data_dir), input).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
@@ -1050,7 +1076,9 @@ pub fn run() {
             get_speaking_bank,
             save_speaking_bank,
             coach_speaking_cmd,
-            generate_speaking_drills_cmd
+            generate_speaking_drills_cmd,
+            check_grammar_sentence_cmd,
+            generate_grammar_drills_cmd
         ])
         .run(tauri::generate_context!())
         .expect("error while running StudyHub Tauri application");

@@ -353,8 +353,8 @@ export function PaneloCommandPalette({
       {
         id: 'nav-speaking',
         group: '导航',
-        title: '句构口语（B2 语法与开口工坊）',
-        subtitle: '句骨闯关、AI 语法纠偏与 B2 句架复习',
+        title: '语法结构（系统英语语法路线与 B2 批改）',
+        subtitle: '4 阶段语法骨架图解、5 题微练、艾宾浩斯抽查与 B2 开口批改',
         icon: <MessageSquareQuote className="h-4 w-4 text-[#4062e0] dark:text-[#7498ff]" />,
         onSelect: () => onSelectTab('speaking'),
       },

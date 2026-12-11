@@ -13,9 +13,11 @@ import { createServer as createViteServer } from 'vite';
 import { StudyHubStorage, type StorageChangeEvent } from './server/storage.ts';
 import {
   analyzePageTextWithApi,
+  checkGrammarSentenceWithApi,
   coachSpeakingWithApi,
   deleteTranslationProfile,
   fetchAvailableModels,
+  generateGrammarDrillsWithApi,
   generateSpeakingDrillsWithApi,
   generateSynonymCardWithApi,
   getTranslationApiStatus,
@@ -545,6 +547,62 @@ async function startServer() {
       res.json(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : '调用 AI 句骨闯关生成失败';
+      const statusCode = message.includes('尚未完成') ? 503 : 502;
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
+  app.post('/api/grammar/check', async (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        node_id?: unknown;
+        node_title?: unknown;
+        rule_formula?: unknown;
+        target_zh?: unknown;
+        reference_en?: unknown;
+        user_sentence?: unknown;
+      };
+      if (typeof body.user_sentence !== 'string' || !body.user_sentence.trim()) {
+        res.status(400).json({ error: '请先输入你的英文造句' });
+        return;
+      }
+      const result = await checkGrammarSentenceWithApi({
+        node_id: typeof body.node_id === 'string' ? body.node_id : '',
+        node_title: typeof body.node_title === 'string' ? body.node_title : '',
+        rule_formula: typeof body.rule_formula === 'string' ? body.rule_formula : '',
+        target_zh: typeof body.target_zh === 'string' ? body.target_zh : '',
+        reference_en: typeof body.reference_en === 'string' ? body.reference_en : '',
+        user_sentence: body.user_sentence,
+      });
+      res.json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '调用 AI 语法造句批改失败';
+      const statusCode = message.includes('尚未完成') ? 503 : 502;
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
+  app.post('/api/grammar/drills', async (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        node_id?: unknown;
+        node_title?: unknown;
+        rule_formula?: unknown;
+        target_words?: unknown;
+        count?: unknown;
+      };
+      const result = await generateGrammarDrillsWithApi({
+        node_id: typeof body.node_id === 'string' ? body.node_id : 'g1_svo_core',
+        node_title: typeof body.node_title === 'string' ? body.node_title : '',
+        rule_formula: typeof body.rule_formula === 'string' ? body.rule_formula : '',
+        target_words: Array.isArray(body.target_words)
+          ? body.target_words.filter((w): w is string => typeof w === 'string')
+          : undefined,
+        count: typeof body.count === 'number' ? body.count : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '调用 AI 语法加练题生成失败';
       const statusCode = message.includes('尚未完成') ? 503 : 502;
       res.status(statusCode).json({ error: message });
     }

@@ -10,10 +10,14 @@ import type {
   AnalyzePageInput,
   AnalyzePageResult,
   AppUpdateState,
+  CheckGrammarSentenceInput,
+  CheckGrammarSentenceResult,
   FetchModelsInput,
   FetchModelsResult,
   FlashcardDeckFile,
   FolderStatus,
+  GenerateGrammarDrillsInput,
+  GenerateGrammarDrillsResult,
   GenerateSpeakingDrillsInput,
   GenerateSpeakingDrillsResult,
   GenerateSynonymCardInput,
@@ -451,6 +455,26 @@ export const studyhubApi = {
       return invoke<GenerateSpeakingDrillsResult>('generate_speaking_drills_cmd', { input });
     }
     return requestJson<GenerateSpeakingDrillsResult>('/api/speaking/generate-drills', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  checkGrammarSentence(input: CheckGrammarSentenceInput): Promise<CheckGrammarSentenceResult> {
+    if (isTauriDesktop()) {
+      return invoke<CheckGrammarSentenceResult>('check_grammar_sentence_cmd', { input });
+    }
+    return requestJson<CheckGrammarSentenceResult>('/api/grammar/check', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  generateGrammarDrills(input: GenerateGrammarDrillsInput): Promise<GenerateGrammarDrillsResult> {
+    if (isTauriDesktop()) {
+      return invoke<GenerateGrammarDrillsResult>('generate_grammar_drills_cmd', { input });
+    }
+    return requestJson<GenerateGrammarDrillsResult>('/api/grammar/drills', {
       method: 'POST',
       body: JSON.stringify(input),
     });

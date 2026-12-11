@@ -355,9 +355,19 @@ test('Android QR scanner and LAN sync contracts avoid crashing barcode plugin an
   assert.match(libRs, /save_speaking_bank/);
   assert.match(libRs, /coach_speaking_cmd/);
   assert.match(libRs, /generate_speaking_drills_cmd/);
+  assert.match(libRs, /check_grammar_sentence_cmd/);
+  assert.match(libRs, /generate_grammar_drills_cmd/);
   assert.match(serverTs, /\/api\/speaking\/coach/);
   assert.match(serverTs, /\/api\/speaking\/generate-drills/);
+  assert.match(serverTs, /\/api\/grammar\/check/);
+  assert.match(serverTs, /\/api\/grammar\/drills/);
   assert.match(androidPatchPy, /RECORD_AUDIO/);
   assert.match(androidPatchPy, /RESOURCE_AUDIO_CAPTURE/);
   assert.match(syncRs, /merge_speaking_bank_values/);
+  assert.match(syncRs, /grammar_progress/);
+  const studioTsx = fs.readFileSync(
+    path.join(rootDir, 'src', 'components', 'grammar', 'GrammarLessonStudio.tsx'),
+    'utf-8',
+  );
+  assert.match(studioTsx, /data-testid="grammar-lesson-studio"/);
 });

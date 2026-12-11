@@ -1,11 +1,13 @@
 use crate::dictionary::clean_token;
 use crate::models::{
-    AnalyzePageInput, AnalyzePageResult, ExtractedB2Pattern, FetchModelsInput, FetchModelsResult,
-    GenerateSpeakingDrillsInput, GenerateSpeakingDrillsResult, GenerateSynonymCardInput,
-    GrammarFixItem, LookupResult, PageAnalysisBlockInput, PageBlockAnalysis, PagePhraseAnnotation,
-    PageWordAnnotation, SaveTranslationConfigInput, SpeakingChunkDrillDto,
-    SpeakingCoachEvaluation, SpeakingCoachInput, SynonymCardSentenceItem, TranslateWordInput,
-    TranslationApiStatus, TranslationProfileSummary, VocabSynonymCardCache,
+    AnalyzePageInput, AnalyzePageResult, CheckGrammarSentenceInput, CheckGrammarSentenceResult,
+    ExtractedB2Pattern, FetchModelsInput, FetchModelsResult, GenerateGrammarDrillsInput,
+    GenerateGrammarDrillsResult, GenerateSpeakingDrillsInput, GenerateSpeakingDrillsResult,
+    GenerateSynonymCardInput, GrammarExerciseDto, GrammarFixItem, LookupResult,
+    PageAnalysisBlockInput, PageBlockAnalysis, PagePhraseAnnotation, PageWordAnnotation,
+    SaveTranslationConfigInput, SpeakingChunkDrillDto, SpeakingCoachEvaluation, SpeakingCoachInput,
+    SynonymCardSentenceItem, TranslateWordInput, TranslationApiStatus, TranslationProfileSummary,
+    VocabSynonymCardCache,
 };
 use crate::storage::atomic_write_file;
 use reqwest::Url;
@@ -3111,6 +3113,303 @@ pub async fn generate_speaking_drills_with_api(
     parse_speaking_drills_payload(&payload, &default_pillar, &default_domain, Some(model))
 }
 
+const GRAMMAR_CHECK_SYSTEM_PROMPT: &str = "英语语法结构短句批改教练。给定目标语法点(node_title)、语法公式(rule_formula)、中文意图(target_zh)、参考例句(reference_en)与学习者英文造句(user_sentence)。重点核查学习者是否用对了目标语法结构以及核心主谓/冠词/时态错误（语义等价的合理用词应算正确）。只返回严格合法单行JSON：{\"is_correct\":true/false,\"verdict_zh\":\"<=38字精炼中文结论(先点明是否过关及关键语法点)\",\"corrected_en\":\"最自然的正确英文句\",\"highlight_fix\":\"只填最核心改动片段，无改动留空\"}";
+
+const GRAMMAR_DRILLS_SYSTEM_PROMPT: &str = "英语语法微练习生成器。根据指定语法节点(node_title)、语法公式(rule_formula)和可选生词(target_words)，生成严格 count 道高频语法微练习（混合 choice、fill、spot_fix 三种题型）。严格要求：1) choice 题的 sentence_en 必须含 ___，options 为 4 个不重复选项且必须包含 answer；2) fill 题的 sentence_en 必须含 ___，answers 为可接受答案数组（>=1项），base_hint 给简短提示；3) spot_fix 题将整句拆成 3-4 个 segments，error_index 为出错段索引（0开始），fix_options 包含 3 个修改选项且必须包含 answer 且 answer 不能等于 segments[error_index]。只返回严格合法单行JSON：{\"exercises\":[{\"type\":\"choice\",\"prompt_zh\":\"...\",\"sentence_en\":\"... ___ ...\",\"options\":[\"...\",\"...\",\"...\",\"...\"],\"answer\":\"...\",\"explanation_zh\":\"<=30字\"},{\"type\":\"fill\",\"prompt_zh\":\"...\",\"sentence_en\":\"... ___ ...\",\"base_hint\":\"...\",\"answers\":[\"...\"],\"explanation_zh\":\"<=30字\"},{\"type\":\"spot_fix\",\"prompt_zh\":\"...\",\"segments\":[\"...\",\"...\",\"...\"],\"error_index\":1,\"fix_options\":[\"...\",\"...\",\"...\"],\"answer\":\"...\",\"explanation_zh\":\"<=30字\"}]}";
+
+pub fn parse_grammar_check_payload(
+    raw_payload: &Value,
+    fallback_ref: &str,
+    model: Option<String>,
+) -> Result<CheckGrammarSentenceResult, String> {
+    let mut obj = extract_json_object_from_payload(raw_payload);
+    if obj.is_none() {
+        if let Some(map) = raw_payload.as_object() {
+            if map.contains_key("verdict_zh") || map.contains_key("corrected_en") {
+                obj = Some(map.clone());
+            }
+        }
+    }
+    let Some(map) = obj else {
+        return Err("AI 语法造句批改返回格式无效，无法解析 JSON".to_string());
+    };
+
+    let is_correct = map
+        .get("is_correct")
+        .or_else(|| map.get("isCorrect"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let verdict_zh = {
+        let s = pick_str(&map, &["verdict_zh", "verdictZh", "verdict"]);
+        if s.is_empty() {
+            if is_correct {
+                "语法结构正确！".to_string()
+            } else {
+                "语法结构有小偏差，可对照修改版看看。".to_string()
+            }
+        } else {
+            s
+        }
+    };
+    let corrected_en = {
+        let s = pick_str(&map, &["corrected_en", "correctedEn", "corrected"]);
+        if s.is_empty() {
+            fallback_ref.trim().to_string()
+        } else {
+            s
+        }
+    };
+    let highlight_fix = {
+        let s = pick_str(&map, &["highlight_fix", "highlightFix"]);
+        if s.is_empty() { None } else { Some(s) }
+    };
+
+    Ok(CheckGrammarSentenceResult {
+        is_correct,
+        verdict_zh,
+        corrected_en,
+        highlight_fix,
+        model,
+    })
+}
+
+pub fn parse_grammar_drills_payload(
+    raw_payload: &Value,
+    node_id: &str,
+    model: Option<String>,
+) -> Result<GenerateGrammarDrillsResult, String> {
+    let mut obj = extract_json_object_from_payload(raw_payload);
+    if obj.is_none() {
+        if let Some(map) = raw_payload.as_object() {
+            if map.get("exercises").and_then(|v| v.as_array()).is_some() {
+                obj = Some(map.clone());
+            }
+        }
+    }
+    let Some(map) = obj else {
+        return Err("AI 语法加练题返回格式无效，无法解析 JSON".to_string());
+    };
+    let Some(raw_arr) = map.get("exercises").and_then(|v| v.as_array()) else {
+        return Err("AI 语法加练题缺少 exercises 数组".to_string());
+    };
+
+    let now_stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let mut exercises: Vec<GrammarExerciseDto> = Vec::new();
+
+    for (idx, raw) in raw_arr.iter().enumerate() {
+        let Some(item) = raw.as_object() else {
+            continue;
+        };
+        let kind = pick_str(item, &["type", "kind"]);
+        let prompt_zh = pick_str(item, &["prompt_zh", "promptZh", "prompt"]);
+        if prompt_zh.is_empty() {
+            continue;
+        }
+        let explanation_zh = {
+            let s = pick_str(item, &["explanation_zh", "explanationZh", "explanation"]);
+            if s.is_empty() {
+                "注意目标语法结构。".to_string()
+            } else {
+                s
+            }
+        };
+        let id = format!("ai-g-{node_id}-{now_stamp}-{}", idx + 1);
+
+        match kind.as_str() {
+            "choice" => {
+                let sentence_en = pick_str(item, &["sentence_en", "sentenceEn"]);
+                let answer = pick_str(item, &["answer"]);
+                let mut options: Vec<String> = Vec::new();
+                if let Some(arr) = item.get("options").and_then(|v| v.as_array()) {
+                    for v in arr {
+                        if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                            if !options.iter().any(|o| o == s) {
+                                options.push(s.to_string());
+                            }
+                        }
+                    }
+                }
+                if !sentence_en.contains("___")
+                    || answer.is_empty()
+                    || options.len() < 2
+                    || !options.iter().any(|o| o == &answer)
+                {
+                    continue;
+                }
+                exercises.push(GrammarExerciseDto {
+                    id,
+                    kind: "choice".to_string(),
+                    prompt_zh,
+                    sentence_en: Some(sentence_en),
+                    options: Some(options),
+                    answer: Some(answer),
+                    explanation_zh,
+                    custom: Some(true),
+                    ..Default::default()
+                });
+            }
+            "fill" => {
+                let sentence_en = pick_str(item, &["sentence_en", "sentenceEn"]);
+                let base_hint = pick_str(item, &["base_hint", "baseHint"]);
+                let answers: Vec<String> = item
+                    .get("answers")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(str::trim))
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !sentence_en.contains("___") || answers.is_empty() {
+                    continue;
+                }
+                exercises.push(GrammarExerciseDto {
+                    id,
+                    kind: "fill".to_string(),
+                    prompt_zh,
+                    sentence_en: Some(sentence_en),
+                    base_hint: if base_hint.is_empty() { None } else { Some(base_hint) },
+                    answers: Some(answers),
+                    explanation_zh,
+                    custom: Some(true),
+                    ..Default::default()
+                });
+            }
+            "spot_fix" => {
+                let segments: Vec<String> = item
+                    .get("segments")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(str::trim))
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let err_idx = item
+                    .get("error_index")
+                    .or_else(|| item.get("errorIndex"))
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize);
+                let answer = pick_str(item, &["answer"]);
+                let mut fix_options: Vec<String> = Vec::new();
+                if let Some(arr) = item
+                    .get("fix_options")
+                    .or_else(|| item.get("fixOptions"))
+                    .and_then(|v| v.as_array())
+                {
+                    for v in arr {
+                        if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                            if !fix_options.iter().any(|o| o == s) {
+                                fix_options.push(s.to_string());
+                            }
+                        }
+                    }
+                }
+                let Some(idx_val) = err_idx else {
+                    continue;
+                };
+                if segments.len() < 2
+                    || idx_val >= segments.len()
+                    || answer.is_empty()
+                    || segments[idx_val] == answer
+                    || !fix_options.iter().any(|o| o == &answer)
+                {
+                    continue;
+                }
+                exercises.push(GrammarExerciseDto {
+                    id,
+                    kind: "spot_fix".to_string(),
+                    prompt_zh,
+                    segments: Some(segments),
+                    error_index: Some(idx_val),
+                    fix_options: Some(fix_options),
+                    answer: Some(answer),
+                    explanation_zh,
+                    custom: Some(true),
+                    ..Default::default()
+                });
+            }
+            _ => {}
+        }
+    }
+
+    if exercises.is_empty() {
+        return Err("AI 未生成有效的语法微练习，请重试".to_string());
+    }
+
+    Ok(GenerateGrammarDrillsResult { exercises, model })
+}
+
+pub async fn check_grammar_sentence_with_api(
+    config_path: &Path,
+    data_dir: Option<&Path>,
+    input: CheckGrammarSentenceInput,
+) -> Result<CheckGrammarSentenceResult, String> {
+    let clean_user: String = input.user_sentence.trim().chars().take(600).collect();
+    if clean_user.is_empty() {
+        return Err("请先输入你的英文造句".to_string());
+    }
+    let user_payload = json!({
+        "node_title": input.node_title.trim().chars().take(100).collect::<String>(),
+        "rule_formula": input.rule_formula.trim().chars().take(200).collect::<String>(),
+        "target_zh": input.target_zh.trim().chars().take(200).collect::<String>(),
+        "reference_en": input.reference_en.trim().chars().take(300).collect::<String>(),
+        "user_sentence": clean_user,
+    })
+    .to_string();
+    let (payload, model) = call_configured_chat_json(
+        config_path,
+        data_dir,
+        GRAMMAR_CHECK_SYSTEM_PROMPT,
+        user_payload,
+        "AI 语法造句批改",
+    )
+    .await?;
+    let fallback = if input.reference_en.trim().is_empty() {
+        clean_user
+    } else {
+        input.reference_en
+    };
+    parse_grammar_check_payload(&payload, &fallback, Some(model))
+}
+
+pub async function generate_grammar_drills_with_api(
+    config_path: &Path,
+    data_dir: Option<&Path>,
+    input: GenerateGrammarDrillsInput,
+) -> Result<GenerateGrammarDrillsResult, String> {
+    let node_id = if input.node_id.trim().is_empty() {
+        "g1_svo_core".to_string()
+    } else {
+        input.node_id.trim().to_string()
+    };
+    let count = input.count.unwrap_or(3).clamp(1, 5);
+    let user_payload = json!({
+        "node_id": node_id,
+        "node_title": input.node_title.trim().chars().take(100).collect::<String>(),
+        "rule_formula": input.rule_formula.trim().chars().take(200).collect::<String>(),
+        "target_words": input.target_words.unwrap_or_default().into_iter().take(5).collect::<Vec<_>>(),
+        "count": count,
+    })
+    .to_string();
+    let (payload, model) = call_configured_chat_json(
+        config_path,
+        data_dir,
+        GRAMMAR_DRILLS_SYSTEM_PROMPT,
+        user_payload,
+        "AI 语法加练生成",
+    )
+    .await?;
+    parse_grammar_drills_payload(&payload, &node_id, Some(model))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3467,5 +3766,56 @@ mod tests {
         .unwrap();
         assert_eq!(drills_res.drills.len(), 1);
         assert_eq!(drills_res.drills[0].trap_chunks, vec!["is too early", "to do decision"]);
+
+        let grammar_check_payload = json!({
+            "choices": [{
+                "message": {
+                    "content": "{\"is_correct\":false,\"verdict_zh\":\"agree 是实义动词，不加 am\",\"corrected_en\":\"I do not agree with your plan.\",\"highlight_fix\":\"do not agree\"}"
+                }
+            }]
+        });
+        let g_check = parse_grammar_check_payload(
+            &grammar_check_payload,
+            "I do not agree.",
+            Some("deepseek-chat".to_string()),
+        )
+        .unwrap();
+        assert!(!g_check.is_correct);
+        assert_eq!(g_check.corrected_en, "I do not agree with your plan.");
+
+        let grammar_drills_payload = json!({
+            "choices": [{
+                "message": {
+                    "content": json!({
+                        "exercises": [
+                            {
+                                "type": "choice",
+                                "prompt_zh": "选词",
+                                "sentence_en": "She ___ agree.",
+                                "options": ["doesn't", "is not"],
+                                "answer": "doesn't",
+                                "explanation_zh": "实义动词否定用 doesn't"
+                            },
+                            {
+                                "type": "choice",
+                                "prompt_zh": "无效题",
+                                "sentence_en": "Missing blank",
+                                "options": ["a", "b"],
+                                "answer": "a",
+                                "explanation_zh": "invalid"
+                            }
+                        ]
+                    }).to_string()
+                }
+            }]
+        });
+        let g_drills = parse_grammar_drills_payload(
+            &grammar_drills_payload,
+            "g1_be_vs_do",
+            Some("deepseek-chat".to_string()),
+        )
+        .unwrap();
+        assert_eq!(g_drills.exercises.len(), 1);
+        assert_eq!(g_drills.exercises[0].kind, "choice");
     }
 }

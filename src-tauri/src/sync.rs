@@ -587,11 +587,132 @@ pub fn merge_speaking_bank_values(local: &Value, remote: &Value) -> Value {
     });
     history.truncate(50);
 
+    let mut grammar_progress = serde_json::Map::new();
+    let status_rank = |status: &str| -> u8 {
+        match status {
+            "mastered" => 2,
+            "learning" => 1,
+            _ => 0,
+        }
+    };
+    for source in [local, remote] {
+        if let Some(obj) = source.get("grammar_progress").and_then(|v| v.as_object()) {
+            for (node_id, raw_prog) in obj {
+                let Some(next_obj) = raw_prog.as_object() else {
+                    continue;
+                };
+                if let Some(prev_obj) = grammar_progress.get(node_id).and_then(|v| v.as_object()) {
+                    let mut merged = prev_obj.clone();
+                    let prev_attempts = prev_obj.get("attempts").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let next_attempts = next_obj.get("attempts").and_then(|v| v.as_u64()).unwrap_or(0);
+                    merged.insert("attempts".to_string(), json!(prev_attempts.max(next_attempts)));
+
+                    let prev_best = prev_obj.get("best_score").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let next_best = next_obj.get("best_score").and_then(|v| v.as_u64()).unwrap_or(0);
+                    merged.insert("best_score".to_string(), json!(prev_best.max(next_best)));
+
+                    let prev_status = prev_obj.get("status").and_then(|v| v.as_str()).unwrap_or("not_started");
+                    let next_status = next_obj.get("status").and_then(|v| v.as_str()).unwrap_or("not_started");
+                    let chosen_status = if status_rank(next_status) >= status_rank(prev_status) {
+                        next_status
+                    } else {
+                        prev_status
+                    };
+                    merged.insert("status".to_string(), json!(chosen_status));
+                    if chosen_status == "mastered" {
+                        if merged
+                            .get("mastered_at")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .is_empty()
+                        {
+                            if let Some(m_at) = next_obj.get("mastered_at").cloned() {
+                                merged.insert("mastered_at".to_string(), m_at);
+                            }
+                        }
+                    } else {
+                        merged.insert("mastered_at".to_string(), Value::Null);
+                    }
+
+                    let prev_practiced = prev_obj.get("last_practiced_at").and_then(|v| v.as_str()).unwrap_or("");
+                    let next_practiced = next_obj.get("last_practiced_at").and_then(|v| v.as_str()).unwrap_or("");
+                    if next_practiced >= prev_practiced {
+                        if let Some(ls) = next_obj.get("last_score").cloned() {
+                            merged.insert("last_score".to_string(), ls);
+                        }
+                        if let Some(missed) = next_obj.get("missed_exercise_ids").cloned() {
+                            merged.insert("missed_exercise_ids".to_string(), missed);
+                        }
+                        if let Some(lp) = next_obj.get("last_practiced_at").cloned() {
+                            merged.insert("last_practiced_at".to_string(), lp);
+                        }
+                    }
+
+                    let prev_next = prev_obj
+                        .get("review")
+                        .and_then(|r| r.get("next_review"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let next_next = next_obj
+                        .get("review")
+                        .and_then(|r| r.get("next_review"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if next_next > prev_next {
+                        if let Some(rev) = next_obj.get("review").cloned() {
+                            merged.insert("review".to_string(), rev);
+                        }
+                    }
+                    grammar_progress.insert(node_id.clone(), Value::Object(merged));
+                } else {
+                    grammar_progress.insert(node_id.clone(), raw_prog.clone());
+                }
+            }
+        }
+    }
+
+    let mut custom_grammar_drills = serde_json::Map::new();
+    for source in [local, remote] {
+        if let Some(obj) = source.get("custom_grammar_drills").and_then(|v| v.as_object()) {
+            for (node_id, raw_arr) in obj {
+                let Some(arr) = raw_arr.as_array() else {
+                    continue;
+                };
+                let bucket = custom_grammar_drills
+                    .entry(node_id.clone())
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                let Some(vec_ref) = bucket.as_array_mut() else {
+                    continue;
+                };
+                for item in arr {
+                    if vec_ref.len() >= 15 {
+                        break;
+                    }
+                    let id = item.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    let prompt = item.get("prompt_zh").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    let sent = item.get("sentence_en").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    let dup = vec_ref.iter().any(|existing| {
+                        let e_id = existing.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        let e_prompt = existing.get("prompt_zh").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        let e_sent = existing.get("sentence_en").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        (!id.is_empty() && id == e_id)
+                            || (!prompt.is_empty() && prompt == e_prompt && sent == e_sent)
+                    });
+                    if !dup {
+                        vec_ref.push(item.clone());
+                    }
+                }
+            }
+        }
+    }
+
     json!({
         "version": 1,
         "patterns": pattern_order.into_iter().filter_map(|k| pattern_map.remove(&k)).collect::<Vec<_>>(),
         "custom_drills": drill_order.into_iter().filter_map(|k| drill_map.remove(&k)).take(80).collect::<Vec<_>>(),
         "history": history,
+        "grammar_progress": Value::Object(grammar_progress),
+        "custom_grammar_drills": Value::Object(custom_grammar_drills),
     })
 }
 
@@ -2912,5 +3033,64 @@ mod tests {
         assert_eq!(merged["custom_drills"].as_array().unwrap().len(), 1);
         assert_eq!(merged["history"].as_array().unwrap().len(), 2);
         assert_eq!(merged["history"][0]["id"], "h2");
+    }
+
+    #[test]
+    fn merge_speaking_bank_values_merges_grammar_progress_and_custom_drills() {
+        let local = json!({
+            "version": 1,
+            "patterns": [],
+            "custom_drills": [],
+            "history": [],
+            "grammar_progress": {
+                "g1_be_vs_do": {
+                    "node_id": "g1_be_vs_do",
+                    "status": "learning",
+                    "attempts": 1,
+                    "best_score": 80,
+                    "last_score": 80,
+                    "missed_exercise_ids": ["g1_bd_3"],
+                    "last_practiced_at": "2026-12-11T01:00:00Z",
+                    "mastered_at": null,
+                    "review": { "next_review": "2026-12-12", "interval_days": 1 }
+                }
+            },
+            "custom_grammar_drills": {
+                "g1_be_vs_do": [{ "id": "cg1", "type": "choice", "prompt_zh": "P1", "sentence_en": "A ___ B." }]
+            }
+        });
+        let remote = json!({
+            "version": 1,
+            "patterns": [],
+            "custom_drills": [],
+            "history": [],
+            "grammar_progress": {
+                "g1_be_vs_do": {
+                    "node_id": "g1_be_vs_do",
+                    "status": "mastered",
+                    "attempts": 4,
+                    "best_score": 100,
+                    "last_score": 100,
+                    "missed_exercise_ids": [],
+                    "last_practiced_at": "2026-12-11T05:00:00Z",
+                    "mastered_at": "2026-12-11T05:00:00Z",
+                    "review": { "next_review": "2026-12-27", "interval_days": 15 }
+                }
+            },
+            "custom_grammar_drills": {
+                "g1_be_vs_do": [
+                    { "id": "cg1", "type": "choice", "prompt_zh": "P1", "sentence_en": "A ___ B." },
+                    { "id": "cg2", "type": "fill", "prompt_zh": "P2", "sentence_en": "C ___ D." }
+                ]
+            }
+        });
+
+        let merged = merge_speaking_bank_values(&local, &remote);
+        let prog = &merged["grammar_progress"]["g1_be_vs_do"];
+        assert_eq!(prog["status"], "mastered");
+        assert_eq!(prog["attempts"], 4);
+        assert_eq!(prog["best_score"], 100);
+        assert_eq!(prog["review"]["interval_days"], 15);
+        assert_eq!(merged["custom_grammar_drills"]["g1_be_vs_do"].as_array().unwrap().len(), 2);
     }
 }

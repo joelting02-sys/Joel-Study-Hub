@@ -1,5 +1,7 @@
 import type {
   ExtractedB2Pattern,
+  GrammarExercise,
+  GrammarNodeProgress,
   SpeakingAttemptRecord,
   SpeakingBankFile,
   SpeakingChunkDrill,
@@ -15,6 +17,8 @@ export function createEmptySpeakingBank(): SpeakingBankFile {
     patterns: [],
     custom_drills: [],
     history: [],
+    grammar_progress: {},
+    custom_grammar_drills: {},
   };
 }
 
@@ -55,11 +59,47 @@ export function normalizeSpeakingBank(raw: unknown): SpeakingBankFile {
       )
     : [];
 
+  const grammar_progress: Record<string, GrammarNodeProgress> = {};
+  if (obj.grammar_progress && typeof obj.grammar_progress === 'object' && !Array.isArray(obj.grammar_progress)) {
+    for (const [nodeId, rawProg] of Object.entries(obj.grammar_progress as Record<string, unknown>)) {
+      if (!nodeId || !rawProg || typeof rawProg !== 'object' || Array.isArray(rawProg)) continue;
+      const p = rawProg as GrammarNodeProgress;
+      if (typeof p.node_id === 'string' && p.review && typeof p.review === 'object') {
+        grammar_progress[nodeId] = p;
+      }
+    }
+  }
+
+  const custom_grammar_drills: Record<string, GrammarExercise[]> = {};
+  if (
+    obj.custom_grammar_drills &&
+    typeof obj.custom_grammar_drills === 'object' &&
+    !Array.isArray(obj.custom_grammar_drills)
+  ) {
+    for (const [nodeId, rawArr] of Object.entries(
+      obj.custom_grammar_drills as Record<string, unknown>,
+    )) {
+      if (!nodeId || !Array.isArray(rawArr)) continue;
+      const valid = rawArr.filter(
+        (ex): ex is GrammarExercise =>
+          Boolean(ex) &&
+          typeof ex === 'object' &&
+          typeof (ex as GrammarExercise).id === 'string' &&
+          typeof (ex as GrammarExercise).type === 'string',
+      );
+      if (valid.length > 0) {
+        custom_grammar_drills[nodeId] = valid.slice(0, 15);
+      }
+    }
+  }
+
   return {
     version: 1,
     patterns,
     custom_drills,
     history,
+    grammar_progress,
+    custom_grammar_drills,
   };
 }
 
@@ -372,10 +412,68 @@ export function mergeSpeakingBanks(localRaw: unknown, remoteRaw: unknown): Speak
     .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''))
     .slice(0, 50);
 
+  const mergedGrammarProgress: Record<string, GrammarNodeProgress> = {};
+  const statusRank: Record<GrammarNodeProgress['status'], number> = {
+    not_started: 0,
+    learning: 1,
+    mastered: 2,
+  };
+  for (const source of [local.grammar_progress ?? {}, remote.grammar_progress ?? {}]) {
+    for (const [nodeId, prog] of Object.entries(source)) {
+      const prev = mergedGrammarProgress[nodeId];
+      if (!prev) {
+        mergedGrammarProgress[nodeId] = prog;
+        continue;
+      }
+      const nextStatus =
+        statusRank[prog.status] >= statusRank[prev.status] ? prog.status : prev.status;
+      const newerByPracticed = (prog.last_practiced_at || '') >= (prev.last_practiced_at || '');
+      const newerReview =
+        (prog.review?.next_review || '') > (prev.review?.next_review || '')
+          ? prog.review
+          : prev.review;
+      mergedGrammarProgress[nodeId] = {
+        node_id: nodeId,
+        status: nextStatus,
+        attempts: Math.max(prev.attempts || 0, prog.attempts || 0),
+        best_score: Math.max(prev.best_score || 0, prog.best_score || 0),
+        last_score: newerByPracticed ? prog.last_score : prev.last_score,
+        missed_exercise_ids: newerByPracticed
+          ? prog.missed_exercise_ids
+          : prev.missed_exercise_ids,
+        last_practiced_at: newerByPracticed ? prog.last_practiced_at : prev.last_practiced_at,
+        mastered_at:
+          nextStatus === 'mastered'
+            ? prev.mastered_at || prog.mastered_at || new Date().toISOString()
+            : null,
+        review: newerReview,
+      };
+    }
+  }
+
+  const mergedCustomGrammar: Record<string, GrammarExercise[]> = {};
+  for (const source of [local.custom_grammar_drills ?? {}, remote.custom_grammar_drills ?? {}]) {
+    for (const [nodeId, list] of Object.entries(source)) {
+      const bucket = mergedCustomGrammar[nodeId] ?? [];
+      const seen = new Set(bucket.map((ex) => ex.id));
+      for (const ex of list) {
+        if (!seen.has(ex.id) && bucket.length < 15) {
+          seen.add(ex.id);
+          bucket.push(ex);
+        }
+      }
+      if (bucket.length > 0) {
+        mergedCustomGrammar[nodeId] = bucket;
+      }
+    }
+  }
+
   return {
     version: 1,
     patterns: Array.from(patternMap.values()),
     custom_drills: Array.from(drillMap.values()).slice(0, 80),
     history: mergedHistory,
+    grammar_progress: mergedGrammarProgress,
+    custom_grammar_drills: mergedCustomGrammar,
   };
 }

@@ -896,3 +896,77 @@ pub struct GenerateSpeakingDrillsResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
 }
+
+// ==================== 英语语法结构路线（Grammar Path） ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckGrammarSentenceInput {
+    pub node_id: String,
+    pub node_title: String,
+    pub rule_formula: String,
+    pub target_zh: String,
+    pub reference_en: String,
+    pub user_sentence: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CheckGrammarSentenceResult {
+    #[serde(default)]
+    pub is_correct: bool,
+    #[serde(default)]
+    pub verdict_zh: String,
+    #[serde(default)]
+    pub corrected_en: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight_fix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GenerateGrammarDrillsInput {
+    pub node_id: String,
+    pub node_title: String,
+    pub rule_formula: String,
+    #[serde(default)]
+    pub target_words: Option<Vec<String>>,
+    #[serde(default)]
+    pub count: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GrammarExerciseDto {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub prompt_zh: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sentence_en: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix_options: Option<Vec<String>>,
+    #[serde(default)]
+    pub explanation_zh: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GenerateGrammarDrillsResult {
+    #[serde(default)]
+    pub exercises: Vec<GrammarExerciseDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}

@@ -7,6 +7,8 @@ import {
   deleteTranslationProfile,
   fetchAvailableModels,
   getTranslationApiStatus,
+  parseGrammarCheckPayload,
+  parseGrammarDrillsPayload,
   parseModelsListPayload,
   parseModelTranslationPayload,
   parseSpeakingCoachPayload,
@@ -1056,4 +1058,69 @@ test('parseSpeakingCoachPayload and parseSpeakingDrillsPayload parse B2 evaluati
 
   assert.equal(drillsRes.drills.length, 1);
   assert.deepEqual(drillsRes.drills[0].trap_chunks, ['is too early', 'to do decision']);
+});
+
+test('parseGrammarCheckPayload and parseGrammarDrillsPayload validate exercises and sentence checks', () => {
+  const checkRes = parseGrammarCheckPayload(
+    {
+      choices: [
+        {
+          message: {
+            content:
+              '{"is_correct":false,"verdict_zh":"agree 是实义动词，不能加 am","corrected_en":"I do not agree with your plan.","highlight_fix":"do not agree"}',
+          },
+        },
+      ],
+    },
+    'I do not agree.',
+    'deepseek-chat',
+  );
+  assert.equal(checkRes.is_correct, false);
+  assert.equal(checkRes.corrected_en, 'I do not agree with your plan.');
+  assert.equal(checkRes.highlight_fix, 'do not agree');
+
+  const drillsRes = parseGrammarDrillsPayload(
+    {
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              exercises: [
+                {
+                  type: 'choice',
+                  prompt_zh: '选择正确的动词',
+                  sentence_en: 'She ___ agree with us.',
+                  options: ["doesn't", 'is not', "don't", 'no'],
+                  answer: "doesn't",
+                  explanation_zh: '实义动词否定用 doesn’t',
+                },
+                {
+                  type: 'choice',
+                  prompt_zh: '坏掉的题（缺少 ___）',
+                  sentence_en: 'She agrees.',
+                  options: ['a', 'b'],
+                  answer: 'a',
+                  explanation_zh: 'bad',
+                },
+                {
+                  type: 'spot_fix',
+                  prompt_zh: '改错',
+                  segments: ['He', 'is work', 'hard.'],
+                  error_index: 1,
+                  fix_options: ['works', 'working', 'to work'],
+                  answer: 'works',
+                  explanation_zh: 'work 是实义动词，不加 is',
+                },
+              ],
+            }),
+          },
+        },
+      ],
+    },
+    'g1_be_vs_do',
+    'deepseek-chat',
+  );
+  assert.equal(drillsRes.exercises.length, 2);
+  assert.equal(drillsRes.exercises[0].type, 'choice');
+  assert.equal(drillsRes.exercises[1].type, 'spot_fix');
 });

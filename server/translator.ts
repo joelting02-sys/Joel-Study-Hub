@@ -13,12 +13,17 @@ import type {
   AnalyzePageInput,
   AnalyzePageResult,
   B2GrammarPillarId,
+  CheckGrammarSentenceInput,
+  CheckGrammarSentenceResult,
   ExtractedB2Pattern,
   FetchModelsInput,
   FetchModelsResult,
+  GenerateGrammarDrillsInput,
+  GenerateGrammarDrillsResult,
   GenerateSpeakingDrillsInput,
   GenerateSpeakingDrillsResult,
   GenerateSynonymCardInput,
+  GrammarExercise,
   GrammarFixItem,
   LookupResult,
   PageAnalysisBlockInput,
@@ -2416,4 +2421,227 @@ export async function generateSpeakingDrillsWithApi(
     configPath,
   );
   return parseSpeakingDrillsPayload(payload, defaultPillar, defaultDomain, model);
+}
+
+const GRAMMAR_CHECK_SYSTEM_PROMPT =
+  '英语语法结构短句批改教练。给定目标语法点(node_title)、语法公式(rule_formula)、中文意图(target_zh)、参考例句(reference_en)与学习者英文造句(user_sentence)。重点核查学习者是否用对了目标语法结构以及核心主谓/冠词/时态错误（语义等价的合理用词应算正确）。只返回严格合法单行JSON：{"is_correct":true/false,"verdict_zh":"<=38字精炼中文结论(先点明是否过关及关键语法点)","corrected_en":"最自然的正确英文句","highlight_fix":"只填最核心改动片段，无改动留空"}';
+
+const GRAMMAR_DRILLS_SYSTEM_PROMPT =
+  '英语语法微练习生成器。根据指定语法节点(node_title)、语法公式(rule_formula)和可选生词(target_words)，生成严格 count 道高频语法微练习（混合 choice、fill、spot_fix 三种题型）。严格要求：1) choice 题的 sentence_en 必须含 ___，options 为 4 个不重复选项且必须包含 answer；2) fill 题的 sentence_en 必须含 ___，answers 为可接受答案数组（>=1项），base_hint 给简短提示；3) spot_fix 题将整句拆成 3-4 个 segments，error_index 为出错段索引（0开始），fix_options 包含 3 个修改选项且必须包含 answer 且 answer 不能等于 segments[error_index]。只返回严格合法单行JSON：{"exercises":[{"type":"choice","prompt_zh":"...","sentence_en":"... ___ ...","options":["...","...","...","..."],"answer":"...","explanation_zh":"<=30字"},{"type":"fill","prompt_zh":"...","sentence_en":"... ___ ...","base_hint":"...","answers":["..."],"explanation_zh":"<=30字"},{"type":"spot_fix","prompt_zh":"...","segments":["...","...","..."],"error_index":1,"fix_options":["...","...","..."],"answer":"...","explanation_zh":"<=30字"}]}';
+
+export function parseGrammarCheckPayload(
+  rawPayload: unknown,
+  fallbackRef: string,
+  model?: string,
+): CheckGrammarSentenceResult {
+  let obj = extractPageAnalysisJsonObject(rawPayload);
+  if (!obj && rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)) {
+    const rec = rawPayload as Record<string, unknown>;
+    if (typeof rec.verdict_zh === 'string' || typeof rec.corrected_en === 'string') {
+      obj = rec;
+    }
+  }
+  if (!obj) {
+    throw new Error('AI 语法造句批改返回格式无效，无法解析 JSON');
+  }
+
+  const isCorrect = Boolean(obj.is_correct ?? obj.isCorrect);
+  const verdictZh =
+    pickString(obj, ['verdict_zh', 'verdictZh', 'verdict']) ||
+    (isCorrect ? '语法结构正确！' : '语法结构有小偏差，可对照修改版看看。');
+  const correctedEn =
+    pickString(obj, ['corrected_en', 'correctedEn', 'corrected']) || fallbackRef.trim();
+  const highlightFix = pickString(obj, ['highlight_fix', 'highlightFix']);
+
+  return {
+    is_correct: isCorrect,
+    verdict_zh: verdictZh,
+    corrected_en: correctedEn,
+    ...(highlightFix ? { highlight_fix: highlightFix } : {}),
+    ...(model ? { model } : {}),
+  };
+}
+
+export function parseGrammarDrillsPayload(
+  rawPayload: unknown,
+  nodeId: string,
+  model?: string,
+): GenerateGrammarDrillsResult {
+  let obj = extractPageAnalysisJsonObject(rawPayload);
+  if (!obj && rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)) {
+    const rec = rawPayload as Record<string, unknown>;
+    if (Array.isArray(rec.exercises)) obj = rec;
+  }
+  if (!obj || !Array.isArray(obj.exercises)) {
+    throw new Error('AI 语法加练题返回格式无效，无法解析 exercises 数组');
+  }
+
+  const exercises: GrammarExercise[] = [];
+  const nowStamp = Date.now();
+
+  for (let i = 0; i < obj.exercises.length; i += 1) {
+    const raw = obj.exercises[i];
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Record<string, unknown>;
+    const kind = pickString(item, ['type', 'kind']);
+    const promptZh = pickString(item, ['prompt_zh', 'promptZh', 'prompt']);
+    const explanationZh =
+      pickString(item, ['explanation_zh', 'explanationZh', 'explanation']) || '注意目标语法结构。';
+    if (!promptZh) continue;
+
+    const id = `ai-g-${nodeId}-${nowStamp}-${i + 1}`;
+    if (kind === 'choice') {
+      const sentenceEn = pickString(item, ['sentence_en', 'sentenceEn']);
+      const answer = pickString(item, ['answer']);
+      const options = Array.isArray(item.options)
+        ? Array.from(
+            new Set(
+              item.options
+                .filter((x): x is string => typeof x === 'string')
+                .map((s) => s.trim())
+                .filter(Boolean),
+            ),
+          )
+        : [];
+      if (!sentenceEn.includes('___') || !answer || !options.includes(answer) || options.length < 2) {
+        continue;
+      }
+      exercises.push({
+        id,
+        type: 'choice',
+        prompt_zh: promptZh,
+        sentence_en: sentenceEn,
+        options,
+        answer,
+        explanation_zh: explanationZh,
+        custom: true,
+      });
+    } else if (kind === 'fill') {
+      const sentenceEn = pickString(item, ['sentence_en', 'sentenceEn']);
+      const baseHint = pickString(item, ['base_hint', 'baseHint']);
+      const answers = Array.isArray(item.answers)
+        ? item.answers
+            .filter((x): x is string => typeof x === 'string')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+      if (!sentenceEn.includes('___') || answers.length === 0) {
+        continue;
+      }
+      exercises.push({
+        id,
+        type: 'fill',
+        prompt_zh: promptZh,
+        sentence_en: sentenceEn,
+        ...(baseHint ? { base_hint: baseHint } : {}),
+        answers,
+        explanation_zh: explanationZh,
+        custom: true,
+      });
+    } else if (kind === 'spot_fix') {
+      const segments = Array.isArray(item.segments)
+        ? item.segments
+            .filter((x): x is string => typeof x === 'string')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+      const errIdx = Number(item.error_index ?? item.errorIndex);
+      const answer = pickString(item, ['answer']);
+      const fixOptions = Array.isArray(item.fix_options ?? item.fixOptions)
+        ? Array.from(
+            new Set(
+              ((item.fix_options ?? item.fixOptions) as unknown[])
+                .filter((x): x is string => typeof x === 'string')
+                .map((s) => s.trim())
+                .filter(Boolean),
+            ),
+          )
+        : [];
+      if (
+        segments.length < 2 ||
+        !Number.isInteger(errIdx) ||
+        errIdx < 0 ||
+        errIdx >= segments.length ||
+        !answer ||
+        segments[errIdx] === answer ||
+        !fixOptions.includes(answer)
+      ) {
+        continue;
+      }
+      exercises.push({
+        id,
+        type: 'spot_fix',
+        prompt_zh: promptZh,
+        segments,
+        error_index: errIdx,
+        fix_options: fixOptions,
+        answer,
+        explanation_zh: explanationZh,
+        custom: true,
+      });
+    }
+  }
+
+  if (exercises.length === 0) {
+    throw new Error('AI 未生成有效的语法微练习，请重试');
+  }
+
+  return {
+    exercises,
+    ...(model ? { model } : {}),
+  };
+}
+
+export async function checkGrammarSentenceWithApi(
+  input: CheckGrammarSentenceInput,
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = fetch,
+  configPath: string = CONFIG_FILE_PATH,
+): Promise<CheckGrammarSentenceResult> {
+  const cleanUser = (input.user_sentence || '').trim().slice(0, 600);
+  if (!cleanUser) {
+    throw new Error('请先输入你的英文造句');
+  }
+  const userContent = JSON.stringify({
+    node_title: (input.node_title || '').trim().slice(0, 100),
+    rule_formula: (input.rule_formula || '').trim().slice(0, 200),
+    target_zh: (input.target_zh || '').trim().slice(0, 200),
+    reference_en: (input.reference_en || '').trim().slice(0, 300),
+    user_sentence: cleanUser,
+  });
+  const { payload, model } = await callConfiguredChatJson(
+    GRAMMAR_CHECK_SYSTEM_PROMPT,
+    userContent,
+    'AI 语法造句批改',
+    env,
+    fetchImpl,
+    configPath,
+  );
+  return parseGrammarCheckPayload(payload, input.reference_en || cleanUser, model);
+}
+
+export async function generateGrammarDrillsWithApi(
+  input: GenerateGrammarDrillsInput,
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = fetch,
+  configPath: string = CONFIG_FILE_PATH,
+): Promise<GenerateGrammarDrillsResult> {
+  const nodeId = (input.node_id || 'g1_svo_core').trim();
+  const count = Math.max(1, Math.min(5, Number(input.count) || 3));
+  const userContent = JSON.stringify({
+    node_id: nodeId,
+    node_title: (input.node_title || '').trim().slice(0, 100),
+    rule_formula: (input.rule_formula || '').trim().slice(0, 200),
+    target_words: Array.isArray(input.target_words) ? input.target_words.slice(0, 5) : [],
+    count,
+  });
+  const { payload, model } = await callConfiguredChatJson(
+    GRAMMAR_DRILLS_SYSTEM_PROMPT,
+    userContent,
+    'AI 语法加练生成',
+    env,
+    fetchImpl,
+    configPath,
+  );
+  return parseGrammarDrillsPayload(payload, nodeId, model);
 }

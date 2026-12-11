@@ -55,6 +55,8 @@ import {
   getDueSpeakingPatterns,
   normalizeSpeakingBank,
 } from './lib/speakingLogic';
+import { GRAMMAR_NODES } from './lib/grammarCurriculum';
+import { getDueGrammarNodes } from './lib/grammarLogic';
 import { buildVocabLookupMap, collectSortedSubjects, findVocabEntryForWord, formatDateYmd, getDueReviewWords, normalizeWordKey } from './lib/vocabLogic';
 import { normalizeQuizLayoutMode } from './lib/quizLogic';
 import { isDedicatedTranslationModel, mergeLookupEnrichment, shouldIgnoreHoverLookup } from './lib/lookupHelpers';
@@ -232,6 +234,7 @@ export default function App() {
   const quizProgressRef = useRef<QuizProgressFile>(quizProgress);
   quizProgressRef.current = quizProgress;
   const [speakingBank, setSpeakingBank] = useState<SpeakingBankFile>(loadLocalSpeakingBank);
+  const [isSpeakingViewportLocked, setIsSpeakingViewportLocked] = useState(false);
   const [folderStatus, setFolderStatus] = useState<FolderStatus | null>(null);
   const [translationStatus, setTranslationStatus] = useState<TranslationApiStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -551,10 +554,12 @@ export default function App() {
     () => getDueReviewWords(words, formatDateYmd()).length,
     [words],
   );
-  const dueSpeakingCount = useMemo(
-    () => getDueSpeakingPatterns(speakingBank.patterns, formatDateYmd()).length,
-    [speakingBank.patterns],
-  );
+  const dueSpeakingCount = useMemo(() => {
+    const today = formatDateYmd();
+    const duePatterns = getDueSpeakingPatterns(speakingBank.patterns, today).length;
+    const dueGrammar = getDueGrammarNodes(GRAMMAR_NODES, speakingBank.grammar_progress, today).length;
+    return duePatterns + dueGrammar;
+  }, [speakingBank.patterns, speakingBank.grammar_progress]);
   const learningCount = useMemo(
     () => words.filter((w) => w.status === 'learning').length,
     [words],
@@ -1375,7 +1380,7 @@ export default function App() {
   }> = [
     { id: 'quiz', label: '测验', icon: ClipboardCheck, count: quizzes.length },
     { id: 'flashcards', label: '闪卡', icon: BookOpen, count: flashcards.length },
-    { id: 'speaking', label: '句构口语', mobileLabel: '口语', icon: MessageSquareQuote, count: dueSpeakingCount },
+    { id: 'speaking', label: '语法结构', mobileLabel: '语法', icon: MessageSquareQuote, count: dueSpeakingCount },
     { id: 'vocab', label: '单词库', mobileLabel: '词库', icon: Library, count: learningCount },
     { id: 'review', label: '复习', icon: Layers, count: dueReviewCount },
     { id: 'settings', label: '设置', icon: Settings },
@@ -1386,6 +1391,9 @@ export default function App() {
     if (tab !== 'quiz') {
       setIsQuizSessionActive(false);
     }
+    if (tab !== 'speaking') {
+      setIsSpeakingViewportLocked(false);
+    }
     setActiveLookup(null);
   };
 
@@ -1394,7 +1402,8 @@ export default function App() {
     isQuizSessionActive &&
     preferences.quizLayoutMode === 'fill' &&
     !loading;
-  const lockDesktopReviewViewport = activeTab === 'review' && !loading;
+  const lockDesktopReviewViewport =
+    (activeTab === 'review' || (activeTab === 'speaking' && isSpeakingViewportLocked)) && !loading;
 
   const handleWordClickStable = useCallback(
     (payload: WordClickPayload) => {
@@ -2068,6 +2077,9 @@ export default function App() {
                 onSaveSpeakingBank={handleSaveSpeakingBank}
                 onCoachSpeaking={(input) => studyhubApi.coachSpeaking(input)}
                 onGenerateDrills={(input) => studyhubApi.generateSpeakingDrills(input)}
+                onCheckGrammarSentence={(input) => studyhubApi.checkGrammarSentence(input)}
+                onGenerateGrammarDrills={(input) => studyhubApi.generateGrammarDrills(input)}
+                onLockViewportChange={setIsSpeakingViewportLocked}
                 onWordClick={handleWordClickStable}
               />
             )}
