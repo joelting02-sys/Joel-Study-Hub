@@ -1870,10 +1870,17 @@ export const QuizView: React.FC<QuizViewProps> = ({
         {/* 顶部栏（手机端极简 1 行 + 底部抽屉；桌面端全部控制平铺一行） */}
         <div className={`relative shrink-0 ${isFillMode ? 'space-y-2' : 'space-y-2.5 sm:space-y-3'}`}>
           <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
               <button
                 type="button"
-                aria-label="保存并返回列表"
+                aria-label={sessionMode === 'wrong_only' ? '退出错题专练' : '保存进度并返回列表'}
+                title={
+                  sessionMode === 'wrong_only'
+                    ? '退出错题专练'
+                    : hasSavedDraft
+                      ? '进度已自动保存，点击返回列表'
+                      : '返回列表'
+                }
                 onClick={() => {
                   const sec = flushElapsedSeconds({ stopClock: true });
                   if (
@@ -1895,15 +1902,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
                   setSelectedSubject(activeQuiz.subject || '未分类');
                   setActiveQuiz(null);
                 }}
-                className="panelo-btn-secondary inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] text-[var(--panelo-fg-secondary)] sm:h-auto sm:w-auto sm:gap-1.5 sm:bg-transparent sm:px-0 sm:py-0 sm:text-sm sm:shadow-none sm:hover:bg-transparent"
+                className="panelo-btn-secondary inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] text-[var(--panelo-fg-secondary)] whitespace-nowrap sm:h-auto sm:w-auto sm:gap-1 sm:rounded-lg sm:px-2.5 sm:py-1 sm:text-xs sm:font-medium"
               >
-                <ArrowLeft className="h-4 w-4" />
+                <ArrowLeft className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                 <span className="hidden sm:inline">
-                  {sessionMode === 'wrong_only'
-                    ? '退出错题专练'
-                    : hasSavedDraft
-                      ? '保存并返回列表'
-                      : '返回列表'}
+                  {sessionMode === 'wrong_only' ? '退出' : '返回'}
                 </span>
               </button>
 
@@ -1925,53 +1928,59 @@ export const QuizView: React.FC<QuizViewProps> = ({
                   </span>
                 )}
               </div>
-            </div>
 
-            <div className="flex items-center gap-1.5 sm:flex-wrap sm:gap-2 sm:text-sm text-[var(--panelo-fg-secondary)]">
-              <div className="hidden sm:flex sm:flex-wrap sm:items-center sm:gap-2">
-                {sessionMode === 'wrong_only' ? (
-                  <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
-                    <Target className="h-3.5 w-3.5" />
-                    <span>错题专项练习 · 不计入正式成绩</span>
+              <div className="hidden min-w-0 flex-1 items-center gap-2 sm:flex">
+                <span
+                  title={activeQuiz.title}
+                  className="hidden min-w-0 truncate text-xs font-semibold text-[var(--panelo-fg)] md:inline-block lg:text-sm"
+                >
+                  {activeQuiz.title}
+                </span>
+
+                <span className="shrink-0 font-mono text-xs font-medium tabular-nums text-[var(--panelo-fg-muted)]">
+                  {currentIndex + 1}/{totalQuestionsInSession}
+                </span>
+
+                {sessionMode === 'wrong_only' && (
+                  <span
+                    title="错题专项练习 · 不计入正式成绩"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300"
+                  >
+                    <Target className="h-3 w-3" />
+                    <span>错题</span>
                   </span>
-                ) : (
-                  hasSavedDraft && (
-                    <span className="rounded-md bg-[var(--panelo-accent-soft)] px-2 py-0.5 text-xs font-medium text-[var(--panelo-accent-fg)]">
-                      断点已自动保存
-                    </span>
-                  )
                 )}
 
                 {sessionStats.answeredCount > 0 && (
                   <span
-                    className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 font-mono text-xs font-semibold tabular-nums ${
+                    title={sessionStats.wrongCount === 0 ? '满分保持中' : undefined}
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
                       sessionStats.wrongCount === 0
                         ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
                         : 'bg-[var(--panelo-subtle)] text-[var(--panelo-fg)]'
                     }`}
                   >
                     <span>✓ {sessionStats.correctCount}</span>
-                    {sessionStats.wrongCount > 0 ? (
+                    {sessionStats.wrongCount > 0 && (
                       <span className="text-rose-600 dark:text-rose-400">
                         · ✗ {sessionStats.wrongCount}
                       </span>
-                    ) : (
-                      <span>· 满分保持中</span>
                     )}
                   </span>
                 )}
 
                 {sessionStats.skippedCount > 0 && (
-                  <span className="rounded-md bg-amber-500/12 px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-amber-700 dark:text-amber-300">
-                    跳过 {sessionStats.skippedCount}
+                  <span
+                    title="已跳过题数"
+                    className="shrink-0 rounded-md bg-amber-500/12 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-amber-700 dark:text-amber-300"
+                  >
+                    跳 {sessionStats.skippedCount}
                   </span>
                 )}
-
-                <span className="font-medium text-[var(--panelo-fg)]">{activeQuiz.title}</span>
-                <span className="font-mono tabular-nums font-medium">
-                  第 {currentIndex + 1} / {totalQuestionsInSession} 题
-                </span>
               </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5 text-[var(--panelo-fg-secondary)]">
 
               <button
                 type="button"
@@ -1982,7 +1991,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                   handleToggleTimerPause();
                   e.currentTarget.blur();
                 }}
-                className={`inline-flex h-8 items-center gap-1 rounded-[10px] px-2 font-mono text-[11px] font-medium tabular-nums transition-colors whitespace-nowrap sm:h-auto sm:gap-1.5 sm:rounded-lg sm:px-2.5 sm:py-1 sm:text-xs ${
+                className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-[10px] px-2 font-mono text-[11px] font-medium tabular-nums transition-colors whitespace-nowrap sm:h-auto sm:gap-1.5 sm:rounded-lg sm:px-2.5 sm:py-1 sm:text-xs ${
                   timerPaused
                     ? 'bg-amber-500/15 text-amber-800 ring-1 ring-amber-500/35 dark:text-amber-300'
                     : 'panelo-btn-secondary text-[var(--panelo-fg)]'
@@ -2049,7 +2058,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 }`}
               >
                 <Zap className="h-3.5 w-3.5" />
-                <span>自动跳题</span>
+                <span>自动跳</span>
               </button>
 
               <div ref={annotationMenuRef} className="relative hidden sm:inline-flex items-center">
