@@ -724,3 +724,22 @@ export function toggleAllQuizAnnotations(
     quizShowVocabHighlight: !anyOn,
   };
 }
+
+export const QUIZ_AUTO_ADVANCE_CORRECT_DELAY_MS = 220;
+export const QUIZ_AUTO_ADVANCE_WRONG_SECONDS = 3;
+
+export type QuizAutoAdvancePlan =
+  | { action: 'none' }
+  | { action: 'instant'; delayMs: number }
+  | { action: 'countdown'; seconds: number };
+
+export function getQuizAutoAdvancePlan(
+  enabled: boolean,
+  isCorrect: boolean,
+): QuizAutoAdvancePlan {
+  if (!enabled) return { action: 'none' };
+  if (isCorrect) {
+    return { action: 'instant', delayMs: QUIZ_AUTO_ADVANCE_CORRECT_DELAY_MS };
+  }
+  return { action: 'countdown', seconds: QUIZ_AUTO_ADVANCE_WRONG_SECONDS };
+}

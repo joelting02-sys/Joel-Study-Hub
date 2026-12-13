@@ -23,6 +23,7 @@ const basePrefs: AppPreferences = {
   speechVoiceName: '',
   speechNeuralVoice: '',
   quizSafeAnswerMode: false,
+  quizAutoAdvance: false,
   quizShuffleQuestions: false,
   quizShuffleOptions: false,
   quizLayoutMode: 'fill',
@@ -80,12 +81,19 @@ test('parseSyncInput supports QR URLs and manual host:port + pairCode', () => {
 test('mergeSyncedPreferences applies desktop settings while preserving click lookup on mobile', () => {
   const mergedMobile = mergeSyncedPreferences(
     { ...basePrefs, wordLookupTrigger: 'click' },
-    { theme: 'dark', speechAccent: 'en-GB', wordLookupTrigger: 'hover', quizShowPhraseUnderline: false },
+    {
+      theme: 'dark',
+      speechAccent: 'en-GB',
+      wordLookupTrigger: 'hover',
+      quizShowPhraseUnderline: false,
+      quizAutoAdvance: true,
+    },
     true,
   );
   assert.equal(mergedMobile.theme, 'dark');
   assert.equal(mergedMobile.speechAccent, 'en-GB');
   assert.equal(mergedMobile.quizShowPhraseUnderline, false);
+  assert.equal(mergedMobile.quizAutoAdvance, true);
   assert.equal(mergedMobile.wordLookupTrigger, 'click');
 
   const mergedDesktop = mergeSyncedPreferences(

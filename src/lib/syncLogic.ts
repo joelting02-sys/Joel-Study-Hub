@@ -151,6 +151,10 @@ export function mergeSyncedPreferences(
       typeof incoming.quizSafeAnswerMode === 'boolean'
         ? incoming.quizSafeAnswerMode
         : local.quizSafeAnswerMode,
+    quizAutoAdvance:
+      typeof incoming.quizAutoAdvance === 'boolean'
+        ? incoming.quizAutoAdvance
+        : local.quizAutoAdvance,
     quizShuffleQuestions:
       typeof incoming.quizShuffleQuestions === 'boolean'
         ? incoming.quizShuffleQuestions

@@ -10,10 +10,13 @@ import {
   getLatestWrongQuestionIds,
   getOptionOrderForQuestion,
   getOrderedQuestions,
+  getQuizAutoAdvancePlan,
   getQuizProgressMetrics,
   gradeQuiz,
   inferInitialElapsedSeconds,
   normalizeQuizLayoutMode,
+  QUIZ_AUTO_ADVANCE_CORRECT_DELAY_MS,
+  QUIZ_AUTO_ADVANCE_WRONG_SECONDS,
   resolveResumeIndex,
   sanitizeQuizProgressEntry,
   summarizeQuizAttempts,
@@ -499,4 +502,19 @@ test('toggleAllQuizAnnotations turns off all when any is on, and restores all wh
     quizShowPhraseUnderline: true,
     quizShowVocabHighlight: true,
   });
+});
+
+test('getQuizAutoAdvancePlan returns none when disabled, instant on correct, and 3s countdown on wrong', () => {
+  assert.deepEqual(getQuizAutoAdvancePlan(false, true), { action: 'none' });
+  assert.deepEqual(getQuizAutoAdvancePlan(false, false), { action: 'none' });
+  assert.deepEqual(getQuizAutoAdvancePlan(true, true), {
+    action: 'instant',
+    delayMs: QUIZ_AUTO_ADVANCE_CORRECT_DELAY_MS,
+  });
+  assert.equal(QUIZ_AUTO_ADVANCE_CORRECT_DELAY_MS, 220);
+  assert.deepEqual(getQuizAutoAdvancePlan(true, false), {
+    action: 'countdown',
+    seconds: QUIZ_AUTO_ADVANCE_WRONG_SECONDS,
+  });
+  assert.equal(QUIZ_AUTO_ADVANCE_WRONG_SECONDS, 3);
 });

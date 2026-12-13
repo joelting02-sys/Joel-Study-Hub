@@ -1711,6 +1711,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           <div className="flex flex-col gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
+            <div>
+              <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                测验自动跳题
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                开启后在测验中选对直接跳下一题，选错倒数 3 秒后自动跳下一题（查词或点击停留可取消）
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-label="测验自动跳题"
+              aria-checked={preferences.quizAutoAdvance}
+              onClick={() =>
+                onUpdatePreferences({
+                  quizAutoAdvance: !preferences.quizAutoAdvance,
+                })
+              }
+              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors ${
+                preferences.quizAutoAdvance
+                  ? 'bg-blue-600 dark:bg-blue-500'
+                  : 'bg-slate-300 dark:bg-slate-700'
+              }`}
+            >
+              <span
+                className={`pointer-events-none mt-0.5 inline-block h-5 w-5 rounded-full bg-white shadow-xs transition-transform ${
+                  preferences.quizAutoAdvance ? 'translate-x-5.5' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="flex flex-col gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
             <div className="space-y-1">
               <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
                 翻页自动 AI 预译与词组识别

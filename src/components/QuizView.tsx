@@ -40,6 +40,7 @@ import {
   Target,
   Trophy,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import type {
   AppPreferences,
@@ -63,9 +64,11 @@ import {
   formatReadableDuration,
   getLatestWrongQuestionIds,
   getOptionOrderForQuestion,
+  getQuizAutoAdvancePlan,
   getQuizProgressMetrics,
   gradeQuiz,
   isValidQuestionPermutation,
+  QUIZ_AUTO_ADVANCE_CORRECT_DELAY_MS,
   summarizeQuizAttempts,
   toggleAllQuizAnnotations,
   type QuizAttemptsOverview,
@@ -89,6 +92,7 @@ interface QuizViewProps {
   fontScale: FontScale;
   wordLookupTrigger: WordLookupTrigger;
   quizSafeAnswerMode: boolean;
+  quizAutoAdvance: boolean;
   quizShuffleQuestions: boolean;
   quizShuffleOptions: boolean;
   quizLayoutMode: QuizLayoutMode;
@@ -121,6 +125,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
   fontScale,
   wordLookupTrigger,
   quizSafeAnswerMode,
+  quizAutoAdvance,
   quizShuffleQuestions,
   quizShuffleOptions,
   quizLayoutMode,
@@ -148,6 +153,14 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const [showAnnotationMenu, setShowAnnotationMenu] = useState(false);
   const annotationMenuRef = useRef<HTMLDivElement | null>(null);
   const [showSubmitWarning, setShowSubmitWarning] = useState(false);
+  const [autoAdvanceState, setAutoAdvanceState] = useState<{
+    questionId: string;
+    mode: 'correct' | 'wrong';
+    remainingSeconds: number;
+  } | null>(null);
+  const cancelAutoAdvance = useCallback(() => {
+    setAutoAdvanceState(null);
+  }, []);
 
   const textDisplayOptions = useMemo(
     () => ({
@@ -909,6 +922,25 @@ export const QuizView: React.FC<QuizViewProps> = ({
         lookedUpWords,
         sessionStartedAt,
       );
+      const plan = getQuizAutoAdvancePlan(
+        quizAutoAdvance,
+        originalOptionIndex === currentQuestion.correct_index,
+      );
+      if (plan.action === 'instant') {
+        setAutoAdvanceState({
+          questionId: currentQuestion.id,
+          mode: 'correct',
+          remainingSeconds: 0,
+        });
+      } else if (plan.action === 'countdown') {
+        setAutoAdvanceState({
+          questionId: currentQuestion.id,
+          mode: 'wrong',
+          remainingSeconds: plan.seconds,
+        });
+      } else {
+        setAutoAdvanceState(null);
+      }
     },
     [
       activeQuiz,
@@ -920,6 +952,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
       lookedUpWords,
       sessionStartedAt,
       persistCheckpoint,
+      quizAutoAdvance,
     ],
   );
 
@@ -1011,12 +1044,62 @@ export const QuizView: React.FC<QuizViewProps> = ({
 
   const handleNext = useCallback(() => {
     if (!activeQuiz) return;
+    setAutoAdvanceState(null);
     if (currentIndex + 1 < sessionQuestions.length) {
       jumpToQuestion(currentIndex + 1);
     } else {
       handleRequestFinish(answersMap);
     }
   }, [activeQuiz, currentIndex, sessionQuestions.length, jumpToQuestion, handleRequestFinish, answersMap]);
+
+  // 切题、交卷、关闭开关、打开查词弹窗或暂停计时时立即取消自动跳题倒计时
+  useEffect(() => {
+    setAutoAdvanceState(null);
+  }, [activeQuiz?.quiz_id, currentIndex, gradeSummary]);
+
+  useEffect(() => {
+    if (!quizAutoAdvance || isPopoverOpen || timerPaused) {
+      setAutoAdvanceState(null);
+    }
+  }, [quizAutoAdvance, isPopoverOpen, timerPaused]);
+
+  // 执行自动跳题（选对短闪后直跳；选错 3s 倒数后跳题）
+  useEffect(() => {
+    if (
+      !autoAdvanceState ||
+      !activeQuiz ||
+      gradeSummary ||
+      !currentQuestion ||
+      autoAdvanceState.questionId !== currentQuestion.id
+    ) {
+      return;
+    }
+
+    if (autoAdvanceState.mode === 'correct') {
+      const timer = window.setTimeout(() => {
+        setAutoAdvanceState(null);
+        handleNext();
+      }, QUIZ_AUTO_ADVANCE_CORRECT_DELAY_MS);
+      return () => window.clearTimeout(timer);
+    }
+
+    if (autoAdvanceState.remainingSeconds <= 1) {
+      const timer = window.setTimeout(() => {
+        setAutoAdvanceState(null);
+        handleNext();
+      }, 1000);
+      return () => window.clearTimeout(timer);
+    }
+
+    const timer = window.setTimeout(() => {
+      setAutoAdvanceState((prev) =>
+        prev && prev.questionId === currentQuestion.id && prev.mode === 'wrong'
+          ? { ...prev, remainingSeconds: prev.remainingSeconds - 1 }
+          : null,
+      );
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [autoAdvanceState, activeQuiz, gradeSummary, currentQuestion, handleNext]);
 
   const handleSkip = useCallback(() => {
     if (!activeQuiz || !currentQuestion || isLockedAnswered) return;
@@ -1777,7 +1860,10 @@ export const QuizView: React.FC<QuizViewProps> = ({
     ][fitLevel];
 
     const hasMobileToolbarBadges =
-      quizSafeAnswerMode || !quizShowPhraseUnderline || !quizShowVocabHighlight;
+      quizSafeAnswerMode ||
+      quizAutoAdvance ||
+      !quizShowPhraseUnderline ||
+      !quizShowVocabHighlight;
 
     return (
       <div className={outerContainerClass}>
@@ -1948,6 +2034,22 @@ export const QuizView: React.FC<QuizViewProps> = ({
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
                 <span>防误点</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="quiz-auto-advance-toggle"
+                aria-pressed={quizAutoAdvance}
+                title="开启后：选对直接跳下一题，选错倒数 3 秒跳下一题（查词或点击停留可取消）"
+                onClick={() => onUpdatePreferences({ quizAutoAdvance: !quizAutoAdvance })}
+                className={`hidden sm:inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                  quizAutoAdvance
+                    ? 'bg-[var(--panelo-accent-soft)] text-[var(--panelo-accent-fg)] ring-1 ring-[var(--panelo-accent-border)]'
+                    : 'panelo-btn-secondary text-[var(--panelo-fg-secondary)]'
+                }`}
+              >
+                <Zap className="h-3.5 w-3.5" />
+                <span>自动跳题</span>
               </button>
 
               <div ref={annotationMenuRef} className="relative hidden sm:inline-flex items-center">
@@ -2591,11 +2693,25 @@ export const QuizView: React.FC<QuizViewProps> = ({
                     </>
                   )}
                 </p>
-                {currentQuestion.source && (
-                  <span className="text-xs text-slate-600 dark:text-slate-400">
-                    出处：{currentQuestion.source}
-                  </span>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {autoAdvanceState?.mode === 'wrong' &&
+                    autoAdvanceState.questionId === currentQuestion.id && (
+                      <button
+                        type="button"
+                        data-testid="quiz-auto-advance-cancel"
+                        onClick={cancelAutoAdvance}
+                        className="inline-flex items-center gap-1 rounded-full bg-red-600/12 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-red-700 ring-1 ring-red-500/25 transition-colors hover:bg-red-600/20 dark:bg-red-500/15 dark:text-red-300 dark:hover:bg-red-500/25"
+                      >
+                        <Zap className="h-3 w-3" />
+                        <span>{autoAdvanceState.remainingSeconds}s 后跳题 · 停留看解析</span>
+                      </button>
+                    )}
+                  {currentQuestion.source && (
+                    <span className="text-xs text-slate-600 dark:text-slate-400">
+                      出处：{currentQuestion.source}
+                    </span>
+                  )}
+                </div>
               </div>
               <div
                 data-study-selectable="true"
@@ -2747,6 +2863,12 @@ export const QuizView: React.FC<QuizViewProps> = ({
                         <span className="hidden sm:inline">完成并查看成绩</span>
                       </>
                     )}
+                    {autoAdvanceState?.mode === 'wrong' &&
+                      autoAdvanceState.questionId === currentQuestion.id && (
+                        <span className="ml-1 font-mono tabular-nums opacity-85">
+                          ({autoAdvanceState.remainingSeconds}s)
+                        </span>
+                      )}
                   </span>
                   <ArrowRight className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 </button>
@@ -2867,6 +2989,28 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 }`}
               >
                 {quizSafeAnswerMode ? '开启' : '关闭'}
+              </span>
+            </button>
+            <button
+              type="button"
+              data-testid="quiz-mobile-auto-advance-toggle"
+              onClick={() => onUpdatePreferences({ quizAutoAdvance: !quizAutoAdvance })}
+              className="flex w-full items-center justify-between gap-3 px-3.5 py-3 text-left"
+            >
+              <div>
+                <p className="text-sm font-medium text-[var(--panelo-fg)]">自动跳题</p>
+                <p className="text-xs text-[var(--panelo-fg-muted)]">
+                  选对直接跳下一题，选错倒数 3 秒跳下一题
+                </p>
+              </div>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                  quizAutoAdvance
+                    ? 'bg-[var(--panelo-accent-soft)] text-[var(--panelo-accent-fg)]'
+                    : 'bg-[var(--panelo-muted)] text-[var(--panelo-fg-muted)]'
+                }`}
+              >
+                {quizAutoAdvance ? '开启' : '关闭'}
               </span>
             </button>
             <button
@@ -3092,6 +3236,20 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 >
                   <ShieldCheck className="h-3.5 w-3.5" />
                   <span>防误点作答</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={quizAutoAdvance}
+                  title="开启后：选对直接跳下一题，选错倒数 3 秒跳下一题（查词或点击停留可取消）"
+                  onClick={() => onUpdatePreferences({ quizAutoAdvance: !quizAutoAdvance })}
+                  className={`inline-flex items-center gap-1.5 rounded-[10px] px-2.5 py-1.5 font-medium transition-colors ${
+                    quizAutoAdvance
+                      ? 'bg-[var(--panelo-accent-soft)] text-[var(--panelo-accent-fg)] ring-1 ring-[var(--panelo-accent-border)]'
+                      : 'panelo-btn-secondary text-[var(--panelo-fg-secondary)]'
+                  }`}
+                >
+                  <Zap className="h-3.5 w-3.5" />
+                  <span>自动跳题</span>
                 </button>
               </div>
             </div>

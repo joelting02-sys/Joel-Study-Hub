@@ -356,6 +356,7 @@ export interface AppPreferences {
   speechVoiceName?: string;
   speechNeuralVoice?: string;
   quizSafeAnswerMode: boolean;
+  quizAutoAdvance: boolean;
   quizShuffleQuestions: boolean;
   quizShuffleOptions: boolean;
   quizLayoutMode: QuizLayoutMode;

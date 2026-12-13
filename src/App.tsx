@@ -183,6 +183,7 @@ function loadPreferences(): AppPreferences {
         speechVoiceName: typeof parsed.speechVoiceName === 'string' ? parsed.speechVoiceName : '',
         speechNeuralVoice: typeof parsed.speechNeuralVoice === 'string' ? parsed.speechNeuralVoice : '',
         quizSafeAnswerMode: Boolean(parsed.quizSafeAnswerMode),
+        quizAutoAdvance: Boolean(parsed.quizAutoAdvance),
         quizShuffleQuestions: Boolean(parsed.quizShuffleQuestions),
         quizShuffleOptions: Boolean(parsed.quizShuffleOptions),
         quizLayoutMode: normalizeQuizLayoutMode(parsed.quizLayoutMode),
@@ -211,6 +212,7 @@ function loadPreferences(): AppPreferences {
     speechVoiceName: '',
     speechNeuralVoice: '',
     quizSafeAnswerMode: false,
+    quizAutoAdvance: false,
     quizShuffleQuestions: false,
     quizShuffleOptions: false,
     quizLayoutMode: 'fill',
@@ -2036,6 +2038,7 @@ export default function App() {
                 fontScale={preferences.fontScale}
                 wordLookupTrigger={preferences.wordLookupTrigger}
                 quizSafeAnswerMode={preferences.quizSafeAnswerMode}
+                quizAutoAdvance={preferences.quizAutoAdvance}
                 quizShuffleQuestions={preferences.quizShuffleQuestions}
                 quizShuffleOptions={preferences.quizShuffleOptions}
                 quizLayoutMode={preferences.quizLayoutMode}
