@@ -14,6 +14,8 @@ import {
   getShortInlineGloss,
   isCompleteRichLookup,
   isConjunctionMergedPhrase,
+  LEGACY_PAGE_ANALYSIS_CACHE_KEY,
+  pageAnalysisCacheKey,
   patchPageBlockAnalysis,
   PersistentPageAnalysisCache,
   sanitizePageBlockAnalysis,
@@ -577,4 +579,45 @@ test('shouldIgnoreHoverLookup protects click/drag pinned popovers from hover hij
   assert.equal(shouldIgnoreHoverLookup(hoverLookup, 'hover', 'Leasing|Quiz|30|20'), true);
   assert.equal(shouldIgnoreHoverLookup(hoverLookup, 'hover', 'Purchase|Quiz|50|20'), false);
   assert.equal(shouldIgnoreHoverLookup(null, 'hover', 'Purchase|Quiz|50|20'), false);
+});
+
+test('PersistentPageAnalysisCache null-storage mode emits delta-only upserts, caps LRU on importEntries, and clears cleanly', () => {
+  assert.equal(LEGACY_PAGE_ANALYSIS_CACHE_KEY, 'studyhub_page_analysis_cache_v1');
+  const cache = new PersistentPageAnalysisCache(null, LEGACY_PAGE_ANALYSIS_CACHE_KEY, 2);
+
+  let persistCalls = 0;
+  const deltas: Array<Record<string, PageBlockAnalysis>> = [];
+  cache.setOnPersist(() => {
+    persistCalls += 1;
+  });
+  cache.setOnDelta((upserts) => {
+    deltas.push(upserts);
+  });
+
+  const k1 = pageAnalysisCacheKey('m1', 'First block sentence.');
+  const k2 = pageAnalysisCacheKey('m1', 'Second block sentence.');
+  const k3 = pageAnalysisCacheKey('m1', 'Third block sentence.');
+  cache.importEntries({
+    [k1]: { id: 'b1', translation_zh: '第一句', phrases: [], words: [] },
+    [k2]: { id: 'b2', translation_zh: '第二句', phrases: [], words: [] },
+    [k3]: { id: 'b3', translation_zh: '第三句', phrases: [], words: [] },
+  });
+  assert.equal(persistCalls, 0);
+  assert.equal(deltas.length, 0);
+  assert.equal(Object.keys(cache.exportEntries()).length, 2);
+  assert.equal(cache.get('m1', 'First block sentence.'), undefined);
+  assert.equal(cache.get('m1', 'Third block sentence.')?.translation_zh, '第三句');
+
+  cache.set('m1', 'Fourth block sentence.', {
+    id: 'b4',
+    translation_zh: '第四句',
+    phrases: [],
+    words: [],
+  });
+  assert.equal(persistCalls, 1);
+  assert.equal(deltas.length, 1);
+  assert.deepEqual(Object.keys(deltas[0]), [pageAnalysisCacheKey('m1', 'Fourth block sentence.')]);
+
+  cache.clear();
+  assert.deepEqual(cache.exportEntries(), {});
 });

@@ -143,8 +143,17 @@ export interface StorageLike {
   setItem(key: string, value: string): void;
 }
 
-const DEFAULT_CACHE_KEY = 'studyhub_ai_translate_cache_v4';
+export const LEGACY_TRANSLATION_CACHE_KEY = 'studyhub_ai_translate_cache_v4';
+const DEFAULT_CACHE_KEY = LEGACY_TRANSLATION_CACHE_KEY;
 const DEFAULT_MAX_ENTRIES = 25000;
+
+export function translationExactCacheKey(model: string, wordKey: string, sentence: string): string {
+  return `e|${model.trim()}|${wordKey.trim().toLowerCase()}|${hashSentence(sentence)}`;
+}
+
+export function translationWordFallbackCacheKey(model: string, wordKey: string): string {
+  return `w|${model.trim()}|${wordKey.trim().toLowerCase()}`;
+}
 
 export class PersistentTranslationCache {
   private readonly storage: StorageLike | null;
@@ -152,6 +161,7 @@ export class PersistentTranslationCache {
   private readonly maxEntries: number;
   private map: Map<string, LookupResult>;
   private onPersistCallback: ((entries: Record<string, LookupResult>) => void) | null = null;
+  private onDeltaCallback: ((upserts: Record<string, LookupResult>) => void) | null = null;
 
   constructor(
     storage?: StorageLike | null,
@@ -171,11 +181,11 @@ export class PersistentTranslationCache {
   }
 
   private exactKey(model: string, wordKey: string, sentence: string): string {
-    return `e|${model.trim()}|${wordKey.trim().toLowerCase()}|${hashSentence(sentence)}`;
+    return translationExactCacheKey(model, wordKey, sentence);
   }
 
   private wordFallbackKey(model: string, wordKey: string): string {
-    return `w|${model.trim()}|${wordKey.trim().toLowerCase()}`;
+    return translationWordFallbackCacheKey(model, wordKey);
   }
 
   private load(): Map<string, LookupResult> {
@@ -253,9 +263,14 @@ export class PersistentTranslationCache {
     if (isCorruptedLookupResult(result)) return;
     const eKey = this.exactKey(model, wordKey, sentence);
     const wKey = this.wordFallbackKey(model, wordKey);
-    this.touch(eKey, { ...result });
-    this.touch(wKey, { ...result, context_zh: undefined });
+    const exactVal = { ...result };
+    const fallbackVal = { ...result, context_zh: undefined };
+    this.touch(eKey, exactVal);
+    this.touch(wKey, fallbackVal);
     this.persist();
+    if (this.onDeltaCallback) {
+      this.onDeltaCallback({ [eKey]: exactVal, [wKey]: fallbackVal });
+    }
   }
 
   setBatch(
@@ -268,6 +283,7 @@ export class PersistentTranslationCache {
     }>,
   ): number {
     let written = 0;
+    const delta: Record<string, LookupResult> = {};
     for (const entry of entries) {
       if (isCorruptedLookupResult(entry.result)) continue;
       const wordKey = entry.wordKey.trim().toLowerCase();
@@ -276,15 +292,22 @@ export class PersistentTranslationCache {
       if (!entry.overwrite && this.map.has(eKey)) {
         continue;
       }
-      this.touch(eKey, { ...entry.result });
+      const exactVal = { ...entry.result };
+      this.touch(eKey, exactVal);
+      delta[eKey] = exactVal;
       const wKey = this.wordFallbackKey(entry.model, wordKey);
       if (entry.overwrite || !this.map.has(wKey)) {
-        this.touch(wKey, { ...entry.result, context_zh: undefined });
+        const fallbackVal = { ...entry.result, context_zh: undefined };
+        this.touch(wKey, fallbackVal);
+        delta[wKey] = fallbackVal;
       }
       written += 1;
     }
     if (written > 0) {
       this.persist();
+      if (this.onDeltaCallback) {
+        this.onDeltaCallback(delta);
+      }
     }
     return written;
   }
@@ -296,8 +319,16 @@ export class PersistentTranslationCache {
     }
   }
 
+  clear(): void {
+    this.map.clear();
+  }
+
   setOnPersist(cb: ((entries: Record<string, LookupResult>) => void) | null): void {
     this.onPersistCallback = cb;
+  }
+
+  setOnDelta(cb: ((upserts: Record<string, LookupResult>) => void) | null): void {
+    this.onDeltaCallback = cb;
   }
 
   importEntries(entries: Record<string, LookupResult>): void {
@@ -307,7 +338,7 @@ export class PersistentTranslationCache {
       if (!k || !val || typeof val !== 'object') continue;
       if (isCorruptedLookupResult(val)) continue;
       if (!this.map.has(k)) {
-        this.map.set(k, val);
+        this.touch(k, val);
         changed = true;
       }
     }

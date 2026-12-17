@@ -377,6 +377,12 @@ pub struct LookupResult {
     pub found: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TranslationAlias {
+    pub surface: String,
+    pub word: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranslationProfileSummary {

@@ -570,7 +570,8 @@ export function getShortInlineGloss(meaningZh?: string): string {
   return first;
 }
 
-const DEFAULT_PAGE_CACHE_KEY = 'studyhub_page_analysis_cache_v1';
+export const LEGACY_PAGE_ANALYSIS_CACHE_KEY = 'studyhub_page_analysis_cache_v1';
+const DEFAULT_PAGE_CACHE_KEY = LEGACY_PAGE_ANALYSIS_CACHE_KEY;
 const DEFAULT_MAX_PAGE_ENTRIES = 5000;
 
 export class PersistentPageAnalysisCache {
@@ -579,6 +580,7 @@ export class PersistentPageAnalysisCache {
   private readonly maxEntries: number;
   private map: Map<string, PageBlockAnalysis>;
   private onPersistCallback: ((entries: Record<string, PageBlockAnalysis>) => void) | null = null;
+  private onDeltaCallback: ((upserts: Record<string, PageBlockAnalysis>) => void) | null = null;
 
   constructor(
     storage?: StorageLike | null,
@@ -647,6 +649,9 @@ export class PersistentPageAnalysisCache {
     const key = pageAnalysisCacheKey(model, norm);
     this.touch(key, sanitized);
     this.persist();
+    if (this.onDeltaCallback) {
+      this.onDeltaCallback({ [key]: sanitized });
+    }
   }
 
   delete(model: string, text: string): void {
@@ -658,8 +663,16 @@ export class PersistentPageAnalysisCache {
     }
   }
 
+  clear(): void {
+    this.map.clear();
+  }
+
   setOnPersist(cb: ((entries: Record<string, PageBlockAnalysis>) => void) | null): void {
     this.onPersistCallback = cb;
+  }
+
+  setOnDelta(cb: ((upserts: Record<string, PageBlockAnalysis>) => void) | null): void {
+    this.onDeltaCallback = cb;
   }
 
   importEntries(entries: Record<string, PageBlockAnalysis>): void {
@@ -669,7 +682,7 @@ export class PersistentPageAnalysisCache {
       if (!k || !val || typeof val !== 'object') continue;
       if (isCorruptedTranslationText(val.translation_zh)) continue;
       if (!this.map.has(k)) {
-        this.map.set(k, val);
+        this.touch(k, val);
         changed = true;
       }
     }

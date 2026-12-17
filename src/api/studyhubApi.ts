@@ -65,6 +65,11 @@ export interface StudyHubEventPayload {
   addedCount?: number;
 }
 
+export interface TranslationAlias {
+  surface: string;
+  word: string;
+}
+
 function isTauriDesktop(): boolean {
   try {
     return typeof window !== 'undefined' && isTauri();
@@ -387,6 +392,45 @@ export const studyhubApi = {
     });
   },
 
+  lookupTranslationCacheKeys(keys: string[]): Promise<Record<string, LookupResult>> {
+    if (isTauriDesktop()) {
+      if (keys.length === 0) return Promise.resolve({});
+      return invoke<Record<string, LookupResult>>('lookup_translation_cache_keys', { keys });
+    }
+    return Promise.resolve({});
+  },
+
+  upsertTranslationCacheEntries(entries: Record<string, LookupResult>): Promise<number> {
+    if (isTauriDesktop()) {
+      if (Object.keys(entries).length === 0) return Promise.resolve(0);
+      return invoke<number>('upsert_translation_cache_entries', { entries });
+    }
+    return Promise.resolve(0);
+  },
+
+  deleteTranslationCacheKeys(keys: string[]): Promise<number> {
+    if (isTauriDesktop()) {
+      if (keys.length === 0) return Promise.resolve(0);
+      return invoke<number>('delete_translation_cache_keys', { keys });
+    }
+    return Promise.resolve(0);
+  },
+
+  deleteTranslationCacheByWord(wordKey: string): Promise<number> {
+    if (isTauriDesktop()) {
+      if (!wordKey.trim()) return Promise.resolve(0);
+      return invoke<number>('delete_translation_cache_by_word', { wordKey });
+    }
+    return Promise.resolve(0);
+  },
+
+  getTranslationCacheAliases(): Promise<TranslationAlias[]> {
+    if (isTauriDesktop()) {
+      return invoke<TranslationAlias[]>('get_translation_cache_aliases');
+    }
+    return Promise.resolve([]);
+  },
+
   getQuizProgress(): Promise<QuizProgressFile> {
     if (isTauriDesktop()) {
       return invoke<QuizProgressFile>('get_quiz_progress');
@@ -419,6 +463,30 @@ export const studyhubApi = {
       method: 'PUT',
       body: JSON.stringify(payload),
     });
+  },
+
+  getPageAnalysisCacheEntries(keys: string[]): Promise<Record<string, PageBlockAnalysis>> {
+    if (isTauriDesktop()) {
+      if (keys.length === 0) return Promise.resolve({});
+      return invoke<Record<string, PageBlockAnalysis>>('get_page_analysis_cache_entries', { keys });
+    }
+    return Promise.resolve({});
+  },
+
+  upsertPageAnalysisCacheEntries(entries: Record<string, PageBlockAnalysis>): Promise<number> {
+    if (isTauriDesktop()) {
+      if (Object.keys(entries).length === 0) return Promise.resolve(0);
+      return invoke<number>('upsert_page_analysis_cache_entries', { entries });
+    }
+    return Promise.resolve(0);
+  },
+
+  deletePageAnalysisCacheEntry(key: string): Promise<boolean> {
+    if (isTauriDesktop()) {
+      if (!key.trim()) return Promise.resolve(false);
+      return invoke<boolean>('delete_page_analysis_cache_entry', { key });
+    }
+    return Promise.resolve(false);
   },
 
   getSpeakingBank(): Promise<SpeakingBankFile> {

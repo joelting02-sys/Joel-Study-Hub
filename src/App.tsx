@@ -46,7 +46,7 @@ import type {
   VocabStatus,
   VocabSynonymCardCache,
 } from './types/studyhub';
-import { studyhubApi } from './api/studyhubApi';
+import { studyhubApi, type TranslationAlias } from './api/studyhubApi';
 import { extractErrorMessage } from './lib/errors';
 import { mergeSynonymCardIntoAiCache } from './lib/synonymCard';
 import { isMobileClient, mergeSyncedPreferences } from './lib/syncLogic';
@@ -67,6 +67,7 @@ import {
   hasAnalyzableEnglish,
   isCompleteRichLookup,
   isUltraTrivialStopWord,
+  LEGACY_PAGE_ANALYSIS_CACHE_KEY,
   pageAnalysisCacheKey,
   patchPageBlockAnalysis,
   PersistentPageAnalysisCache,
@@ -78,9 +79,12 @@ import {
   hashSentence,
   isCorruptedLookupResult,
   isCorruptedTranslationText,
+  LEGACY_TRANSLATION_CACHE_KEY,
   mergeVocabIntoLocalLookup,
   PersistentTranslationCache,
   shouldSkipAutoApiLookup,
+  translationExactCacheKey,
+  translationWordFallbackCacheKey,
   vocabAiCacheFromLookup,
 } from './lib/translationCache';
 import {
@@ -242,6 +246,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string>('');
   const [liveBanner, setLiveBanner] = useState<string>('');
+  const [startupAliases, setStartupAliases] = useState<TranslationAlias[]>([]);
   const [vocabAliasTick, setVocabAliasTick] = useState(0);
   const [updateState, setUpdateState] = useState<AppUpdateState | null>(null);
   const [updateRestartBusy, setUpdateRestartBusy] = useState(false);
@@ -300,12 +305,24 @@ export default function App() {
   const recentHoverCountsRef = useRef<Map<string, number>>(new Map());
   const persistentCacheRef = useRef<PersistentTranslationCache | null>(null);
   if (!persistentCacheRef.current) {
-    persistentCacheRef.current = new PersistentTranslationCache();
+    persistentCacheRef.current = studyhubApi.isDesktopClient()
+      ? new PersistentTranslationCache(null, undefined, 500)
+      : new PersistentTranslationCache();
   }
   const pageAnalysisCacheRef = useRef<PersistentPageAnalysisCache | null>(null);
   if (!pageAnalysisCacheRef.current) {
-    pageAnalysisCacheRef.current = new PersistentPageAnalysisCache();
+    pageAnalysisCacheRef.current = studyhubApi.isDesktopClient()
+      ? new PersistentPageAnalysisCache(null, undefined, 200)
+      : new PersistentPageAnalysisCache();
   }
+  const pendingTranslationUpsertsRef = useRef<Record<string, LookupResult>>({});
+  const pendingTranslationTimerRef = useRef<number | null>(null);
+  const pendingPageUpsertsRef = useRef<Record<string, PageBlockAnalysis>>({});
+  const pendingPageTimerRef = useRef<number | null>(null);
+  const hydratedPageKeysRef = useRef<Set<string>>(new Set());
+  const hydratingPageKeysRef = useRef<Set<string>>(new Set());
+  const pendingHydratePageKeysRef = useRef<Set<string>>(new Set());
+  const pageHydrateMicrotaskScheduledRef = useRef(false);
   const inFlightPageKeysRef = useRef<Set<string>>(new Set());
   const pageErrorsRef = useRef<Map<string, string>>(new Map());
   const [pageAnalysisTick, setPageAnalysisTick] = useState(0);
@@ -393,19 +410,71 @@ export default function App() {
     return studyhubApi.fetchTranslationModels(input);
   }, []);
 
+  const resetClientCacheState = useCallback(() => {
+    if (pendingTranslationTimerRef.current !== null) {
+      window.clearTimeout(pendingTranslationTimerRef.current);
+      pendingTranslationTimerRef.current = null;
+    }
+    pendingTranslationUpsertsRef.current = {};
+    if (pendingPageTimerRef.current !== null) {
+      window.clearTimeout(pendingPageTimerRef.current);
+      pendingPageTimerRef.current = null;
+    }
+    pendingPageUpsertsRef.current = {};
+    persistentCacheRef.current?.clear();
+    pageAnalysisCacheRef.current?.clear();
+    hydratedPageKeysRef.current.clear();
+    hydratingPageKeysRef.current.clear();
+    pendingHydratePageKeysRef.current.clear();
+    setStartupAliases([]);
+    setPageAnalysisTick((t) => t + 1);
+    setVocabAliasTick((t) => t + 1);
+  }, []);
+
+  // 启动时在 Tauri 客户端清理历史版本遗留的 localStorage 缓存膨胀
+  useEffect(() => {
+    if (!studyhubApi.isDesktopClient()) return;
+    try {
+      localStorage.removeItem(LEGACY_TRANSLATION_CACHE_KEY);
+      localStorage.removeItem(LEGACY_PAGE_ANALYSIS_CACHE_KEY);
+    } catch {
+      // 忽略本地存储清理异常
+    }
+  }, []);
+
   const refreshAll = useCallback(async () => {
     setLoadError('');
     try {
-      const [vocabRes, quizRes, flashcardRes, resultRes, statusRes, tStatus, fileCache, diskProgress, pageCache, diskSpeakingBank] = await Promise.all([
+      const isDesktop = studyhubApi.isDesktopClient();
+      const [
+        vocabRes,
+        quizRes,
+        flashcardRes,
+        resultRes,
+        statusRes,
+        tStatus,
+        fileCache,
+        diskAliases,
+        diskProgress,
+        pageCache,
+        diskSpeakingBank,
+      ] = await Promise.all([
         studyhubApi.getVocab(),
         studyhubApi.getQuizzes(),
         studyhubApi.getFlashcards().catch(() => ({ decks: [] as FlashcardDeckFile[] })),
         studyhubApi.getResults(),
         studyhubApi.getStatus(),
         studyhubApi.getTranslationStatus(),
-        studyhubApi.getTranslationCache().catch(() => ({ version: 4, entries: {} })),
+        isDesktop
+          ? Promise.resolve(null)
+          : studyhubApi.getTranslationCache().catch(() => ({ version: 4, entries: {} })),
+        isDesktop
+          ? studyhubApi.getTranslationCacheAliases().catch(() => [] as TranslationAlias[])
+          : Promise.resolve([] as TranslationAlias[]),
         studyhubApi.getQuizProgress().catch(() => null),
-        studyhubApi.getPageAnalysisCache().catch(() => ({ version: 1, entries: {} })),
+        isDesktop
+          ? Promise.resolve(null)
+          : studyhubApi.getPageAnalysisCache().catch(() => ({ version: 1, entries: {} })),
         studyhubApi.getSpeakingBank().catch(() => null),
       ]);
       if (diskSpeakingBank && typeof diskSpeakingBank === 'object') {
@@ -417,13 +486,20 @@ export default function App() {
           // 忽略存储配额异常
         }
       }
-      if (fileCache && fileCache.version === 4 && fileCache.entries) {
-        persistentCacheRef.current?.importEntries(fileCache.entries);
+      if (isDesktop) {
+        setStartupAliases(diskAliases);
         setVocabAliasTick((t) => t + 1);
-      }
-      if (pageCache && pageCache.version === 1 && pageCache.entries) {
-        pageAnalysisCacheRef.current?.importEntries(pageCache.entries as Record<string, PageBlockAnalysis>);
-        setPageAnalysisTick((t) => t + 1);
+      } else {
+        if (fileCache && fileCache.version === 4 && fileCache.entries) {
+          persistentCacheRef.current?.importEntries(fileCache.entries);
+          setVocabAliasTick((t) => t + 1);
+        }
+        if (pageCache && pageCache.version === 1 && pageCache.entries) {
+          pageAnalysisCacheRef.current?.importEntries(
+            pageCache.entries as Record<string, PageBlockAnalysis>,
+          );
+          setPageAnalysisTick((t) => t + 1);
+        }
       }
       if (diskProgress && typeof diskProgress === 'object' && diskProgress.entries) {
         const normalizedProgress = normalizeQuizProgressFile(diskProgress);
@@ -448,9 +524,41 @@ export default function App() {
     }
   }, []);
 
-  // 永久本地文件翻译缓存防抖写入 StudyHub/translation_cache.json
+  // 永久本地文件翻译缓存防抖写入 StudyHub/translation_cache.json（桌面端走增量 upsert，网页端走全量保存）
   useEffect(() => {
+    if (studyhubApi.isDesktopClient()) {
+      persistentCacheRef.current?.setOnPersist(null);
+      const flushDelta = () => {
+        if (pendingTranslationTimerRef.current !== null) {
+          window.clearTimeout(pendingTranslationTimerRef.current);
+          pendingTranslationTimerRef.current = null;
+        }
+        const batch = pendingTranslationUpsertsRef.current;
+        pendingTranslationUpsertsRef.current = {};
+        if (Object.keys(batch).length > 0) {
+          void studyhubApi.upsertTranslationCacheEntries(batch).catch(() => {});
+        }
+      };
+      persistentCacheRef.current?.setOnDelta((upserts) => {
+        Object.assign(pendingTranslationUpsertsRef.current, upserts);
+        if (pendingTranslationTimerRef.current !== null) {
+          window.clearTimeout(pendingTranslationTimerRef.current);
+        }
+        pendingTranslationTimerRef.current = window.setTimeout(flushDelta, 250);
+      });
+      window.addEventListener('beforeunload', flushDelta);
+      return () => {
+        window.removeEventListener('beforeunload', flushDelta);
+        if (pendingTranslationTimerRef.current !== null) {
+          window.clearTimeout(pendingTranslationTimerRef.current);
+          pendingTranslationTimerRef.current = null;
+        }
+        persistentCacheRef.current?.setOnDelta(null);
+      };
+    }
+
     let saveTimer: number | null = null;
+    persistentCacheRef.current?.setOnDelta(null);
     persistentCacheRef.current?.setOnPersist((entries) => {
       if (saveTimer !== null) {
         window.clearTimeout(saveTimer);
@@ -468,9 +576,41 @@ export default function App() {
     };
   }, []);
 
-  // 永久本地页面预译缓存防抖写入 StudyHub/page_analysis_cache.json
+  // 永久本地页面预译缓存防抖写入 StudyHub/page_analysis_cache.json（桌面端走增量 upsert，网页端走全量保存）
   useEffect(() => {
+    if (studyhubApi.isDesktopClient()) {
+      pageAnalysisCacheRef.current?.setOnPersist(null);
+      const flushDelta = () => {
+        if (pendingPageTimerRef.current !== null) {
+          window.clearTimeout(pendingPageTimerRef.current);
+          pendingPageTimerRef.current = null;
+        }
+        const batch = pendingPageUpsertsRef.current;
+        pendingPageUpsertsRef.current = {};
+        if (Object.keys(batch).length > 0) {
+          void studyhubApi.upsertPageAnalysisCacheEntries(batch).catch(() => {});
+        }
+      };
+      pageAnalysisCacheRef.current?.setOnDelta((upserts) => {
+        Object.assign(pendingPageUpsertsRef.current, upserts);
+        if (pendingPageTimerRef.current !== null) {
+          window.clearTimeout(pendingPageTimerRef.current);
+        }
+        pendingPageTimerRef.current = window.setTimeout(flushDelta, 300);
+      });
+      window.addEventListener('beforeunload', flushDelta);
+      return () => {
+        window.removeEventListener('beforeunload', flushDelta);
+        if (pendingPageTimerRef.current !== null) {
+          window.clearTimeout(pendingPageTimerRef.current);
+          pendingPageTimerRef.current = null;
+        }
+        pageAnalysisCacheRef.current?.setOnDelta(null);
+      };
+    }
+
     let saveTimer: number | null = null;
+    pageAnalysisCacheRef.current?.setOnDelta(null);
     pageAnalysisCacheRef.current?.setOnPersist((entries) => {
       if (saveTimer !== null) {
         window.clearTimeout(saveTimer);
@@ -508,6 +648,7 @@ export default function App() {
       } else if (data.type === 'dict_updated') {
         void studyhubApi.getStatus().then(setFolderStatus).catch(() => {});
       } else if (data.type === 'sync_completed') {
+        resetClientCacheState();
         void refreshAll();
       }
 
@@ -523,7 +664,7 @@ export default function App() {
       unsubEvents();
       unsubUpdate();
     };
-  }, [refreshAll]);
+  }, [refreshAll, resetClientCacheState]);
 
   // 自动淡出文件同步提示条
   useEffect(() => {
@@ -534,7 +675,7 @@ export default function App() {
 
   // 建立词库快速索引，供点词卡片和高亮使用（融合翻译缓存中的词形 -> 原形别名，如 obligates -> oblige）
   const vocabLookupMap = useMemo(() => {
-    const aliases: Array<{ surface?: string; word?: string }> = [];
+    const aliases: Array<{ surface?: string; word?: string }> = [...startupAliases];
     const cachedEntries = persistentCacheRef.current?.exportEntries();
     if (cachedEntries) {
       for (const item of Object.values(cachedEntries)) {
@@ -550,7 +691,7 @@ export default function App() {
       });
     }
     return buildVocabLookupMap(words, aliases);
-  }, [words, vocabAliasTick, activeLookup?.result?.surface, activeLookup?.result?.word]);
+  }, [words, startupAliases, vocabAliasTick, activeLookup?.result?.surface, activeLookup?.result?.word]);
 
   const dueReviewCount = useMemo(
     () => getDueReviewWords(words, formatDateYmd()).length,
@@ -662,7 +803,7 @@ export default function App() {
       const model = translationStatus?.model || '';
       const canUseRichPageAnalysis = Boolean(apiConfigured && !isDedicatedTranslationModel(model));
       const blockText = payload.blockText;
-      const effectiveBlockAnalysis =
+      let effectiveBlockAnalysis =
         (blockText && model ? pageAnalysisCacheRef.current?.get(model, blockText) : undefined) ??
         payload.blockAnalysis ??
         (model ? pageAnalysisCacheRef.current?.get(model, payload.sentence) : undefined);
@@ -732,13 +873,45 @@ export default function App() {
       );
       const cache = persistentCacheRef.current!;
 
-      // 永久固定缓存优先：无论何种翻译模式，只要 translation_cache.json 已有该语境下的缓存（含预译写入或手动重译），0ms 直接命中
+      // 永久固定缓存优先：无论何种翻译模式，只要 translation_cache.json 已有该语境下的缓存（含预译写入或手动重译），L1 命中则 0ms 返回；桌面端 L1 未命中时按需从 Rust 增量水合（含 exact 与 wordFallback 键）
       if (model) {
-        const cachedExact =
+        let cachedExact =
           cache.getExactByKeys(model, candidateKeys, payload.sentence) ??
           (blockText && blockText !== payload.sentence
             ? cache.getExactByKeys(model, candidateKeys, blockText)
             : undefined);
+
+        if (!cachedExact && studyhubApi.isDesktopClient()) {
+          const sentences =
+            blockText && blockText !== payload.sentence
+              ? [payload.sentence, blockText]
+              : [payload.sentence];
+          const lookupKeys = Array.from(
+            new Set([
+              ...candidateKeys.flatMap((wk) =>
+                sentences.map((sent) => translationExactCacheKey(model, wk, sent)),
+              ),
+              ...candidateKeys.map((wk) => translationWordFallbackCacheKey(model, wk)),
+            ]),
+          );
+          if (lookupKeys.length > 0) {
+            try {
+              const fetched = await studyhubApi.lookupTranslationCacheKeys(lookupKeys);
+              if (lookupSeqRef.current !== seq) return;
+              if (Object.keys(fetched).length > 0) {
+                cache.importEntries(fetched);
+                cachedExact =
+                  cache.getExactByKeys(model, candidateKeys, payload.sentence) ??
+                  (blockText && blockText !== payload.sentence
+                    ? cache.getExactByKeys(model, candidateKeys, blockText)
+                    : undefined);
+              }
+            } catch {
+              // 忽略增量缓存查询失败
+            }
+          }
+        }
+
         if (cachedExact) {
           const mergedCached = mergeLookupEnrichment(result, cachedExact);
           setActiveLookup((prev) =>
@@ -753,6 +926,41 @@ export default function App() {
           );
           await recordExistingWordLookupCount(mergedCached, payload, trigger, false);
           return;
+        }
+      }
+
+      // 桌面端若页面预译分析在 L1 未命中，即使关闭自动预译也先从 Rust 按需水合一次再构造 preAnalyzed
+      if (!effectiveBlockAnalysis && studyhubApi.isDesktopClient() && model) {
+        const pageTexts = Array.from(
+          new Set(
+            [blockText, payload.sentence].filter((t): t is string =>
+              Boolean(t && hasAnalyzableEnglish(t)),
+            ),
+          ),
+        );
+        if (pageTexts.length > 0) {
+          const pageKeys = pageTexts.map((t) => pageAnalysisCacheKey(model, t));
+          try {
+            const fetchedPage = await studyhubApi.getPageAnalysisCacheEntries(pageKeys);
+            if (lookupSeqRef.current !== seq) return;
+            for (const k of pageKeys) {
+              hydratedPageKeysRef.current.add(k);
+            }
+            if (Object.keys(fetchedPage).length > 0) {
+              pageAnalysisCacheRef.current?.importEntries(fetchedPage);
+              setPageAnalysisTick((t) => t + 1);
+              effectiveBlockAnalysis =
+                (blockText ? pageAnalysisCacheRef.current?.get(model, blockText) : undefined) ??
+                pageAnalysisCacheRef.current?.get(model, payload.sentence);
+              if (effectiveBlockAnalysis) {
+                setActiveLookup((prev) =>
+                  prev ? { ...prev, blockAnalysis: effectiveBlockAnalysis } : null,
+                );
+              }
+            }
+          } catch {
+            // 忽略页面分析按需水合失败
+          }
         }
       }
 
@@ -989,11 +1197,24 @@ export default function App() {
     const deleteKeys = Array.from(
       new Set([cacheWordKey, normalizeWordKey(targetSurface)].filter(Boolean)),
     );
+    const exactKeysToDelete: string[] = [];
     for (const k of deleteKeys) {
       persistentCacheRef.current?.deleteExact(model, k, activeLookup.sentence);
+      if (model) {
+        exactKeysToDelete.push(translationExactCacheKey(model, k, activeLookup.sentence));
+      }
       if (activeLookup.blockText && activeLookup.blockText !== activeLookup.sentence) {
         persistentCacheRef.current?.deleteExact(model, k, activeLookup.blockText);
+        if (model) {
+          exactKeysToDelete.push(translationExactCacheKey(model, k, activeLookup.blockText));
+        }
       }
+    }
+    if (studyhubApi.isDesktopClient() && exactKeysToDelete.length > 0) {
+      for (const ek of exactKeysToDelete) {
+        delete pendingTranslationUpsertsRef.current[ek];
+      }
+      void studyhubApi.deleteTranslationCacheKeys(exactKeysToDelete).catch(() => {});
     }
 
     setActiveLookup((prev) =>
@@ -1181,7 +1402,18 @@ export default function App() {
       if (patch.word || patch.clear_ai_cache) {
         const oldEntry = words.find((w) => w.id === id);
         if (oldEntry) {
-          persistentCacheRef.current?.deleteByWord(normalizeWordKey(oldEntry.word));
+          const oldWordKey = normalizeWordKey(oldEntry.word);
+          persistentCacheRef.current?.deleteByWord(oldWordKey);
+          if (studyhubApi.isDesktopClient() && oldWordKey) {
+            const normalized = oldEntry.word.trim().toLowerCase();
+            for (const key of Object.keys(pendingTranslationUpsertsRef.current)) {
+              const parts = key.split('|');
+              if (parts.length >= 3 && parts[2] === normalized) {
+                delete pendingTranslationUpsertsRef.current[key];
+              }
+            }
+            void studyhubApi.deleteTranslationCacheByWord(oldWordKey).catch(() => {});
+          }
         }
       }
       const updated = await studyhubApi.updateVocab(id, patch);
@@ -1195,7 +1427,18 @@ export default function App() {
     async (id: string) => {
       const target = words.find((w) => w.id === id);
       if (target) {
-        persistentCacheRef.current?.deleteByWord(normalizeWordKey(target.word));
+        const targetWordKey = normalizeWordKey(target.word);
+        persistentCacheRef.current?.deleteByWord(targetWordKey);
+        if (studyhubApi.isDesktopClient() && targetWordKey) {
+          const normalized = target.word.trim().toLowerCase();
+          for (const key of Object.keys(pendingTranslationUpsertsRef.current)) {
+            const parts = key.split('|');
+            if (parts.length >= 3 && parts[2] === normalized) {
+              delete pendingTranslationUpsertsRef.current[key];
+            }
+          }
+          void studyhubApi.deleteTranslationCacheByWord(targetWordKey).catch(() => {});
+        }
         failedAutoTranslateIdsRef.current.delete(id);
       }
       const updated = await studyhubApi.deleteVocab(id);
@@ -1333,9 +1576,10 @@ export default function App() {
     async (dir: string) => {
       const nextStatus = await studyhubApi.setDataDir(dir);
       setFolderStatus(nextStatus);
+      resetClientCacheState();
       await refreshAll();
     },
-    [refreshAll],
+    [refreshAll, resetClientCacheState],
   );
 
   const handleImportInbox = useCallback(
@@ -1435,7 +1679,49 @@ export default function App() {
     (text: string): PageBlockAnalysis | undefined => {
       void pageAnalysisTick;
       if (!activeTranslationModel || !text) return undefined;
-      return pageAnalysisCacheRef.current?.get(activeTranslationModel, text);
+      const hit = pageAnalysisCacheRef.current?.get(activeTranslationModel, text);
+      if (hit) return hit;
+
+      if (studyhubApi.isDesktopClient() && hasAnalyzableEnglish(text)) {
+        const key = pageAnalysisCacheKey(activeTranslationModel, text);
+        if (
+          !hydratedPageKeysRef.current.has(key) &&
+          !hydratingPageKeysRef.current.has(key) &&
+          !pendingHydratePageKeysRef.current.has(key)
+        ) {
+          pendingHydratePageKeysRef.current.add(key);
+          if (!pageHydrateMicrotaskScheduledRef.current) {
+            pageHydrateMicrotaskScheduledRef.current = true;
+            queueMicrotask(() => {
+              pageHydrateMicrotaskScheduledRef.current = false;
+              const keysToFetch = Array.from(pendingHydratePageKeysRef.current);
+              pendingHydratePageKeysRef.current.clear();
+              if (keysToFetch.length === 0) return;
+              for (const k of keysToFetch) {
+                hydratingPageKeysRef.current.add(k);
+              }
+              void studyhubApi
+                .getPageAnalysisCacheEntries(keysToFetch)
+                .then((fetched) => {
+                  for (const k of keysToFetch) {
+                    hydratedPageKeysRef.current.add(k);
+                  }
+                  if (Object.keys(fetched).length > 0) {
+                    pageAnalysisCacheRef.current?.importEntries(fetched);
+                    setPageAnalysisTick((t) => t + 1);
+                  }
+                })
+                .catch(() => {})
+                .finally(() => {
+                  for (const k of keysToFetch) {
+                    hydratingPageKeysRef.current.delete(k);
+                  }
+                });
+            });
+          }
+        }
+      }
+      return undefined;
     },
     [activeTranslationModel, pageAnalysisTick],
   );
@@ -1463,9 +1749,6 @@ export default function App() {
       texts: string[],
       options?: { subject?: string; force?: boolean; silent?: boolean },
     ): Promise<void> => {
-      if (!canAutoPreAnalyze) return;
-      if (!options?.force && !preferences.autoPreAnalyzePage) return;
-
       const model = activeTranslationModel;
       const cache = pageAnalysisCacheRef.current;
       if (!cache || !model) return;
@@ -1481,10 +1764,48 @@ export default function App() {
       }
       if (uniqueItems.length === 0) return;
 
+      if (!options?.force && studyhubApi.isDesktopClient()) {
+        const toHydrate = uniqueItems.filter(
+          (item) =>
+            !cache.get(model, item.raw) && !hydratingPageKeysRef.current.has(item.key),
+        );
+        if (toHydrate.length > 0) {
+          for (const item of toHydrate) {
+            hydratingPageKeysRef.current.add(item.key);
+          }
+          try {
+            const fetched = await studyhubApi.getPageAnalysisCacheEntries(
+              toHydrate.map((item) => item.key),
+            );
+            for (const item of toHydrate) {
+              hydratedPageKeysRef.current.add(item.key);
+            }
+            if (Object.keys(fetched).length > 0) {
+              cache.importEntries(fetched);
+              setPageAnalysisTick((t) => t + 1);
+            }
+          } catch {
+            // 忽略批量按需水合失败
+          } finally {
+            for (const item of toHydrate) {
+              hydratingPageKeysRef.current.delete(item.key);
+            }
+          }
+        }
+      }
+
+      if (!canAutoPreAnalyze) return;
+      if (!options?.force && !preferences.autoPreAnalyzePage) return;
+
       if (options?.force) {
         for (const item of uniqueItems) {
           cache.delete(model, item.raw);
           pageErrorsRef.current.delete(item.key);
+          hydratedPageKeysRef.current.delete(item.key);
+          if (studyhubApi.isDesktopClient()) {
+            delete pendingPageUpsertsRef.current[item.key];
+            void studyhubApi.deletePageAnalysisCacheEntry(item.key).catch(() => {});
+          }
         }
       }
 
@@ -2152,6 +2473,7 @@ export default function App() {
                   const res = await studyhubApi.pickDataDir();
                   if (!res.canceled && res.status) {
                     setFolderStatus(res.status);
+                    resetClientCacheState();
                     await refreshAll();
                   }
                 }}

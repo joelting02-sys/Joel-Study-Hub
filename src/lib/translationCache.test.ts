@@ -5,9 +5,12 @@ import {
   isBasicStopWord,
   isCorruptedLookupResult,
   isCorruptedTranslationText,
+  LEGACY_TRANSLATION_CACHE_KEY,
   mergeVocabIntoLocalLookup,
   PersistentTranslationCache,
   shouldSkipAutoApiLookup,
+  translationExactCacheKey,
+  translationWordFallbackCacheKey,
   vocabAiCacheFromLookup,
   type StorageLike,
 } from './translationCache';
@@ -443,4 +446,90 @@ test('PersistentTranslationCache setBatch persists once and respects overwrite f
     cache.getExactByKeys('m1', ['retain'], 'Retaining talent matters.')?.meaning_zh,
     '留存；维持（手动重译）',
   );
+});
+
+test('PersistentTranslationCache L1 null-storage mode emits delta-only upserts, caps LRU on importEntries, and clears cleanly', () => {
+  assert.equal(LEGACY_TRANSLATION_CACHE_KEY, 'studyhub_ai_translate_cache_v4');
+  const cache = new PersistentTranslationCache(null, LEGACY_TRANSLATION_CACHE_KEY, 3);
+
+  let persistCalls = 0;
+  const deltas: Array<Record<string, LookupResult>> = [];
+  cache.setOnPersist(() => {
+    persistCalls += 1;
+  });
+  cache.setOnDelta((upserts) => {
+    deltas.push(upserts);
+  });
+
+  // importEntries must NOT trigger onPersist or onDelta, and must cap at maxEntries=3
+  cache.importEntries({
+    [translationExactCacheKey('m1', 'alpha', 's1')]: {
+      word: 'alpha',
+      surface: 'alpha',
+      phonetic: '',
+      pos: 'n.',
+      meaning_zh: '阿尔法',
+      source: 'api',
+      found: true,
+    },
+    [translationExactCacheKey('m1', 'beta', 's2')]: {
+      word: 'beta',
+      surface: 'beta',
+      phonetic: '',
+      pos: 'n.',
+      meaning_zh: '贝塔',
+      source: 'api',
+      found: true,
+    },
+    [translationExactCacheKey('m1', 'gamma', 's3')]: {
+      word: 'gamma',
+      surface: 'gamma',
+      phonetic: '',
+      pos: 'n.',
+      meaning_zh: '伽马',
+      source: 'api',
+      found: true,
+    },
+    [translationWordFallbackCacheKey('m1', 'delta')]: {
+      word: 'delta',
+      surface: 'delta',
+      phonetic: '',
+      pos: 'n.',
+      meaning_zh: '德尔塔',
+      source: 'api',
+      found: true,
+    },
+  });
+  assert.equal(persistCalls, 0);
+  assert.equal(deltas.length, 0);
+  assert.equal(Object.keys(cache.exportEntries()).length, 3);
+  assert.equal(cache.getExact('m1', 'alpha', 's1'), undefined);
+  assert.equal(cache.getWordFallback('m1', 'delta')?.meaning_zh, '德尔塔');
+
+  // setBatch emits only the newly written delta keys
+  cache.setBatch([
+    {
+      model: 'm1',
+      wordKey: 'epsilon',
+      sentence: 'Epsilon test.',
+      result: {
+        word: 'epsilon',
+        surface: 'epsilon',
+        phonetic: '',
+        pos: 'n.',
+        meaning_zh: '艾普西隆',
+        source: 'api',
+        found: true,
+      },
+    },
+  ]);
+  assert.equal(persistCalls, 1);
+  assert.equal(deltas.length, 1);
+  assert.deepEqual(Object.keys(deltas[0]).sort(), [
+    translationExactCacheKey('m1', 'epsilon', 'Epsilon test.'),
+    translationWordFallbackCacheKey('m1', 'epsilon'),
+  ].sort());
+
+  cache.clear();
+  assert.deepEqual(cache.exportEntries(), {});
 });

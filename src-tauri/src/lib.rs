@@ -16,23 +16,157 @@ use models::{
     ProbeSyncPeerInput, QuizFile, QuizResultFile, QuizzesResponse, ResultsResponse,
     SaveResultResponse, SaveTranslationConfigInput, StartSyncServerInput, StorageChangeEvent,
     SyncExchangeReport, SyncPeerInfo, SyncServerInfo, SyncWithPeerInput, TranslateWordInput,
-    TranslationApiStatus, TtsAudioInput, TtsAudioResult, UpdateVocabPatch, VocabFile,
-    VocabInboxFile,
+    TranslationAlias, TranslationApiStatus, TtsAudioInput, TtsAudioResult, UpdateVocabPatch,
+    VocabFile, VocabInboxFile,
 };
+use std::collections::HashMap;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::time::{Duration, Instant};
 use storage::StudyHubStorage;
 use sync::SyncServerManager;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri::menu::{Menu, MenuItem};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri::window::Color;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri::{Theme, WebviewWindowBuilder};
 use tauri::{AppHandle, Emitter, Manager, State};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use updater::UpdaterManager;
+
+#[cfg(windows)]
+const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\JoelStudyHubDesktopApp\0";
+#[cfg(windows)]
+const WAKE_EVENT_NAME: &str = "Local\\JoelStudyHubWakeWindow\0";
+
+#[cfg(windows)]
+struct SingleInstanceGuard {
+    handle: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+impl SingleInstanceGuard {
+    fn acquire() -> Result<Option<Self>, String> {
+        use std::ptr;
+        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+
+        let name: Vec<u16> = SINGLE_INSTANCE_MUTEX_NAME.encode_utf16().collect();
+        let handle = unsafe { CreateMutexW(ptr::null(), 1, name.as_ptr()) };
+        if handle.is_null() {
+            return Err(format!(
+                "CreateMutexW failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            unsafe {
+                CloseHandle(handle);
+            }
+            return Ok(None);
+        }
+        Ok(Some(Self { handle }))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.handle);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn signal_existing_instance_wake() {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
+
+    let name: Vec<u16> = WAKE_EVENT_NAME.encode_utf16().collect();
+    let handle = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
+    if !handle.is_null() {
+        unsafe {
+            let _ = SetEvent(handle);
+            CloseHandle(handle);
+        }
+    }
+}
+
+#[cfg(windows)]
+struct WakeEventHandle(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+unsafe impl Send for WakeEventHandle {}
+#[cfg(windows)]
+unsafe impl Sync for WakeEventHandle {}
+
+#[cfg(windows)]
+impl Drop for WakeEventHandle {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn create_wake_event() -> Option<Arc<WakeEventHandle>> {
+    use std::ptr;
+    use windows_sys::Win32::System::Threading::CreateEventW;
+
+    let name: Vec<u16> = WAKE_EVENT_NAME.encode_utf16().collect();
+    let handle = unsafe { CreateEventW(ptr::null(), 0, 0, name.as_ptr()) };
+    if handle.is_null() {
+        None
+    } else {
+        Some(Arc::new(WakeEventHandle(handle)))
+    }
+}
+
+#[cfg(windows)]
+fn spawn_wake_listener(
+    app: AppHandle,
+    wake_event: Arc<WakeEventHandle>,
+    shutdown: Arc<AtomicBool>,
+) {
+    let _ = std::thread::Builder::new()
+        .name("studyhub-wake-listener".to_string())
+        .spawn(move || {
+            use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+            use windows_sys::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+
+            loop {
+                let wait_res = unsafe { WaitForSingleObject(wake_event.0, INFINITE) };
+                if shutdown.load(Ordering::SeqCst) || wait_res != WAIT_OBJECT_0 {
+                    break;
+                }
+                let app_clone = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    create_or_focus_main_window(&app_clone);
+                });
+            }
+        });
+}
+
+#[cfg(windows)]
+fn shutdown_wake_listener(state: &AppState) {
+    state.wake_shutdown.store(true, Ordering::SeqCst);
+    if let Some(ev) = &state.wake_event {
+        unsafe {
+            let _ = windows_sys::Win32::System::Threading::SetEvent(ev.0);
+        }
+    }
+}
 
 struct AppState {
     storage: Arc<Mutex<StudyHubStorage>>,
@@ -40,6 +174,207 @@ struct AppState {
     watcher: Mutex<Option<RecommendedWatcher>>,
     updater: Arc<UpdaterManager>,
     sync_server: Arc<SyncServerManager>,
+    dark_mode: AtomicBool,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    window_lock: Mutex<()>,
+    allow_exit: AtomicBool,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    has_tray: AtomicBool,
+    #[cfg(windows)]
+    wake_shutdown: Arc<AtomicBool>,
+    #[cfg(windows)]
+    wake_event: Option<Arc<WakeEventHandle>>,
+}
+
+pub(crate) fn allow_app_exit(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.allow_exit.store(true, Ordering::SeqCst);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            state.sync_server.stop(Some(app));
+            if let Ok(mut w) = state.watcher.lock() {
+                *w = None;
+            }
+        }
+        #[cfg(windows)]
+        shutdown_wake_listener(&state);
+    }
+}
+
+fn has_tray_launch_flag<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter()
+        .any(|a| matches!(a.as_ref(), "--tray" | "--minimized" | "--background"))
+}
+
+fn parse_theme_is_dark(theme: &str) -> Result<bool, String> {
+    match theme.trim().to_ascii_lowercase().as_str() {
+        "dark" => Ok(true),
+        "light" => Ok(false),
+        _ => Err("不支持的主题模式（仅支持 light 或 dark）".to_string()),
+    }
+}
+
+fn read_theme_is_dark(config_path: &Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(config_path) else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    val.get("theme")
+        .and_then(|v| v.as_str())
+        .map(|s| s.eq_ignore_ascii_case("dark"))
+        .unwrap_or(false)
+}
+
+fn persist_theme_to_config(config_path: &Path, is_dark: bool) -> Result<(), String> {
+    let mut root_obj = std::fs::read_to_string(config_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let theme_str = if is_dark { "dark" } else { "light" };
+    root_obj.insert(
+        "theme".to_string(),
+        serde_json::Value::String(theme_str.to_string()),
+    );
+    let json = serde_json::to_string_pretty(&serde_json::Value::Object(root_obj))
+        .map_err(|e| format!("序列化主题配置失败: {e}"))?;
+    storage::atomic_write_file(config_path, &json)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn apply_dark_titlebar(window: &tauri::WebviewWindow, is_dark: bool) {
+    let theme = if is_dark { Theme::Dark } else { Theme::Light };
+    let bg = if is_dark {
+        Color(12, 12, 14, 255)
+    } else {
+        Color(247, 247, 248, 255)
+    };
+    let _ = window.set_theme(Some(theme));
+    let _ = window.set_background_color(Some(bg));
+
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+        if let Ok(hwnd) = window.hwnd() {
+            let raw_hwnd = hwnd.0 as windows_sys::Win32::Foundation::HWND;
+            let enabled: i32 = if is_dark { 1 } else { 0 };
+            unsafe {
+                let hr = DwmSetWindowAttribute(
+                    raw_hwnd,
+                    20,
+                    &enabled as *const i32 as *const _,
+                    std::mem::size_of::<i32>() as u32,
+                );
+                if hr != 0 {
+                    let _ = DwmSetWindowAttribute(
+                        raw_hwnd,
+                        19,
+                        &enabled as *const i32 as *const _,
+                        std::mem::size_of::<i32>() as u32,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn create_or_focus_main_window(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let _guard = state.window_lock.lock().unwrap();
+    let is_dark = state.dark_mode.load(Ordering::SeqCst);
+
+    if let Some(win) = app.get_webview_window("main") {
+        apply_dark_titlebar(&win, is_dark);
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        return;
+    }
+
+    let Some(win_cfg) = app.config().app.windows.first().cloned() else {
+        return;
+    };
+    let theme = if is_dark { Theme::Dark } else { Theme::Light };
+    let bg = if is_dark {
+        Color(12, 12, 14, 255)
+    } else {
+        Color(247, 247, 248, 255)
+    };
+
+    let builder = match WebviewWindowBuilder::from_config(app, &win_cfg) {
+        Ok(b) => b,
+        Err(_) => return,
+    };
+
+    if let Ok(win) = builder
+        .visible(false)
+        .theme(Some(theme))
+        .background_color(bg)
+        .build()
+    {
+        apply_dark_titlebar(&win, is_dark);
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn setup_tray(app: &AppHandle) -> bool {
+    let Ok(open_item) = MenuItem::with_id(app, "tray_open", "打开主界面", true, None::<&str>) else {
+        return false;
+    };
+    let Ok(quit_item) = MenuItem::with_id(app, "tray_quit", "彻底退出", true, None::<&str>) else {
+        return false;
+    };
+    let Ok(menu) = Menu::with_items(app, &[&open_item, &quit_item]) else {
+        return false;
+    };
+
+    let mut builder = TrayIconBuilder::with_id("studyhub-tray")
+        .tooltip("Joel Study Hub")
+        .menu(&menu)
+        .show_menu_on_left_click(false);
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+
+    builder = builder
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "tray_open" => {
+                create_or_focus_main_window(app);
+            }
+            "tray_quit" => {
+                allow_app_exit(app);
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }
+            | TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } => {
+                create_or_focus_main_window(tray.app_handle());
+            }
+            _ => {}
+        });
+
+    builder.build(app).is_ok()
 }
 
 fn emit_storage_event(app: &AppHandle, event: StorageChangeEvent) {
@@ -866,6 +1201,59 @@ fn save_translation_cache(
 }
 
 #[tauri::command]
+fn lookup_translation_cache_keys(
+    state: State<'_, AppState>,
+    keys: Vec<String>,
+) -> HashMap<String, serde_json::Value> {
+    state
+        .storage
+        .lock()
+        .unwrap()
+        .lookup_translation_cache_keys(keys)
+}
+
+#[tauri::command]
+fn upsert_translation_cache_entries(
+    state: State<'_, AppState>,
+    entries: HashMap<String, serde_json::Value>,
+) -> Result<usize, String> {
+    state
+        .storage
+        .lock()
+        .unwrap()
+        .upsert_translation_cache_entries(entries)
+}
+
+#[tauri::command]
+fn delete_translation_cache_keys(
+    state: State<'_, AppState>,
+    keys: Vec<String>,
+) -> Result<usize, String> {
+    state
+        .storage
+        .lock()
+        .unwrap()
+        .delete_translation_cache_keys(keys)
+}
+
+#[tauri::command]
+fn delete_translation_cache_by_word(
+    state: State<'_, AppState>,
+    word_key: String,
+) -> Result<usize, String> {
+    state
+        .storage
+        .lock()
+        .unwrap()
+        .delete_translation_cache_by_word(word_key)
+}
+
+#[tauri::command]
+fn get_translation_cache_aliases(state: State<'_, AppState>) -> Vec<TranslationAlias> {
+    state.storage.lock().unwrap().get_translation_cache_aliases()
+}
+
+#[tauri::command]
 fn get_quiz_progress(state: State<'_, AppState>) -> serde_json::Value {
     state.storage.lock().unwrap().read_quiz_progress()
 }
@@ -905,6 +1293,42 @@ fn save_page_analysis_cache(
         ok: true,
         error: None,
     })
+}
+
+#[tauri::command]
+fn get_page_analysis_cache_entries(
+    state: State<'_, AppState>,
+    keys: Vec<String>,
+) -> HashMap<String, serde_json::Value> {
+    state
+        .storage
+        .lock()
+        .unwrap()
+        .get_page_analysis_cache_entries(keys)
+}
+
+#[tauri::command]
+fn upsert_page_analysis_cache_entries(
+    state: State<'_, AppState>,
+    entries: HashMap<String, serde_json::Value>,
+) -> Result<usize, String> {
+    state
+        .storage
+        .lock()
+        .unwrap()
+        .upsert_page_analysis_cache_entries(entries)
+}
+
+#[tauri::command]
+fn delete_page_analysis_cache_entry(
+    state: State<'_, AppState>,
+    key: String,
+) -> Result<bool, String> {
+    state
+        .storage
+        .lock()
+        .unwrap()
+        .delete_page_analysis_cache_entry(key)
 }
 
 #[tauri::command]
@@ -976,8 +1400,41 @@ async fn generate_grammar_drills_cmd(
     translator::generate_grammar_drills_with_api(&config_path, Some(&data_dir), input).await
 }
 
+#[tauri::command]
+fn set_window_theme(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    theme: String,
+) -> Result<(), String> {
+    let is_dark = parse_theme_is_dark(&theme)?;
+    state.dark_mode.store(is_dark, Ordering::SeqCst);
+    {
+        let guard = state.storage.lock().unwrap();
+        persist_theme_to_config(guard.config_path(), is_dark)?;
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(win) = app.get_webview_window("main") {
+        apply_dark_titlebar(&win, is_dark);
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = app;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    let _single_instance_guard = match SingleInstanceGuard::acquire() {
+        Ok(Some(guard)) => Some(guard),
+        Ok(None) => {
+            if !has_tray_launch_flag(std::env::args()) {
+                signal_existing_instance_wake();
+            }
+            return;
+        }
+        Err(_) => None,
+    };
+
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init());
@@ -994,6 +1451,10 @@ pub fn run() {
                 app_data_dir,
                 app_config_dir,
             )));
+            let initial_dark = {
+                let guard = storage.lock().unwrap();
+                read_theme_is_dark(guard.config_path())
+            };
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             let watcher = Mutex::new(None);
             let version_for_sync = version.clone();
@@ -1001,27 +1462,63 @@ pub fn run() {
             let sync_server = Arc::new(SyncServerManager::new());
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            restart_watcher(app.handle(), &storage, &watcher);
+            let has_tray = setup_tray(app.handle());
+
+            #[cfg(windows)]
+            let wake_shutdown = Arc::new(AtomicBool::new(false));
+            #[cfg(windows)]
+            let wake_event = create_wake_event();
+            #[cfg(windows)]
+            let wake_event_for_thread = wake_event.clone();
+            #[cfg(windows)]
+            let wake_shutdown_for_thread = Arc::clone(&wake_shutdown);
+
+            app.manage(AppState {
+                storage: Arc::clone(&storage),
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                watcher,
+                updater,
+                sync_server: Arc::clone(&sync_server),
+                dark_mode: AtomicBool::new(initial_dark),
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                window_lock: Mutex::new(()),
+                allow_exit: AtomicBool::new(false),
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                has_tray: AtomicBool::new(has_tray),
+                #[cfg(windows)]
+                wake_shutdown,
+                #[cfg(windows)]
+                wake_event,
+            });
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
-                let storage_for_sync = Arc::clone(&storage);
-                let server_for_sync = Arc::clone(&sync_server);
-                let _ = server_for_sync.start(
+                let state = app.state::<AppState>();
+                restart_watcher(app.handle(), &state.storage, &state.watcher);
+                let _ = sync_server.start(
                     Some(app.handle().clone()),
-                    storage_for_sync,
+                    storage,
                     version_for_sync,
                     StartSyncServerInput::default(),
                 );
             }
 
-            app.manage(AppState {
-                storage,
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                watcher,
-                updater,
-                sync_server,
-            });
+            #[cfg(windows)]
+            if let Some(ev) = wake_event_for_thread {
+                spawn_wake_listener(app.handle().clone(), ev, wake_shutdown_for_thread);
+            }
+
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                let start_in_tray = has_tray_launch_flag(std::env::args());
+                if !start_in_tray || !has_tray {
+                    create_or_focus_main_window(app.handle());
+                }
+            }
+
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let _ = version_for_sync;
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1069,17 +1566,94 @@ pub fn run() {
             import_sync_package_base64,
             get_translation_cache,
             save_translation_cache,
+            lookup_translation_cache_keys,
+            upsert_translation_cache_entries,
+            delete_translation_cache_keys,
+            delete_translation_cache_by_word,
+            get_translation_cache_aliases,
             get_quiz_progress,
             save_quiz_progress,
             get_page_analysis_cache,
             save_page_analysis_cache,
+            get_page_analysis_cache_entries,
+            upsert_page_analysis_cache_entries,
+            delete_page_analysis_cache_entry,
             get_speaking_bank,
             save_speaking_bank,
             coach_speaking_cmd,
             generate_speaking_drills_cmd,
             check_grammar_sentence_cmd,
-            generate_grammar_drills_cmd
+            generate_grammar_drills_cmd,
+            set_window_theme
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running StudyHub Tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building StudyHub Tauri application")
+        .run(|app_handle, event| {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    if code.is_none()
+                        && !state.allow_exit.load(Ordering::SeqCst)
+                        && state.has_tray.load(Ordering::SeqCst)
+                    {
+                        api.prevent_exit();
+                        return;
+                    }
+                    #[cfg(windows)]
+                    shutdown_wake_listener(&state);
+                }
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let _ = (app_handle, event);
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_launch_flags_are_detected() {
+        assert!(has_tray_launch_flag(["studyhub.exe", "--tray"]));
+        assert!(has_tray_launch_flag(["studyhub.exe", "--minimized"]));
+        assert!(has_tray_launch_flag(["studyhub.exe", "--background"]));
+        assert!(!has_tray_launch_flag(["studyhub.exe"]));
+        assert!(!has_tray_launch_flag(["studyhub.exe", "--foo"]));
+        assert!(!has_tray_launch_flag(Vec::<&str>::new()));
+    }
+
+    #[test]
+    fn theme_config_persistence_preserves_existing_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("studyhub-config.json");
+
+        assert!(!read_theme_is_dark(&cfg_path));
+        assert_eq!(parse_theme_is_dark("dark"), Ok(true));
+        assert_eq!(parse_theme_is_dark("Light"), Ok(false));
+        assert!(parse_theme_is_dark("sepia").is_err());
+
+        std::fs::write(
+            &cfg_path,
+            r#"{"dataDir":"C:\\Temp\\StudyHub","sync":{"deviceId":"abc"},"translation":{"provider":"openai"}}"#,
+        )
+        .unwrap();
+
+        persist_theme_to_config(&cfg_path, true).unwrap();
+        assert!(read_theme_is_dark(&cfg_path));
+
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(raw["dataDir"], "C:\\Temp\\StudyHub");
+        assert_eq!(raw["sync"]["deviceId"], "abc");
+        assert_eq!(raw["translation"]["provider"], "openai");
+        assert_eq!(raw["theme"], "dark");
+
+        persist_theme_to_config(&cfg_path, false).unwrap();
+        assert!(!read_theme_is_dark(&cfg_path));
+
+        let raw_light: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(raw_light["dataDir"], "C:\\Temp\\StudyHub");
+        assert_eq!(raw_light["theme"], "light");
+    }
 }

@@ -576,6 +576,7 @@ impl UpdaterManager {
         let app_clone = app.clone();
         std::thread::spawn(move || {
             std::thread::sleep(exit_delay);
+            crate::allow_app_exit(&app_clone);
             app_clone.exit(0);
         });
 

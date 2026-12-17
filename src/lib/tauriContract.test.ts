@@ -371,3 +371,45 @@ test('Android QR scanner and LAN sync contracts avoid crashing barcode plugin an
   );
   assert.match(studioTsx, /data-testid="grammar-lesson-studio"/);
 });
+
+test('Incremental cache IPC commands, compact storage index, and desktop on-demand hydration contracts hold', () => {
+  const apiSrc = fs.readFileSync(path.join(rootDir, 'src', 'api', 'studyhubApi.ts'), 'utf-8');
+  const libRs = fs.readFileSync(path.join(rootDir, 'src-tauri', 'src', 'lib.rs'), 'utf-8');
+  const storageRs = fs.readFileSync(path.join(rootDir, 'src-tauri', 'src', 'storage.rs'), 'utf-8');
+  const appSrc = fs.readFileSync(path.join(rootDir, 'src', 'App.tsx'), 'utf-8');
+
+  const incrementalCmds = [
+    'lookup_translation_cache_keys',
+    'upsert_translation_cache_entries',
+    'delete_translation_cache_keys',
+    'delete_translation_cache_by_word',
+    'get_translation_cache_aliases',
+    'get_page_analysis_cache_entries',
+    'upsert_page_analysis_cache_entries',
+    'delete_page_analysis_cache_entry',
+  ];
+  for (const cmd of incrementalCmds) {
+    assert.ok(apiSrc.includes(`'${cmd}'`), `studyhubApi.ts must wrap ${cmd}`);
+    // Ensure command is defined without desktop-only #[cfg] guard right above it
+    const cmdDefMatch = libRs.match(new RegExp(`([^\\n]{0,120}\\n)?#\\[tauri::command\\]\\s*(?:async\\s+)?fn\\s+${cmd}\\b`));
+    assert.ok(cmdDefMatch, `lib.rs must define #[tauri::command] fn ${cmd}`);
+    assert.doesNotMatch(
+      cmdDefMatch[0],
+      /target_os\s*=\s*"android"/,
+      `Incremental cache command ${cmd} must be cross-platform (not desktop-only)`,
+    );
+  }
+
+  assert.match(storageRs, /TRANSLATION_CACHE_MAX_ENTRIES:\s*usize\s*=\s*1_000_000/);
+  assert.match(storageRs, /PAGE_ANALYSIS_CACHE_MAX_ENTRIES:\s*usize\s*=\s*200_000/);
+  assert.match(storageRs, /Mutex<CacheIndex>/);
+  assert.match(storageRs, /serde_json::to_string\(&payload\)/);
+
+  assert.match(appSrc, /localStorage\.removeItem\(LEGACY_TRANSLATION_CACHE_KEY\)/);
+  assert.match(appSrc, /localStorage\.removeItem\(LEGACY_PAGE_ANALYSIS_CACHE_KEY\)/);
+  assert.match(appSrc, /getTranslationCacheAliases/);
+  assert.match(appSrc, /lookupTranslationCacheKeys/);
+  assert.match(appSrc, /getPageAnalysisCacheEntries/);
+  assert.match(appSrc, /upsertTranslationCacheEntries/);
+  assert.match(appSrc, /upsertPageAnalysisCacheEntries/);
+});

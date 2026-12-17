@@ -1,6 +1,6 @@
 [package]
 name = "studyhub"
-version = "2.3.2"
+version = "2.3.3"
 description = "Joel Study Hub — 纯本地优先 Windows 桌面学习客户端（Tauri v2 + Rust 内核）"
 authors = ["Joel"]
 edition = "2021"
@@ -31,10 +31,14 @@ semver = "1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
 notify = "6"
 tiny_http = "0.12"
 local-ip-address = "0.6"
 socket2 = "0.5"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Security", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -4,7 +4,7 @@ use crate::dictionary::{
 use crate::models::{
     AddVocabInput, AddVocabResponse, EcdictRecord, FlashcardDeckFile, FolderStatus,
     LookupOptionsInput, LookupResult, QuizFile, QuizResultFile, StorageChangeEvent,
-    UpdateVocabPatch, VocabEntry, VocabFile, VocabInboxFile, VocabInboxItem,
+    TranslationAlias, UpdateVocabPatch, VocabEntry, VocabFile, VocabInboxFile, VocabInboxItem,
 };
 use crate::vocab::{
     add_or_increment_vocab, calculate_next_review, export_vocab_to_markdown, format_today_ymd,
@@ -12,11 +12,105 @@ use crate::vocab::{
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const AGENT_GUIDE_CONTENT: &str = include_str!("../../AGENT_GUIDE.md");
+const TRANSLATION_CACHE_VERSION: u64 = 4;
+const TRANSLATION_CACHE_MAX_ENTRIES: usize = 1_000_000;
+const PAGE_ANALYSIS_CACHE_VERSION: u64 = 1;
+const PAGE_ANALYSIS_CACHE_MAX_ENTRIES: usize = 200_000;
+
+struct CacheIndex {
+    version: u64,
+    max_entries: usize,
+    loaded: bool,
+    seq: u64,
+    entries: HashMap<String, (u64, serde_json::Value)>,
+}
+
+impl CacheIndex {
+    fn new(version: u64, max_entries: usize) -> Self {
+        Self {
+            version,
+            max_entries,
+            loaded: false,
+            seq: 0,
+            entries: HashMap::new(),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.loaded = false;
+        self.seq = 0;
+        self.entries.clear();
+    }
+}
+
+fn is_corrupted_translation_text(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    trimmed.starts_with('{')
+        || trimmed.starts_with('[')
+        || trimmed.contains("\"word\":")
+        || trimmed.contains("\"meaning_zh\":")
+        || trimmed.contains("\"phonetic\":")
+        || trimmed.contains("\"context_zh\":")
+        || trimmed.contains("\"plain_zh\":")
+}
+
+fn is_valid_translation_cache_entry(val: &serde_json::Value) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    for field in ["meaning_zh", "context_zh", "plain_zh"] {
+        if let Some(s) = obj.get(field).and_then(|v| v.as_str()) {
+            if is_corrupted_translation_text(s) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn is_valid_page_analysis_cache_entry(val: &serde_json::Value) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    if let Some(t) = obj.get("translation_zh").and_then(|v| v.as_str()) {
+        if is_corrupted_translation_text(t) {
+            return false;
+        }
+    }
+    if let Some(phrases) = obj.get("phrases").and_then(|v| v.as_array()) {
+        for p in phrases {
+            for field in ["meaning_zh", "plain_zh"] {
+                if let Some(s) = p.get(field).and_then(|v| v.as_str()) {
+                    if is_corrupted_translation_text(s) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(words) = obj.get("words").and_then(|v| v.as_array()) {
+        for w in words {
+            for field in ["meaning_zh", "plain_zh"] {
+                if let Some(s) = w.get(field).and_then(|v| v.as_str()) {
+                    if is_corrupted_translation_text(s) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    true
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,6 +171,8 @@ pub struct StudyHubStorage {
     dict_index: DictionaryIndex,
     has_external_ecdict: bool,
     last_synced_at: String,
+    translation_cache_index: Mutex<CacheIndex>,
+    page_analysis_cache_index: Mutex<CacheIndex>,
 }
 
 impl StudyHubStorage {
@@ -96,6 +192,14 @@ impl StudyHubStorage {
             dict_index: build_dictionary_index(load_builtin_records()),
             has_external_ecdict: false,
             last_synced_at: Utc::now().to_rfc3339(),
+            translation_cache_index: Mutex::new(CacheIndex::new(
+                TRANSLATION_CACHE_VERSION,
+                TRANSLATION_CACHE_MAX_ENTRIES,
+            )),
+            page_analysis_cache_index: Mutex::new(CacheIndex::new(
+                PAGE_ANALYSIS_CACHE_VERSION,
+                PAGE_ANALYSIS_CACHE_MAX_ENTRIES,
+            )),
         };
         storage.initialize_data_dir();
         storage.load_external_dictionary();
@@ -110,10 +214,29 @@ impl StudyHubStorage {
             dict_index: build_dictionary_index(load_builtin_records()),
             has_external_ecdict: false,
             last_synced_at: Utc::now().to_rfc3339(),
+            translation_cache_index: Mutex::new(CacheIndex::new(
+                TRANSLATION_CACHE_VERSION,
+                TRANSLATION_CACHE_MAX_ENTRIES,
+            )),
+            page_analysis_cache_index: Mutex::new(CacheIndex::new(
+                PAGE_ANALYSIS_CACHE_VERSION,
+                PAGE_ANALYSIS_CACHE_MAX_ENTRIES,
+            )),
         };
         storage.initialize_data_dir();
         storage.load_external_dictionary();
         storage
+    }
+
+    #[cfg(test)]
+    pub fn set_cache_limits_for_test(&self, translation_max: usize, page_analysis_max: usize) {
+        self.translation_cache_index.lock().unwrap().max_entries = translation_max;
+        self.page_analysis_cache_index.lock().unwrap().max_entries = page_analysis_max;
+    }
+
+    fn reset_cache_indexes(&self) {
+        self.translation_cache_index.lock().unwrap().reset();
+        self.page_analysis_cache_index.lock().unwrap().reset();
     }
 
     fn resolve_config_path_with(app_config_dir: Option<PathBuf>) -> PathBuf {
@@ -234,6 +357,7 @@ impl StudyHubStorage {
             .trim_start_matches(r"\\?\")
             .to_string();
         self.data_dir = PathBuf::from(&clean_str);
+        self.reset_cache_indexes();
 
         let mut root_obj = fs::read_to_string(&self.config_path)
             .ok()
@@ -830,30 +954,275 @@ impl StudyHubStorage {
         }
     }
 
+    fn ensure_cache_loaded(
+        index: &mut CacheIndex,
+        path: &Path,
+        validator: fn(&serde_json::Value) -> bool,
+    ) {
+        if index.loaded {
+            return;
+        }
+        index.entries.clear();
+        index.seq = 0;
+        if let Ok(raw) = fs::read_to_string(path) {
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(entries_obj) = parsed.get("entries").and_then(|v| v.as_object()) {
+                    for (k, v) in entries_obj {
+                        if k.trim().is_empty() || !validator(v) {
+                            continue;
+                        }
+                        index.seq += 1;
+                        let seq = index.seq;
+                        index.entries.insert(k.clone(), (seq, v.clone()));
+                    }
+                }
+            }
+        }
+        Self::evict_oldest_if_needed(index);
+        index.loaded = true;
+    }
+
+    fn evict_oldest_if_needed(index: &mut CacheIndex) -> usize {
+        if index.entries.len() <= index.max_entries {
+            return 0;
+        }
+        let excess = index.entries.len() - index.max_entries;
+        if excess == 1 {
+            if let Some(oldest_key) = index
+                .entries
+                .iter()
+                .min_by_key(|(_, (seq, _))| *seq)
+                .map(|(k, _)| k.clone())
+            {
+                index.entries.remove(&oldest_key);
+                return 1;
+            }
+            return 0;
+        }
+        let mut ordered: Vec<(u64, String)> = index
+            .entries
+            .iter()
+            .map(|(k, (seq, _))| (*seq, k.clone()))
+            .collect();
+        ordered.sort_by_key(|(seq, _)| *seq);
+        let mut evicted = 0usize;
+        for (_, key) in ordered.into_iter().take(excess) {
+            if index.entries.remove(&key).is_some() {
+                evicted += 1;
+            }
+        }
+        evicted
+    }
+
+    fn touch_and_get_entry(index: &mut CacheIndex, key: &str) -> Option<serde_json::Value> {
+        let next_seq = index.seq + 1;
+        if let Some((seq, val)) = index.entries.get_mut(key) {
+            index.seq = next_seq;
+            *seq = next_seq;
+            Some(val.clone())
+        } else {
+            None
+        }
+    }
+
+    fn merge_entries_into_index(
+        index: &mut CacheIndex,
+        entries: HashMap<String, serde_json::Value>,
+        validator: fn(&serde_json::Value) -> bool,
+    ) -> (usize, bool) {
+        let mut written = 0usize;
+        let mut changed = false;
+        for (key, val) in entries {
+            if key.trim().is_empty() || !validator(&val) {
+                continue;
+            }
+            index.seq += 1;
+            let seq = index.seq;
+            match index.entries.get_mut(&key) {
+                Some((existing_seq, existing_val)) => {
+                    *existing_seq = seq;
+                    if *existing_val != val {
+                        *existing_val = val;
+                        changed = true;
+                        written += 1;
+                    }
+                }
+                None => {
+                    index.entries.insert(key, (seq, val));
+                    changed = true;
+                    written += 1;
+                }
+            }
+        }
+        (written, changed)
+    }
+
+    fn replace_cache_index_from_payload(
+        index: &mut CacheIndex,
+        payload: &serde_json::Value,
+        validator: fn(&serde_json::Value) -> bool,
+    ) {
+        index.entries.clear();
+        index.seq = 0;
+        if let Some(entries_obj) = payload.get("entries").and_then(|v| v.as_object()) {
+            for (k, v) in entries_obj {
+                if k.trim().is_empty() || !validator(v) {
+                    continue;
+                }
+                index.seq += 1;
+                let seq = index.seq;
+                index.entries.insert(k.clone(), (seq, v.clone()));
+            }
+        }
+        Self::evict_oldest_if_needed(index);
+        index.loaded = true;
+    }
+
+    fn cache_index_to_value(index: &CacheIndex) -> serde_json::Value {
+        let mut map = serde_json::Map::with_capacity(index.entries.len());
+        for (k, (_, v)) in &index.entries {
+            map.insert(k.clone(), v.clone());
+        }
+        serde_json::json!({
+            "version": index.version,
+            "entries": serde_json::Value::Object(map)
+        })
+    }
+
+    fn write_cache_index_to_disk(
+        path: &Path,
+        index: &CacheIndex,
+        err_prefix: &str,
+    ) -> Result<(), String> {
+        let payload = Self::cache_index_to_value(index);
+        let text = serde_json::to_string(&payload).map_err(|e| format!("{err_prefix}: {e}"))?;
+        atomic_write_file(path, &text)
+    }
+
     pub fn translation_cache_path(&self) -> PathBuf {
         self.data_dir.join("translation_cache.json")
     }
 
     pub fn read_translation_cache(&self) -> serde_json::Value {
         let path = self.translation_cache_path();
-        if let Ok(raw) = fs::read_to_string(&path) {
-            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if parsed.is_object() {
-                    return parsed;
-                }
-            }
-        }
-        serde_json::json!({
-            "version": 4,
-            "entries": {}
-        })
+        let mut index = self.translation_cache_index.lock().unwrap();
+        Self::ensure_cache_loaded(&mut index, &path, is_valid_translation_cache_entry);
+        Self::cache_index_to_value(&index)
     }
 
     pub fn write_translation_cache(&self, payload: &serde_json::Value) -> Result<(), String> {
         let path = self.translation_cache_path();
-        let text = serde_json::to_string_pretty(payload)
-            .map_err(|e| format!("序列化翻译缓存失败: {e}"))?;
-        atomic_write_file(&path, &text)
+        let mut index = self.translation_cache_index.lock().unwrap();
+        Self::replace_cache_index_from_payload(&mut index, payload, is_valid_translation_cache_entry);
+        Self::write_cache_index_to_disk(&path, &index, "序列化翻译缓存失败")
+    }
+
+    pub fn lookup_translation_cache_keys(
+        &self,
+        keys: Vec<String>,
+    ) -> HashMap<String, serde_json::Value> {
+        let path = self.translation_cache_path();
+        let mut index = self.translation_cache_index.lock().unwrap();
+        Self::ensure_cache_loaded(&mut index, &path, is_valid_translation_cache_entry);
+        let mut out = HashMap::new();
+        for key in keys {
+            if let Some(val) = Self::touch_and_get_entry(&mut index, &key) {
+                out.insert(key, val);
+            }
+        }
+        out
+    }
+
+    pub fn upsert_translation_cache_entries(
+        &self,
+        entries: HashMap<String, serde_json::Value>,
+    ) -> Result<usize, String> {
+        let path = self.translation_cache_path();
+        let mut index = self.translation_cache_index.lock().unwrap();
+        Self::ensure_cache_loaded(&mut index, &path, is_valid_translation_cache_entry);
+        let (written, changed) =
+            Self::merge_entries_into_index(&mut index, entries, is_valid_translation_cache_entry);
+        let evicted = Self::evict_oldest_if_needed(&mut index);
+        if changed || evicted > 0 {
+            Self::write_cache_index_to_disk(&path, &index, "序列化翻译缓存失败")?;
+        }
+        Ok(written)
+    }
+
+    pub fn delete_translation_cache_keys(&self, keys: Vec<String>) -> Result<usize, String> {
+        if keys.is_empty() {
+            return Ok(0);
+        }
+        let path = self.translation_cache_path();
+        let mut index = self.translation_cache_index.lock().unwrap();
+        Self::ensure_cache_loaded(&mut index, &path, is_valid_translation_cache_entry);
+        let mut removed = 0usize;
+        for key in keys {
+            if index.entries.remove(&key).is_some() {
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            Self::write_cache_index_to_disk(&path, &index, "序列化翻译缓存失败")?;
+        }
+        Ok(removed)
+    }
+
+    pub fn delete_translation_cache_by_word(&self, word_key: String) -> Result<usize, String> {
+        let normalized = word_key.trim().to_lowercase();
+        if normalized.is_empty() {
+            return Ok(0);
+        }
+        let path = self.translation_cache_path();
+        let mut index = self.translation_cache_index.lock().unwrap();
+        Self::ensure_cache_loaded(&mut index, &path, is_valid_translation_cache_entry);
+        let before = index.entries.len();
+        index.entries.retain(|k, _| {
+            let parts: Vec<&str> = k.split('|').collect();
+            !(parts.len() >= 3 && parts[2] == normalized)
+        });
+        let removed = before.saturating_sub(index.entries.len());
+        if removed > 0 {
+            Self::write_cache_index_to_disk(&path, &index, "序列化翻译缓存失败")?;
+        }
+        Ok(removed)
+    }
+
+    pub fn get_translation_cache_aliases(&self) -> Vec<TranslationAlias> {
+        let path = self.translation_cache_path();
+        let mut index = self.translation_cache_index.lock().unwrap();
+        Self::ensure_cache_loaded(&mut index, &path, is_valid_translation_cache_entry);
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+        let mut aliases: Vec<TranslationAlias> = Vec::new();
+        for (_, val) in index.entries.values() {
+            let Some(surface) = val.get("surface").and_then(|v| v.as_str()).map(str::trim) else {
+                continue;
+            };
+            let Some(word) = val.get("word").and_then(|v| v.as_str()).map(str::trim) else {
+                continue;
+            };
+            if surface.is_empty() || word.is_empty() {
+                continue;
+            }
+            let surface_norm = normalize_word_key(surface);
+            let word_norm = normalize_word_key(word);
+            if surface_norm.is_empty() || word_norm.is_empty() || surface_norm == word_norm {
+                continue;
+            }
+            if seen.insert((surface_norm, word_norm)) {
+                aliases.push(TranslationAlias {
+                    surface: surface.to_string(),
+                    word: word.to_string(),
+                });
+            }
+        }
+        aliases.sort_by(|a, b| {
+            a.surface
+                .to_lowercase()
+                .cmp(&b.surface.to_lowercase())
+                .then_with(|| a.word.to_lowercase().cmp(&b.word.to_lowercase()))
+        });
+        aliases
     }
 
     pub fn quiz_progress_path(&self) -> PathBuf {
@@ -888,24 +1257,62 @@ impl StudyHubStorage {
 
     pub fn read_page_analysis_cache(&self) -> serde_json::Value {
         let path = self.page_analysis_cache_path();
-        if let Ok(raw) = fs::read_to_string(&path) {
-            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if parsed.is_object() {
-                    return parsed;
-                }
-            }
-        }
-        serde_json::json!({
-            "version": 1,
-            "entries": {}
-        })
+        let mut index = self.page_analysis_cache_index.lock().unwrap();
+        Self::ensure_cache_loaded(&mut index, &path, is_valid_page_analysis_cache_entry);
+        Self::cache_index_to_value(&index)
     }
 
     pub fn write_page_analysis_cache(&self, payload: &serde_json::Value) -> Result<(), String> {
         let path = self.page_analysis_cache_path();
-        let text = serde_json::to_string_pretty(payload)
-            .map_err(|e| format!("序列化页面预译缓存失败: {e}"))?;
-        atomic_write_file(&path, &text)
+        let mut index = self.page_analysis_cache_index.lock().unwrap();
+        Self::replace_cache_index_from_payload(&mut index, payload, is_valid_page_analysis_cache_entry);
+        Self::write_cache_index_to_disk(&path, &index, "序列化页面预译缓存失败")
+    }
+
+    pub fn get_page_analysis_cache_entries(
+        &self,
+        keys: Vec<String>,
+    ) -> HashMap<String, serde_json::Value> {
+        let path = self.page_analysis_cache_path();
+        let mut index = self.page_analysis_cache_index.lock().unwrap();
+        Self::ensure_cache_loaded(&mut index, &path, is_valid_page_analysis_cache_entry);
+        let mut out = HashMap::new();
+        for key in keys {
+            if let Some(val) = Self::touch_and_get_entry(&mut index, &key) {
+                out.insert(key, val);
+            }
+        }
+        out
+    }
+
+    pub fn upsert_page_analysis_cache_entries(
+        &self,
+        entries: HashMap<String, serde_json::Value>,
+    ) -> Result<usize, String> {
+        let path = self.page_analysis_cache_path();
+        let mut index = self.page_analysis_cache_index.lock().unwrap();
+        Self::ensure_cache_loaded(&mut index, &path, is_valid_page_analysis_cache_entry);
+        let (written, changed) =
+            Self::merge_entries_into_index(&mut index, entries, is_valid_page_analysis_cache_entry);
+        let evicted = Self::evict_oldest_if_needed(&mut index);
+        if changed || evicted > 0 {
+            Self::write_cache_index_to_disk(&path, &index, "序列化页面预译缓存失败")?;
+        }
+        Ok(written)
+    }
+
+    pub fn delete_page_analysis_cache_entry(&self, key: String) -> Result<bool, String> {
+        if key.trim().is_empty() {
+            return Ok(false);
+        }
+        let path = self.page_analysis_cache_path();
+        let mut index = self.page_analysis_cache_index.lock().unwrap();
+        Self::ensure_cache_loaded(&mut index, &path, is_valid_page_analysis_cache_entry);
+        let removed = index.entries.remove(&key).is_some();
+        if removed {
+            Self::write_cache_index_to_disk(&path, &index, "序列化页面预译缓存失败")?;
+        }
+        Ok(removed)
     }
 
     pub fn speaking_bank_path(&self) -> PathBuf {
@@ -1184,5 +1591,204 @@ mod tests {
         store.write_speaking_bank(&bank_payload).unwrap();
         let loaded_bank = store.read_speaking_bank();
         assert_eq!(loaded_bank["patterns"][0]["id"], "p1");
+    }
+
+    #[test]
+    fn incremental_cache_index_filters_corrupt_entries_and_reads_never_write_disk() {
+        let tmp = tempdir().unwrap();
+        let data_dir = tmp.path().join("StudyHub");
+        let cfg_path = tmp.path().join("config.json");
+        let store = StudyHubStorage::new_with_dir(data_dir.clone(), cfg_path);
+
+        let trans_path = store.translation_cache_path();
+        let raw_pretty = serde_json::to_string_pretty(&serde_json::json!({
+            "version": 4,
+            "entries": {
+                "e|m|good|1111": {
+                    "word": "good",
+                    "surface": "goods",
+                    "meaning_zh": "商品",
+                    "source": "api",
+                    "found": true
+                },
+                "e|m|bad1|2222": {
+                    "word": "bad1",
+                    "surface": "bad1",
+                    "meaning_zh": "{\"word\":\"bad1\"",
+                    "source": "api",
+                    "found": true
+                },
+                "e|m|bad2|3333": {
+                    "word": "bad2",
+                    "surface": "bad2",
+                    "meaning_zh": "正常",
+                    "context_zh": "[broken",
+                    "source": "api",
+                    "found": true
+                },
+                "e|m|bad3|4444": {
+                    "word": "bad3",
+                    "surface": "bad3",
+                    "meaning_zh": "正常",
+                    "plain_zh": "prefix \"meaning_zh\": x",
+                    "source": "api",
+                    "found": true
+                }
+            }
+        }))
+        .unwrap();
+        fs::write(&trans_path, &raw_pretty).unwrap();
+
+        let hits = store.lookup_translation_cache_keys(vec![
+            "e|m|good|1111".to_string(),
+            "e|m|bad1|2222".to_string(),
+            "e|m|bad2|3333".to_string(),
+            "e|m|bad3|4444".to_string(),
+        ]);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits["e|m|good|1111"]["meaning_zh"], "商品");
+
+        // Reads must never rewrite disk
+        assert_eq!(fs::read_to_string(&trans_path).unwrap(), raw_pretty);
+
+        // No-op upsert (same value) must not rewrite disk
+        let mut same_map = HashMap::new();
+        same_map.insert(
+            "e|m|good|1111".to_string(),
+            hits["e|m|good|1111"].clone(),
+        );
+        assert_eq!(store.upsert_translation_cache_entries(same_map).unwrap(), 0);
+        assert_eq!(fs::read_to_string(&trans_path).unwrap(), raw_pretty);
+    }
+
+    #[test]
+    fn incremental_cache_lru_eviction_compact_json_aliases_and_dir_reset() {
+        let tmp = tempdir().unwrap();
+        let data_dir = tmp.path().join("StudyHubA");
+        let data_dir_b = tmp.path().join("StudyHubB");
+        let cfg_path = tmp.path().join("config.json");
+        let mut store = StudyHubStorage::new_with_dir(data_dir.clone(), cfg_path);
+        store.set_cache_limits_for_test(2, 2);
+
+        let mut e1 = HashMap::new();
+        e1.insert(
+            "e|m|oblige|aaa".to_string(),
+            serde_json::json!({
+                "word": "oblige",
+                "surface": "obligates",
+                "meaning_zh": "迫使",
+                "source": "api",
+                "found": true
+            }),
+        );
+        e1.insert(
+            "w|m|oblige".to_string(),
+            serde_json::json!({
+                "word": "oblige",
+                "surface": "oblige",
+                "meaning_zh": "迫使",
+                "source": "api",
+                "found": true
+            }),
+        );
+        assert_eq!(store.upsert_translation_cache_entries(e1).unwrap(), 2);
+
+        // Compact JSON (single line, no pretty indentation)
+        let disk_raw = fs::read_to_string(store.translation_cache_path()).unwrap();
+        assert!(!disk_raw.contains('\n'));
+        assert!(!disk_raw.contains("  "));
+
+        // Touch e|m|oblige|aaa so w|m|oblige becomes LRU oldest
+        let looked = store.lookup_translation_cache_keys(vec!["e|m|oblige|aaa".to_string()]);
+        assert_eq!(looked.len(), 1);
+
+        // Insert a 3rd entry -> evicts w|m|oblige, keeps e|m|oblige|aaa
+        let mut e2 = HashMap::new();
+        e2.insert(
+            "e|m|margin|bbb".to_string(),
+            serde_json::json!({
+                "word": "margin",
+                "surface": "margins",
+                "meaning_zh": "利润率",
+                "source": "api",
+                "found": true
+            }),
+        );
+        assert_eq!(store.upsert_translation_cache_entries(e2).unwrap(), 1);
+
+        let check = store.lookup_translation_cache_keys(vec![
+            "w|m|oblige".to_string(),
+            "e|m|oblige|aaa".to_string(),
+            "e|m|margin|bbb".to_string(),
+        ]);
+        assert!(!check.contains_key("w|m|oblige"));
+        assert!(check.contains_key("e|m|oblige|aaa"));
+        assert!(check.contains_key("e|m|margin|bbb"));
+
+        // Aliases only include surface != word (deduplicated)
+        let aliases = store.get_translation_cache_aliases();
+        assert_eq!(
+            aliases,
+            vec![
+                TranslationAlias {
+                    surface: "margins".to_string(),
+                    word: "margin".to_string(),
+                },
+                TranslationAlias {
+                    surface: "obligates".to_string(),
+                    word: "oblige".to_string(),
+                },
+            ]
+        );
+
+        // delete_translation_cache_by_word normalizes trim + lowercase; empty returns 0
+        assert_eq!(store.delete_translation_cache_by_word("   ".to_string()).unwrap(), 0);
+        assert_eq!(store.delete_translation_cache_by_word("  MARGIN ".to_string()).unwrap(), 1);
+        assert_eq!(store.delete_translation_cache_keys(vec!["e|m|oblige|aaa".to_string()]).unwrap(), 1);
+        assert_eq!(store.delete_translation_cache_keys(vec!["e|m|oblige|aaa".to_string()]).unwrap(), 0);
+
+        // Page analysis incremental + LRU + delete
+        let mut p1 = HashMap::new();
+        p1.insert(
+            "v2|m|111".to_string(),
+            serde_json::json!({ "id": "b0", "translation_zh": "第一句", "phrases": [], "words": [] }),
+        );
+        p1.insert(
+            "v2|m|222".to_string(),
+            serde_json::json!({ "id": "b1", "translation_zh": "第二句", "phrases": [], "words": [] }),
+        );
+        assert_eq!(store.upsert_page_analysis_cache_entries(p1).unwrap(), 2);
+        let page_disk = fs::read_to_string(store.page_analysis_cache_path()).unwrap();
+        assert!(!page_disk.contains('\n'));
+
+        assert_eq!(store.get_page_analysis_cache_entries(vec!["v2|m|111".to_string()]).len(), 1);
+        let mut p2 = HashMap::new();
+        p2.insert(
+            "v2|m|333".to_string(),
+            serde_json::json!({ "id": "b2", "translation_zh": "第三句", "phrases": [], "words": [] }),
+        );
+        assert_eq!(store.upsert_page_analysis_cache_entries(p2).unwrap(), 1);
+        let p_check = store.get_page_analysis_cache_entries(vec![
+            "v2|m|111".to_string(),
+            "v2|m|222".to_string(),
+            "v2|m|333".to_string(),
+        ]);
+        assert!(p_check.contains_key("v2|m|111"));
+        assert!(!p_check.contains_key("v2|m|222"));
+        assert!(p_check.contains_key("v2|m|333"));
+
+        assert_eq!(store.delete_page_analysis_cache_entry("v2|m|111".to_string()).unwrap(), true);
+        assert_eq!(store.delete_page_analysis_cache_entry("v2|m|111".to_string()).unwrap(), false);
+
+        // set_data_dir resets both indexes
+        store.set_data_dir(data_dir_b.to_string_lossy().as_ref()).unwrap();
+        assert_eq!(
+            store.lookup_translation_cache_keys(vec!["e|m|oblige|aaa".to_string()]).len(),
+            0
+        );
+        assert_eq!(
+            store.get_page_analysis_cache_entries(vec!["v2|m|333".to_string()]).len(),
+            0
+        );
     }
 }
