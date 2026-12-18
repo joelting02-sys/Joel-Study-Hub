@@ -10,6 +10,7 @@ interface SelectionState {
   rect: DOMRect;
   source: string;
   subject: string;
+  isTouch: boolean;
 }
 
 interface SelectionToolbarProps {
@@ -27,6 +28,14 @@ function extractSelectedEnglishText(range: Range): string {
   return (frag.textContent || '').replace(/\s+/g, ' ').trim();
 }
 
+function isCoarsePointerDevice(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches
+  );
+}
+
 export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
   speechAccent,
   speechRate,
@@ -35,6 +44,17 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
 }) => {
   const [selection, setSelection] = useState<SelectionState | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const readTimerRef = useRef<number | null>(null);
+  const usingTouchRef = useRef(false);
+  const lastTouchTimeRef = useRef(0);
+  const toolbarTouchUntilRef = useRef(0);
+
+  const clearPendingRead = useCallback(() => {
+    if (readTimerRef.current !== null) {
+      window.clearTimeout(readTimerRef.current);
+      readTimerRef.current = null;
+    }
+  }, []);
 
   const readSelection = useCallback(() => {
     const sel = window.getSelection();
@@ -90,49 +110,102 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
       rect,
       source,
       subject,
+      isTouch: usingTouchRef.current || isCoarsePointerDevice(),
     });
   }, []);
 
+  const scheduleReadSelection = useCallback(
+    (delayMs: number) => {
+      clearPendingRead();
+      readTimerRef.current = window.setTimeout(() => {
+        readTimerRef.current = null;
+        readSelection();
+      }, delayMs);
+    },
+    [clearPendingRead, readSelection],
+  );
+
   useEffect(() => {
     const handleMouseUp = () => {
-      window.setTimeout(readSelection, 10);
+      if (Date.now() - lastTouchTimeRef.current <= 500) return;
+      scheduleReadSelection(10);
     };
     const handleKeyUp = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        clearPendingRead();
         setSelection(null);
         return;
       }
       if (e.shiftKey) {
-        window.setTimeout(readSelection, 10);
+        scheduleReadSelection(10);
       }
     };
     const handleScroll = () => {
+      clearPendingRead();
       setSelection(null);
     };
     const handleMouseDown = (e: MouseEvent) => {
+      if (Date.now() - lastTouchTimeRef.current > 600) {
+        usingTouchRef.current = false;
+      }
       const target = e.target as HTMLElement | null;
       if (target && toolbarRef.current?.contains(target)) return;
+      clearPendingRead();
       setSelection(null);
+    };
+    const handleTouchStart = (e: TouchEvent) => {
+      usingTouchRef.current = true;
+      lastTouchTimeRef.current = Date.now();
+      const target = e.target as HTMLElement | null;
+      if (target && toolbarRef.current?.contains(target)) {
+        toolbarTouchUntilRef.current = Date.now() + 450;
+        return;
+      }
+      clearPendingRead();
+      setSelection(null);
+    };
+    const handleTouchEnd = (e: TouchEvent) => {
+      usingTouchRef.current = true;
+      lastTouchTimeRef.current = Date.now();
+      const target = e.target as HTMLElement | null;
+      if (target && toolbarRef.current?.contains(target)) return;
+      scheduleReadSelection(80);
+    };
+    const handleSelectionChange = () => {
+      if (!usingTouchRef.current && !isCoarsePointerDevice()) return;
+      if (Date.now() < toolbarTouchUntilRef.current) return;
+      scheduleReadSelection(180);
     };
 
     document.addEventListener('mouseup', handleMouseUp);
     document.addEventListener('keyup', handleKeyUp);
     document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('touchstart', handleTouchStart, { passive: true });
+    document.addEventListener('touchend', handleTouchEnd, { passive: true });
+    document.addEventListener('selectionchange', handleSelectionChange);
     window.addEventListener('scroll', handleScroll, true);
     return () => {
+      clearPendingRead();
       document.removeEventListener('mouseup', handleMouseUp);
       document.removeEventListener('keyup', handleKeyUp);
       document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('touchstart', handleTouchStart);
+      document.removeEventListener('touchend', handleTouchEnd);
+      document.removeEventListener('selectionchange', handleSelectionChange);
       window.removeEventListener('scroll', handleScroll, true);
     };
-  }, [readSelection]);
+  }, [clearPendingRead, scheduleReadSelection]);
 
   if (!selection) return null;
 
-  const top = Math.max(8, selection.rect.top - 42);
+  const preferBelow =
+    selection.isTouch && selection.rect.bottom + 56 < window.innerHeight - 64;
+  const top = preferBelow
+    ? Math.max(8, selection.rect.bottom + 12)
+    : Math.max(8, selection.rect.top - 42);
   const left = Math.min(
     Math.max(12, selection.rect.left + selection.rect.width / 2 - 64),
-    window.innerWidth - 144,
+    Math.max(12, window.innerWidth - 144),
   );
 
   return (
@@ -144,11 +217,16 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
         e.stopPropagation();
         e.preventDefault();
       }}
+      onTouchStart={(e) => {
+        toolbarTouchUntilRef.current = Date.now() + 450;
+        e.stopPropagation();
+      }}
       onClick={(e) => e.stopPropagation()}
       className="fixed z-50 flex items-center gap-0.5 rounded-full bg-[#18181b] px-1.5 py-1 text-[#fafafa] shadow-[var(--panelo-shadow-popover)] ring-1 ring-white/15 dark:bg-[#222326]"
     >
       <button
         type="button"
+        aria-label="朗读选中内容"
         onClick={() => {
           void speakWord(selection.text, {
             accent: speechAccent,
@@ -164,6 +242,7 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
       <span className="h-3.5 w-px bg-white/15" aria-hidden="true" />
       <button
         type="button"
+        aria-label="翻译选中内容"
         onClick={() => {
           const payload: WordClickPayload = {
             surface: selection.text,
@@ -174,6 +253,7 @@ export const SelectionToolbar: React.FC<SelectionToolbarProps> = ({
             trigger: 'click',
             customSelection: true,
           };
+          clearPendingRead();
           setSelection(null);
           window.getSelection()?.removeAllRanges();
           onTranslateSelection(payload);

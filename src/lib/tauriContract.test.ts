@@ -297,6 +297,7 @@ test('Android QR scanner and LAN sync contracts avoid crashing barcode plugin an
   assert.match(androidPatchPy, /displayCutout/);
   assert.match(androidPatchPy, /StudyHubAndroidBridge/);
   assert.match(androidPatchPy, /JavascriptInterface/);
+  assert.match(androidPatchPy, /webView\.settings\.mediaPlaybackRequiresUserGesture\s*=\s*false/);
   assert.match(indexCss, /@layer utilities\s*\{[\s\S]*\.safe-top[\s\S]*\.safe-bottom[\s\S]*\}/);
   assert.match(indexCss, /--panelo-bg:\s*#f7f7f8/);
   assert.match(indexCss, /\.panelo-hatch/);

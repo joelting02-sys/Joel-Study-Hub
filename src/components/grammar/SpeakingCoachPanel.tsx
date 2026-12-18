@@ -14,6 +14,7 @@ import {
 import type {
   ExtractedB2Pattern,
   FontScale,
+  GrammarFixItem,
   SpeakingAttemptRecord,
   SpeakingBankFile,
   SpeakingCoachEvaluation,
@@ -54,6 +55,49 @@ interface SpeakingCoachPanelProps {
   onSaveSpeakingBank: (nextBank: SpeakingBankFile) => Promise<void>;
   onCoachSpeaking: (input: SpeakingCoachInput) => Promise<SpeakingCoachEvaluation>;
   onWordClick: (payload: WordClickPayload) => void;
+  onOpenGrammarNode?: (nodeId?: string) => void;
+}
+
+function resolveGrammarNodeForFix(fix: GrammarFixItem): string | null {
+  const cat = (fix.category || '').trim();
+  const detail = `${fix.reason_zh || ''} ${fix.fixed || ''} ${fix.original || ''}`.toLowerCase();
+
+  if (cat.includes('主语骨架') || cat.includes('主语')) {
+    return 'g1_svo_core';
+  }
+  if (cat.includes('冠词搭配') || cat.includes('冠词')) {
+    return 'g1_articles';
+  }
+  if (cat.includes('动词压缩') || cat.includes('动词') || cat.includes('时态') || cat.includes('被动')) {
+    if (/被动|passive|\b(?:is|are|was|were|be|been|being)\s+[a-z]+(?:ed|en)\b/.test(detail)) {
+      return 'g2_passive';
+    }
+    return 'g2_present_past';
+  }
+  if (cat.includes('从句连接') || cat.includes('从句') || cat.includes('连接')) {
+    if (/对比|转折|让步|contrast|whereas|while|although|though|however|unlike|despite/.test(detail)) {
+      return 'g4_academic_contrast';
+    }
+    return 'g4_relative_clauses';
+  }
+  if (cat.includes('语域缓冲') || cat.includes('语域') || cat.includes('语气') || cat.includes('情态')) {
+    return 'g2_modals';
+  }
+  if (cat.includes('句法') || cat.includes('语序')) {
+    return 'g1_svo_core';
+  }
+  return null;
+}
+
+function formatHistoryTime(iso: string): string {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso.slice(0, 16).replace('T', ' ');
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const mm = String(dt.getMinutes()).padStart(2, '0');
+  return `${m}-${d} ${hh}:${mm}`;
 }
 
 const DOMAIN_LABELS: Record<SpeakingDomain, string> = {
@@ -100,13 +144,14 @@ export const SpeakingCoachPanel: React.FC<SpeakingCoachPanelProps> = ({
   onSaveSpeakingBank,
   onCoachSpeaking,
   onWordClick,
+  onOpenGrammarNode,
 }) => {
   const [coachDomain, setCoachDomain] = useState<SpeakingDomain>('business');
   const [selectedPromptId, setSelectedPromptId] = useState<string>('prompt-business-1');
   const [customSituation, setCustomSituation] = useState('');
   const [isCustomMode, setIsCustomMode] = useState(false);
   const [activeFramework, setActiveFramework] = useState<SpeakingFrameworkId>('what_so_what');
-  const [useVocabTargets, setUseVocabTargets] = useState(true);
+  const [useVocabTargets, setUseVocabTargets] = useState(false);
   const [userDraft, setUserDraft] = useState('');
   const [timerPreset, setTimerPreset] = useState<30 | 45 | 60>(45);
   const [timerRunning, setTimerRunning] = useState(false);
@@ -170,6 +215,7 @@ export const SpeakingCoachPanel: React.FC<SpeakingCoachPanelProps> = ({
   const learningTargetWords = useMemo(() => {
     return words
       .filter((w) => w.status === 'learning' && /^[a-zA-Z][a-zA-Z\s-]{1,28}$/.test(w.word.trim()))
+      .sort((a, b) => (b.lookup_count || 0) - (a.lookup_count || 0))
       .slice(0, 6)
       .map((w) => w.word.trim());
   }, [words]);
@@ -463,9 +509,14 @@ export const SpeakingCoachPanel: React.FC<SpeakingCoachPanelProps> = ({
                 onChange={(e) => setUseVocabTargets(e.target.checked)}
                 className="rounded border-slate-300"
               />
-              <span>联动词库生词：</span>
+              <span>
+                融入词库生词到 AI 改写
+                <span className="ml-1 text-[11px] text-[var(--panelo-fg-muted)]">
+                  （可选，默认关闭）
+                </span>
+              </span>
             </label>
-            <div className="flex flex-wrap gap-1.5">
+            <div className={`flex flex-wrap gap-1.5 ${useVocabTargets ? '' : 'opacity-65'}`}>
               {learningTargetWords.slice(0, 3).map((w) => (
                 <button
                   key={w}
@@ -603,23 +654,42 @@ export const SpeakingCoachPanel: React.FC<SpeakingCoachPanelProps> = ({
 
           {latestEvaluation.grammar_fixes.length > 0 && (
             <div className="grid gap-2 sm:grid-cols-2">
-              {latestEvaluation.grammar_fixes.map((fix, idx) => (
-                <div
-                  key={`${fix.fixed}-${idx}`}
-                  className="rounded-xl bg-[var(--panelo-subtle)] p-2.5 ring-1 ring-[var(--panelo-hairline)] text-xs space-y-0.5"
-                >
-                  <div>
-                    <span className="text-rose-600 line-through dark:text-rose-400">
-                      {fix.original}
-                    </span>
-                    <span className="mx-1.5">→</span>
-                    <span className="font-semibold text-emerald-700 dark:text-emerald-300">
-                      {fix.fixed}
-                    </span>
+              {latestEvaluation.grammar_fixes.map((fix, idx) => {
+                const targetNodeId = resolveGrammarNodeForFix(fix);
+                return (
+                  <div
+                    key={`${fix.fixed}-${idx}`}
+                    className="rounded-xl bg-[var(--panelo-subtle)] p-2.5 ring-1 ring-[var(--panelo-hairline)] text-xs space-y-1"
+                  >
+                    <div>
+                      <span className="text-rose-600 line-through dark:text-rose-400">
+                        {fix.original}
+                      </span>
+                      <span className="mx-1.5">→</span>
+                      <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                        {fix.fixed}
+                      </span>
+                    </div>
+                    <div className="text-[var(--panelo-fg-secondary)]">{fix.reason_zh}</div>
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+                      {fix.category && (
+                        <span className="rounded bg-[var(--panelo-card)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--panelo-fg-muted)] ring-1 ring-[var(--panelo-hairline)]">
+                          {fix.category}
+                        </span>
+                      )}
+                      {onOpenGrammarNode && targetNodeId && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenGrammarNode(targetNodeId)}
+                          className="inline-flex items-center rounded-md bg-[#e5eeff] px-2 py-0.5 text-[10.5px] font-semibold text-[#183c81] transition-colors hover:bg-[#d6e5ff] dark:bg-[#407ff2]/20 dark:text-[#adcbff] dark:hover:bg-[#407ff2]/30"
+                        >
+                          去练此语法 →
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div className="text-[var(--panelo-fg-secondary)]">{fix.reason_zh}</div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
@@ -688,61 +758,130 @@ export const SpeakingCoachPanel: React.FC<SpeakingCoachPanelProps> = ({
       )}
 
       {showPatternArchive && (
-        <div className="rounded-[16px] bg-[var(--panelo-card)] p-4 shadow-[var(--panelo-shadow-card)] ring-1 ring-[var(--panelo-border)] space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-[var(--panelo-fg)]">
-              已存 B2 句架 ({speakingBank.patterns.length}) & 最近历史 ({speakingBank.history.length})
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                const res = importStarterPatterns(speakingBank, today);
-                void onSaveSpeakingBank(res.bank);
-              }}
-              className="panelo-btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs"
-            >
-              <Sparkles className="h-3 w-3 text-[#4062e0]" />
-              <span>载入 12 组 B2 万能句架</span>
-            </button>
-          </div>
-          {speakingBank.patterns.map((p) => (
-            <div
-              key={p.id}
-              className="flex items-center justify-between gap-2 rounded-xl bg-[var(--panelo-subtle)] p-2.5 text-xs ring-1 ring-[var(--panelo-hairline)]"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="truncate font-mono font-semibold text-[var(--panelo-fg)]">
-                  {p.template_en}
-                </div>
-                <div className="truncate text-[var(--panelo-fg-muted)]">{p.meaning_zh}</div>
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() =>
-                    void onSaveSpeakingBank(
-                      togglePatternStatus(
-                        speakingBank,
-                        p.id,
-                        p.status === 'mastered' ? 'learning' : 'mastered',
-                        today,
-                      ),
-                    )
-                  }
-                  className="panelo-btn-secondary rounded px-2 py-1 text-[11px]"
-                >
-                  {p.status === 'mastered' ? '已掌握' : '学习中'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void onSaveSpeakingBank(deleteSpeakingPattern(speakingBank, p.id))}
-                  className="rounded p-1 text-[var(--panelo-fg-muted)] hover:text-rose-600"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
+        <div className="rounded-[16px] bg-[var(--panelo-card)] p-4 shadow-[var(--panelo-shadow-card)] ring-1 ring-[var(--panelo-border)] space-y-4">
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[var(--panelo-fg)]">
+                已存 B2 句架 ({speakingBank.patterns.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const res = importStarterPatterns(speakingBank, today);
+                  void onSaveSpeakingBank(res.bank);
+                }}
+                className="panelo-btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs"
+              >
+                <Sparkles className="h-3 w-3 text-[#4062e0]" />
+                <span>载入 12 组 B2 万能句架</span>
+              </button>
             </div>
-          ))}
+            {speakingBank.patterns.length === 0 ? (
+              <div className="rounded-xl bg-[var(--panelo-subtle)] px-3 py-2.5 text-xs text-[var(--panelo-fg-muted)] ring-1 ring-[var(--panelo-hairline)]">
+                暂无已收藏 B2 句架，可在批改结果中点击「收藏句架」或载入 12 组万能句架。
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {speakingBank.patterns.map((p) => (
+                  <div
+                    key={p.id}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-[var(--panelo-subtle)] p-2.5 text-xs ring-1 ring-[var(--panelo-hairline)]"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-mono font-semibold text-[var(--panelo-fg)]">
+                        {p.template_en}
+                      </div>
+                      <div className="truncate text-[var(--panelo-fg-muted)]">{p.meaning_zh}</div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onSaveSpeakingBank(
+                            togglePatternStatus(
+                              speakingBank,
+                              p.id,
+                              p.status === 'mastered' ? 'learning' : 'mastered',
+                              today,
+                            ),
+                          )
+                        }
+                        className="panelo-btn-secondary rounded px-2 py-1 text-[11px]"
+                      >
+                        {p.status === 'mastered' ? '已掌握' : '学习中'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onSaveSpeakingBank(deleteSpeakingPattern(speakingBank, p.id))
+                        }
+                        className="rounded p-1 text-[var(--panelo-fg-muted)] hover:text-rose-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2.5 border-t border-[var(--panelo-hairline)] pt-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[var(--panelo-fg)]">
+                最近开口批改历史 ({speakingBank.history.length})
+              </span>
+            </div>
+            {speakingBank.history.length === 0 ? (
+              <div className="rounded-xl bg-[var(--panelo-subtle)] px-3 py-2.5 text-xs text-[var(--panelo-fg-muted)] ring-1 ring-[var(--panelo-hairline)]">
+                暂无批改记录，提交一次开口表达后会自动存档在这里方便回看。
+              </div>
+            ) : (
+              <div className="max-h-80 space-y-2 overflow-y-auto pr-0.5">
+                {speakingBank.history.map((item) => (
+                  <div
+                    key={item.id}
+                    className="rounded-xl bg-[var(--panelo-subtle)] p-3 text-xs ring-1 ring-[var(--panelo-hairline)] space-y-1.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="rounded bg-[#e5eeff] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#183c81] dark:bg-[#407ff2]/20 dark:text-[#adcbff]">
+                          CEFR {item.evaluation.overall_level} · {item.evaluation.score} 分
+                        </span>
+                        <span className="rounded bg-[var(--panelo-card)] px-1.5 py-0.5 text-[10.5px] text-[var(--panelo-fg-muted)] ring-1 ring-[var(--panelo-hairline)]">
+                          {DOMAIN_LABELS[item.domain] ?? item.domain}
+                        </span>
+                        <span className="font-mono text-[10.5px] text-[var(--panelo-fg-muted)]">
+                          {formatHistoryTime(item.created_at)}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLatestEvaluation(item.evaluation);
+                          setUserDraft(item.user_text);
+                        }}
+                        className="panelo-btn-secondary rounded-md px-2 py-0.5 text-[11px] font-medium"
+                      >
+                        回看批改
+                      </button>
+                    </div>
+                    <div className="truncate font-medium text-[var(--panelo-fg-secondary)]">
+                      场景：{item.situation_zh}
+                    </div>
+                    <div className="line-clamp-2 text-[var(--panelo-fg)]">
+                      {item.user_text}
+                    </div>
+                    {item.evaluation.summary_zh && (
+                      <div className="text-[11px] text-[var(--panelo-fg-muted)]">
+                        诊断：{item.evaluation.summary_zh}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

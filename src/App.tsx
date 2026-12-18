@@ -52,7 +52,6 @@ import { mergeSynonymCardIntoAiCache } from './lib/synonymCard';
 import { isMobileClient, mergeSyncedPreferences } from './lib/syncLogic';
 import {
   createEmptySpeakingBank,
-  getDueSpeakingPatterns,
   normalizeSpeakingBank,
 } from './lib/speakingLogic';
 import { GRAMMAR_NODES } from './lib/grammarCurriculum';
@@ -256,6 +255,16 @@ export default function App() {
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [commandQuizRequest, setCommandQuizRequest] = useState<{ quizId: string; seq: number } | null>(null);
   const [commandDeckRequest, setCommandDeckRequest] = useState<{ deckId: string; seq: number } | null>(null);
+  const [commandGrammarNodeRequest, setCommandGrammarNodeRequest] = useState<{
+    nodeId?: string;
+    seq: number;
+  } | null>(null);
+  const [subsetReviewRequest, setSubsetReviewRequest] = useState<{
+    words: string[];
+    title?: string;
+    seq: number;
+  } | null>(null);
+  const bridgeSeqRef = useRef(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     try {
       return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
@@ -302,7 +311,6 @@ export default function App() {
   activeLookupRef.current = activeLookup;
   const lookupSeqRef = useRef(0);
   const hoverCloseTimerRef = useRef<number | null>(null);
-  const recentHoverCountsRef = useRef<Map<string, number>>(new Map());
   const persistentCacheRef = useRef<PersistentTranslationCache | null>(null);
   if (!persistentCacheRef.current) {
     persistentCacheRef.current = studyhubApi.isDesktopClient()
@@ -697,12 +705,10 @@ export default function App() {
     () => getDueReviewWords(words, formatDateYmd()).length,
     [words],
   );
-  const dueSpeakingCount = useMemo(() => {
+  const dueGrammarCount = useMemo(() => {
     const today = formatDateYmd();
-    const duePatterns = getDueSpeakingPatterns(speakingBank.patterns, today).length;
-    const dueGrammar = getDueGrammarNodes(GRAMMAR_NODES, speakingBank.grammar_progress, today).length;
-    return duePatterns + dueGrammar;
-  }, [speakingBank.patterns, speakingBank.grammar_progress]);
+    return getDueGrammarNodes(GRAMMAR_NODES, speakingBank.grammar_progress, today).length;
+  }, [speakingBank.grammar_progress]);
   const learningCount = useMemo(
     () => words.filter((w) => w.status === 'learning').length,
     [words],
@@ -739,6 +745,60 @@ export default function App() {
     [],
   );
 
+  const maybeAutoSaveTranslatedVocab = useCallback(
+    async (
+      resolved: LookupResult,
+      meta: {
+        sentence: string;
+        source: string;
+        subject: string;
+        customSelection?: boolean;
+      },
+      trigger: 'hover' | 'click',
+      model: string,
+      options: { isExplicitManual?: boolean } = {},
+    ): Promise<boolean> => {
+      // 仅对显式查词（点击/划词/手动触发）自动入库，避免桌面端鼠标误扫产生垃圾词条
+      const isExplicit =
+        Boolean(options.isExplicitManual) ||
+        trigger !== 'hover' ||
+        Boolean(meta.customSelection);
+      if (!isExplicit || !preferences.autoAddTranslatedVocab) return false;
+      if (!resolved.meaning_zh.trim() || isCorruptedLookupResult(resolved)) return false;
+
+      const alreadyInVocab =
+        vocabLookupMap.get(normalizeWordKey(resolved.word)) ??
+        findVocabEntryForWord(resolved.word, vocabLookupMap);
+      if (alreadyInVocab) return false;
+
+      const hasAiData =
+        resolved.source === 'api' ||
+        Boolean(resolved.context_zh?.trim()) ||
+        Boolean(resolved.plain_zh?.trim()) ||
+        Boolean(resolved.synonyms && resolved.synonyms.length > 0);
+      try {
+        const saved = await studyhubApi.addVocab({
+          word: resolved.word,
+          meaning_zh: resolved.meaning_zh,
+          phonetic: resolved.phonetic || '',
+          pos: resolved.pos || '',
+          context: meta.sentence || resolved.example_en || '',
+          source: meta.source,
+          subject: meta.subject,
+          ...(hasAiData ? { ai_cache: vocabAiCacheFromLookup(resolved, model) } : {}),
+        });
+        setWords(saved.vocab.words);
+        setVocabAliasTick((t) => t + 1);
+        void studyhubApi.getStatus().then(setFolderStatus).catch(() => {});
+        return true;
+      } catch {
+        // 自动入库失败时仍保留翻译展示，允许用户手动点击加入
+        return false;
+      }
+    },
+    [preferences.autoAddTranslatedVocab, vocabLookupMap],
+  );
+
   const recordExistingWordLookupCount = useCallback(
     async (
       finalResult: LookupResult,
@@ -746,16 +806,13 @@ export default function App() {
       trigger: 'hover' | 'click',
       autoSaved: boolean,
     ) => {
-      const existing = vocabLookupMap.get(normalizeWordKey(finalResult.word));
+      // 保护 lookup_count、提前拉回复习与 learned 降级，绝不由被动 hover 误触发
+      if (trigger === 'hover' && !payload.customSelection) return;
+      const existing =
+        vocabLookupMap.get(normalizeWordKey(finalResult.word)) ??
+        findVocabEntryForWord(finalResult.word, vocabLookupMap) ??
+        findVocabEntryForWord(payload.surface, vocabLookupMap);
       if (!existing || autoSaved) return;
-      const hoverCountKey = `${normalizeWordKey(existing.word)}|${payload.source}`;
-      const now = Date.now();
-      const lastHoverCountAt = recentHoverCountsRef.current.get(hoverCountKey) ?? 0;
-      const shouldCount = trigger === 'click' || now - lastHoverCountAt > 30_000;
-      if (!shouldCount) return;
-      if (trigger === 'hover') {
-        recentHoverCountsRef.current.set(hoverCountKey, now);
-      }
       try {
         const updated = await studyhubApi.addVocab({
           word: existing.word,
@@ -924,7 +981,16 @@ export default function App() {
                 }
               : null,
           );
-          await recordExistingWordLookupCount(mergedCached, payload, trigger, false);
+          const autoSaved = await maybeAutoSaveTranslatedVocab(
+            mergedCached,
+            payload,
+            trigger,
+            model,
+          );
+          if (autoSaved && lookupSeqRef.current === seq) {
+            setActiveLookup((prev) => (prev ? { ...prev, autoSaved: true } : null));
+          }
+          await recordExistingWordLookupCount(mergedCached, payload, trigger, autoSaved);
           return;
         }
       }
@@ -1005,7 +1071,16 @@ export default function App() {
               }
             : null,
         );
-        await recordExistingWordLookupCount(mergedPre, payload, trigger, false);
+        const autoSaved = await maybeAutoSaveTranslatedVocab(
+          mergedPre,
+          payload,
+          trigger,
+          model,
+        );
+        if (autoSaved && lookupSeqRef.current === seq) {
+          setActiveLookup((prev) => (prev ? { ...prev, autoSaved: true } : null));
+        }
+        await recordExistingWordLookupCount(mergedPre, payload, trigger, autoSaved);
         return;
       }
 
@@ -1103,31 +1178,17 @@ export default function App() {
           const apiResult = mergeLookupEnrichment(result, rawApiResult);
           finalResult = apiResult;
 
-          const alreadyInVocab = vocabLookupMap.get(normalizeWordKey(apiResult.word));
+          const alreadyInVocab =
+            vocabLookupMap.get(normalizeWordKey(apiResult.word)) ??
+            findVocabEntryForWord(apiResult.word, vocabLookupMap);
+          autoSaved = await maybeAutoSaveTranslatedVocab(
+            apiResult,
+            payload,
+            trigger,
+            model,
+          );
           if (
-            preferences.autoAddTranslatedVocab &&
-            !alreadyInVocab &&
-            apiResult.meaning_zh.trim() &&
-            !isCorruptedLookupResult(apiResult)
-          ) {
-            try {
-              const saved = await studyhubApi.addVocab({
-                word: apiResult.word,
-                meaning_zh: apiResult.meaning_zh,
-                phonetic: apiResult.phonetic || '',
-                pos: apiResult.pos || '',
-                context: payload.sentence || apiResult.example_en || '',
-                source: payload.source,
-                subject: payload.subject,
-                ai_cache: vocabAiCacheFromLookup(apiResult, model),
-              });
-              setWords(saved.vocab.words);
-              void studyhubApi.getStatus().then(setFolderStatus);
-              autoSaved = true;
-            } catch {
-              // 自动入库失败时仍保留翻译展示，允许用户手动点击加入
-            }
-          } else if (
+            !autoSaved &&
             alreadyInVocab &&
             (!alreadyInVocab.ai_cache ||
               isCorruptedTranslationText(alreadyInVocab.ai_cache.meaning_zh) ||
@@ -1170,6 +1231,16 @@ export default function App() {
               : null,
           );
         }
+      } else if (wordFallback || preAnalyzed) {
+        autoSaved = await maybeAutoSaveTranslatedVocab(
+          finalResult,
+          payload,
+          trigger,
+          model,
+        );
+        if (autoSaved && lookupSeqRef.current === seq) {
+          setActiveLookup((prev) => (prev ? { ...prev, autoSaved: true } : null));
+        }
       }
 
       await recordExistingWordLookupCount(finalResult, payload, trigger, autoSaved);
@@ -1180,8 +1251,8 @@ export default function App() {
       translationStatus?.configured,
       translationStatus?.model,
       preferences.translationMode,
-      preferences.autoAddTranslatedVocab,
       preferences.autoPreAnalyzePage,
+      maybeAutoSaveTranslatedVocab,
       recordExistingWordLookupCount,
     ],
   );
@@ -1270,32 +1341,22 @@ export default function App() {
 
       const apiResult = mergeLookupEnrichment(cleanBase, rawApiResult);
 
-      let autoSaved = false;
-      const alreadyInVocab = vocabLookupMap.get(normalizeWordKey(apiResult.word));
+      const alreadyInVocab =
+        vocabLookupMap.get(normalizeWordKey(apiResult.word)) ??
+        findVocabEntryForWord(apiResult.word, vocabLookupMap);
+      const autoSaved = await maybeAutoSaveTranslatedVocab(
+        apiResult,
+        {
+          sentence: activeLookup.sentence,
+          source: activeLookup.source,
+          subject: activeLookup.subject,
+        },
+        'click',
+        model,
+        { isExplicitManual: true },
+      );
       if (
-        preferences.autoAddTranslatedVocab &&
-        !alreadyInVocab &&
-        apiResult.meaning_zh.trim() &&
-        !isCorruptedLookupResult(apiResult)
-      ) {
-        try {
-          const saved = await studyhubApi.addVocab({
-            word: apiResult.word,
-            meaning_zh: apiResult.meaning_zh,
-            phonetic: apiResult.phonetic || '',
-            pos: apiResult.pos || '',
-            context: activeLookup.sentence || apiResult.example_en || '',
-            source: activeLookup.source,
-            subject: activeLookup.subject,
-            ai_cache: vocabAiCacheFromLookup(apiResult, model),
-          });
-          setWords(saved.vocab.words);
-          void studyhubApi.getStatus().then(setFolderStatus);
-          autoSaved = true;
-        } catch {
-          // 忽略自动入库失败
-        }
-      } else if (
+        !autoSaved &&
         alreadyInVocab &&
         apiResult.meaning_zh.trim() &&
         !isCorruptedLookupResult(apiResult)
@@ -1334,7 +1395,7 @@ export default function App() {
           : null,
       );
     }
-  }, [activeLookup, vocabLookupMap, translationStatus?.model, preferences.autoAddTranslatedVocab]);
+  }, [activeLookup, vocabLookupMap, translationStatus?.model, maybeAutoSaveTranslatedVocab]);
 
   // 供单词库快速查词复用（先查离线词典做拼写纠错，有配置模型时始终走模型翻译并优先命中永久缓存）
   const handleLookupAndTranslate = useCallback(
@@ -1626,13 +1687,13 @@ export default function App() {
   }> = [
     { id: 'quiz', label: '测验', icon: ClipboardCheck, count: quizzes.length },
     { id: 'flashcards', label: '闪卡', icon: BookOpen, count: flashcards.length },
-    { id: 'speaking', label: '语法结构', mobileLabel: '语法', icon: MessageSquareQuote, count: dueSpeakingCount },
+    { id: 'speaking', label: '语法结构', mobileLabel: '语法', icon: MessageSquareQuote, count: dueGrammarCount },
     { id: 'vocab', label: '单词库', mobileLabel: '词库', icon: Library, count: learningCount },
     { id: 'review', label: '复习', icon: Layers, count: dueReviewCount },
     { id: 'settings', label: '设置', icon: Settings },
   ];
 
-  const selectNav = (tab: NavTab) => {
+  const selectNav = useCallback((tab: NavTab) => {
     setActiveTab(tab);
     if (tab !== 'quiz') {
       setIsQuizSessionActive(false);
@@ -1640,8 +1701,190 @@ export default function App() {
     if (tab !== 'speaking') {
       setIsSpeakingViewportLocked(false);
     }
+    setCommandGrammarNodeRequest(null);
+    setSubsetReviewRequest(null);
     setActiveLookup(null);
-  };
+  }, []);
+
+  const handleOpenGrammarNode = useCallback((nodeId?: string) => {
+    setActiveTab('speaking');
+    setIsQuizSessionActive(false);
+    setActiveLookup(null);
+    const nextSeq = ++bridgeSeqRef.current;
+    setCommandGrammarNodeRequest({ nodeId, seq: nextSeq });
+  }, []);
+
+  const handleReviewSubsetWords = useCallback((wordList: string[], title?: string) => {
+    const cleaned = Array.from(new Set(wordList.map((w) => w.trim()).filter(Boolean)));
+    if (cleaned.length === 0) return;
+    setActiveTab('review');
+    setIsQuizSessionActive(false);
+    setIsSpeakingViewportLocked(false);
+    setActiveLookup(null);
+    const nextSeq = ++bridgeSeqRef.current;
+    setSubsetReviewRequest({ words: cleaned, title, seq: nextSeq });
+  }, []);
+
+  const handleBatchAddLookedUpWords = useCallback(
+    async (wordList: string[], quizTitle: string, subject: string) => {
+      const uniqueRaw = Array.from(new Set(wordList.map((w) => w.trim()).filter(Boolean)));
+      if (uniqueRaw.length === 0) return;
+
+      const model = translationStatus?.model || '';
+      const cache = persistentCacheRef.current;
+      const sourceQuiz = quizzes.find((q) => q.title === quizTitle);
+      const findQuizSentenceForWord = (term: string): string => {
+        if (!sourceQuiz) return '';
+        const escaped = term.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (!escaped) return '';
+        const rx = new RegExp(`\\b${escaped}\\b`, 'i');
+        for (const q of sourceQuiz.questions) {
+          const candidates = [q.stem, ...(q.options || [])];
+          for (const rawCandidate of candidates) {
+            const cleaned = stripBasicMarkdown(rawCandidate || '').replace(/\s+/g, ' ').trim();
+            if (!cleaned) continue;
+            const enCount = (cleaned.match(/[A-Za-z]+/g) ?? []).length;
+            if (enCount >= 6 && rx.test(cleaned)) {
+              return cleaned;
+            }
+          }
+        }
+        return '';
+      };
+
+      if (model && cache && studyhubApi.isDesktopClient()) {
+        const fallbackKeys = Array.from(
+          new Set(
+            uniqueRaw
+              .map((w) => normalizeWordKey(w))
+              .filter(Boolean)
+              .map((wk) => translationWordFallbackCacheKey(model, wk)),
+          ),
+        );
+        if (fallbackKeys.length > 0) {
+          try {
+            const fetched = await studyhubApi.lookupTranslationCacheKeys(fallbackKeys);
+            if (Object.keys(fetched).length > 0) {
+              cache.importEntries(fetched);
+            }
+          } catch {
+            // 忽略桌面端缓存水合失败
+          }
+        }
+      }
+
+      const addedKeys = new Set<string>();
+      let latestWords: VocabEntry[] | null = null;
+      let addedCount = 0;
+
+      for (const rawWord of uniqueRaw) {
+        if (findVocabEntryForWord(rawWord, vocabLookupMap)) continue;
+        const rawKey = normalizeWordKey(rawWord);
+        if (!rawKey || addedKeys.has(rawKey)) continue;
+
+        let localRes: LookupResult | null = null;
+        try {
+          localRes = await studyhubApi.lookup(rawWord, {
+            glossary: sourceQuiz?.glossary,
+          });
+        } catch {
+          localRes = null;
+        }
+
+        const candidateWord = (localRes?.word || rawWord).trim();
+        const candidateKey = normalizeWordKey(candidateWord);
+        if (
+          !candidateKey ||
+          addedKeys.has(candidateKey) ||
+          findVocabEntryForWord(candidateWord, vocabLookupMap)
+        ) {
+          continue;
+        }
+
+        const cachedFallback =
+          model && cache
+            ? cache.getWordFallback(model, candidateKey) ?? cache.getWordFallback(model, rawKey)
+            : undefined;
+
+        let merged: LookupResult | null = localRes;
+        if (cachedFallback && !isCorruptedLookupResult(cachedFallback)) {
+          merged = localRes ? mergeLookupEnrichment(localRes, cachedFallback) : cachedFallback;
+        }
+
+        const quizContext =
+          findQuizSentenceForWord(rawWord) ||
+          (candidateWord !== rawWord ? findQuizSentenceForWord(candidateWord) : '');
+
+        if ((!merged || !merged.meaning_zh.trim()) && translationStatus?.configured) {
+          try {
+            const apiRes = await studyhubApi.translateWord({
+              surface: rawWord,
+              sentence: quizContext || undefined,
+              subject,
+            });
+            if (!isCorruptedLookupResult(apiRes)) {
+              merged = merged ? mergeLookupEnrichment(merged, apiRes) : apiRes;
+            }
+          } catch {
+            // 离线或接口异常时保留已有释义
+          }
+        }
+
+        const finalWord = (merged?.word || candidateWord || rawWord).trim();
+        const finalKey = normalizeWordKey(finalWord);
+        if (
+          !finalKey ||
+          addedKeys.has(finalKey) ||
+          findVocabEntryForWord(finalWord, vocabLookupMap)
+        ) {
+          continue;
+        }
+
+        const hasAiData = Boolean(
+          merged &&
+            !isCorruptedLookupResult(merged) &&
+            (merged.source === 'api' ||
+              merged.context_zh?.trim() ||
+              merged.plain_zh?.trim() ||
+              (merged.synonyms && merged.synonyms.length > 0)),
+        );
+
+        try {
+          const saved = await studyhubApi.addVocab({
+            word: finalWord,
+            meaning_zh: merged?.meaning_zh?.trim() || '',
+            phonetic: merged?.phonetic?.trim() || '',
+            pos: merged?.pos?.trim() || '',
+            context: quizContext || merged?.example_en?.trim() || '',
+            source: quizTitle || '测验查词',
+            subject: subject || '未分类',
+            ...(hasAiData && merged
+              ? { ai_cache: vocabAiCacheFromLookup(merged, model) }
+              : {}),
+          });
+          addedKeys.add(rawKey);
+          addedKeys.add(candidateKey);
+          addedKeys.add(finalKey);
+          latestWords = saved.vocab.words;
+          if (saved.isNew) {
+            addedCount += 1;
+          }
+        } catch {
+          // 单个词条失败不中断其余批量收录
+        }
+      }
+
+      if (latestWords) {
+        setWords(latestWords);
+        setVocabAliasTick((t) => t + 1);
+        void studyhubApi.getStatus().then(setFolderStatus).catch(() => {});
+        if (addedCount > 0) {
+          setLiveBanner(`已批量收录 ${addedCount} 个生词到单词库`);
+        }
+      }
+    },
+    [quizzes, vocabLookupMap, translationStatus?.configured, translationStatus?.model],
+  );
 
   const lockQuizViewport =
     activeTab === 'quiz' &&
@@ -2373,6 +2616,9 @@ export default function App() {
                 onWordClick={handleWordClickStable}
                 onSaveResult={handleSaveResult}
                 onUpdateQuizProgress={handleUpdateQuizProgress}
+                onOpenGrammarNode={handleOpenGrammarNode}
+                onBatchAddLookedUpWords={handleBatchAddLookedUpWords}
+                onReviewSubsetWords={handleReviewSubsetWords}
               />
             )}
 
@@ -2384,6 +2630,7 @@ export default function App() {
                 isPopoverOpen={isModalOrPopoverBlocking}
                 externalLaunchDeck={commandDeckRequest}
                 onWordClick={handleWordClickStable}
+                onOpenGrammarNode={handleOpenGrammarNode}
               />
             )}
 
@@ -2398,6 +2645,8 @@ export default function App() {
                 speechEngine={preferences.speechEngine}
                 canUseAiCoach={canAutoPreAnalyze}
                 translationConfigured={Boolean(translationStatus?.configured)}
+                isPopoverOpen={isModalOrPopoverBlocking}
+                externalLaunchNode={commandGrammarNodeRequest}
                 onSaveSpeakingBank={handleSaveSpeakingBank}
                 onCoachSpeaking={(input) => studyhubApi.coachSpeaking(input)}
                 onGenerateDrills={(input) => studyhubApi.generateSpeakingDrills(input)}
@@ -2438,11 +2687,14 @@ export default function App() {
                 isPopoverOpen={isModalOrPopoverBlocking}
                 canGenerateSynonymCard={canAutoPreAnalyze}
                 translationConfigured={Boolean(translationStatus?.configured)}
+                dueGrammarCount={dueGrammarCount}
+                externalSubsetReview={subsetReviewRequest}
                 onGenerateSynonymCard={handleGenerateSynonymCard}
                 onRecordReview={handleRecordReview}
                 onMarkWordStatus={(id, status) => handleUpdateWord(id, { status })}
                 onWordClick={handleWordClickStable}
                 onNavigateVocab={() => selectNav('vocab')}
+                onOpenGrammarNode={handleOpenGrammarNode}
               />
             )}
 
@@ -2746,7 +2998,8 @@ export default function App() {
                         isActive ? 'text-[#4062e0] dark:text-[#7498ff]' : ''
                       }`}
                     />
-                    {item.id === 'review' && dueReviewCount > 0 && (
+                    {((item.id === 'review' && dueReviewCount > 0) ||
+                      (item.id === 'speaking' && dueGrammarCount > 0)) && (
                       <span className="absolute -right-1 -top-0.5 h-1.5 w-1.5 rounded-full bg-[#4062e0] dark:bg-[#7498ff]" />
                     )}
                   </span>
@@ -2765,6 +3018,7 @@ export default function App() {
         quizzes={quizzes}
         flashcards={flashcards}
         words={words}
+        grammarNodes={GRAMMAR_NODES}
         theme={preferences.theme}
         onSelectTab={(tab) => selectNav(tab)}
         onSelectQuiz={(quizId) => {
@@ -2775,6 +3029,7 @@ export default function App() {
           selectNav('flashcards');
           setCommandDeckRequest({ deckId, seq: Date.now() });
         }}
+        onSelectGrammarNode={handleOpenGrammarNode}
         onOpenSync={() => openSyncModal('lan')}
         onToggleTheme={() =>
           updatePreferences({ theme: preferences.theme === 'dark' ? 'light' : 'dark' })

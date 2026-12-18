@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { VocabEntry, VocabSynonymCardCache } from '../types/studyhub.ts';
 import {
+  buildShuffledSynonymChoices,
   buildSynonymHighlightSegments,
+  getMissingSynonymGenerationQueue,
   getSynonymReviewQueue,
   hasValidSynonymCard,
   mergeSynonymCardIntoAiCache,
@@ -136,5 +138,101 @@ test('getSynonymReviewQueue orders due words before remaining learning words', (
   assert.deepEqual(
     getSynonymReviewQueue(words, 'all_learning', '2026-12-10').map((w) => w.id),
     ['due-1', 'future-high'],
+  );
+});
+
+test('buildSynonymHighlightSegments falls back to cloze inflection matching when formInSentence is omitted', () => {
+  const segs = buildSynonymHighlightSegments(
+    'Leasing commercial equipment preserves cash flow.',
+    'lease',
+  );
+  assert.deepEqual(segs, [
+    { text: 'Leasing', isTarget: true },
+    { text: ' commercial equipment preserves cash flow.', isTarget: false },
+  ]);
+});
+
+test('buildShuffledSynonymChoices deterministically shuffles items without trivial 0-1-2 identity order', () => {
+  const items = [
+    { word: 'mitigate', sentence_en: 'Measures mitigate risk.', nuance_zh: '缓解风险', is_target: true },
+    { word: 'alleviate', sentence_en: 'Measures alleviate risk.', nuance_zh: '减轻负担', is_target: false },
+    { word: 'ease', sentence_en: 'Measures ease risk.', nuance_zh: '缓和压力', is_target: false },
+  ];
+
+  const first = buildShuffledSynonymChoices(items, 'card-1|mitigate');
+  const second = buildShuffledSynonymChoices(items, 'card-1|mitigate');
+  assert.deepEqual(first, second);
+  assert.equal(first.length, 3);
+  assert.deepEqual(
+    [...first.map((c) => c.itemIndex)].sort((a, b) => a - b),
+    [0, 1, 2],
+  );
+  assert.notDeepEqual(
+    first.map((c) => c.itemIndex),
+    [0, 1, 2],
+  );
+  for (const choice of first) {
+    assert.equal(choice.word, items[choice.itemIndex].word);
+  }
+});
+
+test('getMissingSynonymGenerationQueue prioritizes uncached learning words by lookup_count descending', () => {
+  const validCard: VocabSynonymCardCache = {
+    shared_meaning_zh: '多样性',
+    shared_sentence_zh: '多元化可分散风险。',
+    items: [
+      { word: 'cached', sentence_en: 'Cached item one.', nuance_zh: '释义1', is_target: true },
+      { word: 'stored', sentence_en: 'Stored item two.', nuance_zh: '释义2', is_target: false },
+    ],
+    generated_at: '2026-12-10T01:00:00Z',
+  };
+
+  const words = [
+    makeEntry({
+      id: 'low-due',
+      word: 'routine',
+      lookup_count: 1,
+      review: { next_review: '2026-12-01', interval_days: 1 },
+    }),
+    makeEntry({
+      id: 'venture',
+      word: 'venture',
+      lookup_count: 4,
+      review: { next_review: '2026-12-12', interval_days: 3 },
+    }),
+    makeEntry({
+      id: 'prescriptive',
+      word: 'prescriptive analytics',
+      lookup_count: 9,
+      review: { next_review: '2026-12-15', interval_days: 7 },
+    }),
+    makeEntry({
+      id: 'diversification',
+      word: 'diversification',
+      lookup_count: 6,
+      review: { next_review: '2026-12-10', interval_days: 1 },
+    }),
+    makeEntry({
+      id: 'already-cached',
+      word: 'cached',
+      lookup_count: 20,
+      ai_cache: { meaning_zh: '已缓存', cached_at: '2026-12-10T01:00:00Z', synonym_card: validCard },
+    }),
+    makeEntry({
+      id: 'learned-high',
+      word: 'revenue',
+      status: 'learned',
+      lookup_count: 15,
+    }),
+  ];
+
+  assert.deepEqual(
+    getMissingSynonymGenerationQueue(words).map((w) => w.id),
+    ['prescriptive', 'diversification', 'venture', 'low-due'],
+  );
+
+  assert.deepEqual(
+    getMissingSynonymGenerationQueue(words, new Set(['prescriptive'])).map((w) => w.id),
+    ['diversification', 'venture', 'low-due'],
   );
 });

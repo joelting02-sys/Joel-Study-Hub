@@ -1,10 +1,20 @@
 import type {
+  SynonymCardSentenceItem,
   VocabAiCache,
   VocabEntry,
   VocabSynonymCardCache,
 } from '../types/studyhub.ts';
-import { getDueReviewWords, normalizeWordKey } from './vocabLogic.ts';
+import { getDueReviewWords, normalizeWordKey, splitSentenceForCloze } from './vocabLogic.ts';
 import { isCorruptedTranslationText } from './translationCache.ts';
+
+export type SynonymPracticeMode = 'browse' | 'discriminate';
+
+export interface SynonymClozeChoice {
+  itemIndex: number;
+  word: string;
+  phonetic?: string;
+  is_target?: boolean;
+}
 
 export interface SynonymHighlightSegment {
   text: string;
@@ -13,6 +23,55 @@ export interface SynonymHighlightSegment {
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function hashSeed32(text: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+/**
+ * 为同义词 3 选 1 辨析模式生成确定性乱序词条选项，保留原始行索引 itemIndex 以便判定匹配行。
+ * 当共有 2~3 行且洗牌结果恰与原顺序完全一致时自动错位，避免出现 1→2→3 顺排剧透。
+ */
+export function buildShuffledSynonymChoices(
+  items: SynonymCardSentenceItem[],
+  seed: string,
+): SynonymClozeChoice[] {
+  const choices: SynonymClozeChoice[] = items.map((item, idx) => ({
+    itemIndex: idx,
+    word: item.word,
+    ...(item.phonetic ? { phonetic: item.phonetic } : {}),
+    ...(item.is_target !== undefined ? { is_target: item.is_target } : {}),
+  }));
+  if (choices.length <= 1) return choices;
+
+  let state = hashSeed32(seed || choices.map((c) => c.word).join('|')) || 1;
+  const nextRand = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  for (let i = choices.length - 1; i > 0; i--) {
+    const j = Math.floor(nextRand() * (i + 1));
+    const tmp = choices[i];
+    choices[i] = choices[j];
+    choices[j] = tmp;
+  }
+
+  const isIdentity = choices.every((c, idx) => c.itemIndex === idx);
+  if (isIdentity) {
+    const first = choices.shift()!;
+    choices.push(first);
+  }
+
+  return choices;
 }
 
 /**
@@ -52,6 +111,15 @@ export function buildSynonymHighlightSegments(
       return parts
         .map((text, idx) => ({ text, isTarget: idx % 2 === 1 }))
         .filter((seg) => seg.text.length > 0);
+    }
+
+    const clozeFallback = splitSentenceForCloze(cleanSentence, candidateWord);
+    if (clozeFallback) {
+      const segs: SynonymHighlightSegment[] = [];
+      if (clozeFallback.before) segs.push({ text: clozeFallback.before, isTarget: false });
+      if (clozeFallback.matched) segs.push({ text: clozeFallback.matched, isTarget: true });
+      if (clozeFallback.after) segs.push({ text: clozeFallback.after, isTarget: false });
+      if (segs.length > 0) return segs;
     }
   }
 
@@ -156,4 +224,29 @@ export function getSynonymReviewQueue(
       return b.added_at.localeCompare(a.added_at);
     });
   return [...due, ...remaining];
+}
+
+/**
+ * 获取尚未缓存同义词对比卡的待生成队列：
+ * 严格按 lookup_count 降序排列（高频盲点词如 prescriptive analytics / diversification / venture 优先生成），
+ * 同次数时按 next_review 升序、added_at 降序稳定排序。
+ */
+export function getMissingSynonymGenerationQueue(
+  words: VocabEntry[],
+  excludeIds?: ReadonlySet<string>,
+): VocabEntry[] {
+  return words
+    .filter(
+      (w) =>
+        w.status === 'learning' &&
+        !hasValidSynonymCard(w) &&
+        (!excludeIds || !excludeIds.has(w.id)),
+    )
+    .sort((a, b) => {
+      const lookupDiff = (b.lookup_count || 0) - (a.lookup_count || 0);
+      if (lookupDiff !== 0) return lookupDiff;
+      const reviewDiff = (a.review?.next_review || '').localeCompare(b.review?.next_review || '');
+      if (reviewDiff !== 0) return reviewDiff;
+      return (b.added_at || '').localeCompare(a.added_at || '');
+    });
 }

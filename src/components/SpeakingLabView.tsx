@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   CheckGrammarSentenceInput,
   CheckGrammarSentenceResult,
@@ -40,6 +40,8 @@ interface SpeakingLabViewProps {
   speechEngine: SpeechEngine;
   canUseAiCoach: boolean;
   translationConfigured?: boolean;
+  isPopoverOpen?: boolean;
+  externalLaunchNode?: { nodeId?: string; seq: number } | null;
   onSaveSpeakingBank: (nextBank: SpeakingBankFile) => Promise<void>;
   onCoachSpeaking: (input: SpeakingCoachInput) => Promise<SpeakingCoachEvaluation>;
   onGenerateDrills?: (input: GenerateSpeakingDrillsInput) => Promise<GenerateSpeakingDrillsResult>;
@@ -51,6 +53,11 @@ interface SpeakingLabViewProps {
 
 type GrammarLabTab = 'path' | 'review' | 'coach';
 
+function countEnglishWords(text: string): number {
+  const matches = (text || '').match(/[A-Za-z]+(?:['’-][A-Za-z]+)*/g);
+  return matches ? matches.length : 0;
+}
+
 export const SpeakingLabView: React.FC<SpeakingLabViewProps> = ({
   speakingBank,
   words,
@@ -60,6 +67,8 @@ export const SpeakingLabView: React.FC<SpeakingLabViewProps> = ({
   speechRate,
   speechEngine,
   canUseAiCoach,
+  isPopoverOpen = false,
+  externalLaunchNode,
   onSaveSpeakingBank,
   onCoachSpeaking,
   onCheckGrammarSentence,
@@ -78,6 +87,26 @@ export const SpeakingLabView: React.FC<SpeakingLabViewProps> = ({
     () => getDueGrammarNodes(GRAMMAR_NODES, progressMap, today),
     [progressMap, today],
   );
+
+  const openGrammarNode = useCallback(
+    (nodeId?: string) => {
+      const requested = nodeId ? GRAMMAR_NODES.find((n) => n.id === nodeId) : undefined;
+      const firstUnmastered = GRAMMAR_NODES.find(
+        (n) => (progressMap[n.id]?.status ?? 'not_started') !== 'mastered',
+      );
+      const target = requested ?? firstUnmastered ?? GRAMMAR_NODES[0] ?? null;
+      setSubTab('path');
+      setActiveNodeId(target?.id ?? null);
+    },
+    [progressMap],
+  );
+
+  const lastLaunchSeqRef = useRef<number>(0);
+  useEffect(() => {
+    if (!externalLaunchNode || externalLaunchNode.seq === lastLaunchSeqRef.current) return;
+    lastLaunchSeqRef.current = externalLaunchNode.seq;
+    openGrammarNode(externalLaunchNode.nodeId);
+  }, [externalLaunchNode, openGrammarNode]);
 
   const activeNodeIndex = useMemo(
     () => (activeNodeId ? GRAMMAR_NODES.findIndex((n) => n.id === activeNodeId) : -1),
@@ -100,8 +129,30 @@ export const SpeakingLabView: React.FC<SpeakingLabViewProps> = ({
   const learningTargetWords = useMemo(() => {
     return words
       .filter((w) => w.status === 'learning' && /^[a-zA-Z][a-zA-Z\s-]{1,28}$/.test(w.word.trim()))
+      .sort((a, b) => (b.lookup_count || 0) - (a.lookup_count || 0))
       .slice(0, 6)
       .map((w) => w.word.trim());
+  }, [words]);
+
+  const topContextExamples = useMemo(() => {
+    const sorted = [...words].sort((a, b) => {
+      const diff = (b.lookup_count || 0) - (a.lookup_count || 0);
+      if (diff !== 0) return diff;
+      if (a.status !== b.status) return a.status === 'learning' ? -1 : 1;
+      return 0;
+    });
+    const seen = new Set<string>();
+    const examples: string[] = [];
+    for (const w of sorted) {
+      const ctx = (w.context || '').trim().replace(/\s+/g, ' ');
+      if (!ctx || countEnglishWords(ctx) < 6) continue;
+      const norm = ctx.toLowerCase();
+      if (seen.has(norm)) continue;
+      seen.add(norm);
+      examples.push(ctx);
+      if (examples.length >= 5) break;
+    }
+    return examples;
   }, [words]);
 
   return (
@@ -195,6 +246,7 @@ export const SpeakingLabView: React.FC<SpeakingLabViewProps> = ({
                 node_title: activeNode.title_zh,
                 rule_formula: activeNode.formula_slots.map((s) => s.label).join(' + '),
                 target_words: learningTargetWords.slice(0, 2),
+                context_examples: topContextExamples.length > 0 ? topContextExamples : undefined,
                 count: 3,
               });
               const appended = appendCustomGrammarDrills(
@@ -218,6 +270,12 @@ export const SpeakingLabView: React.FC<SpeakingLabViewProps> = ({
             allNodes={GRAMMAR_NODES}
             progressMap={progressMap}
             customDrillsMap={customDrillsMap}
+            vocabLookupMap={vocabLookupMap}
+            speechAccent={speechAccent}
+            speechRate={speechRate}
+            speechEngine={speechEngine}
+            isPopoverOpen={isPopoverOpen}
+            onWordClick={onWordClick}
             onRecordReview={async (nodeId, remembered) => {
               const nextBank = recordGrammarNodeReview(speakingBank, nodeId, remembered, today);
               await onSaveSpeakingBank(nextBank);
@@ -243,6 +301,7 @@ export const SpeakingLabView: React.FC<SpeakingLabViewProps> = ({
           onSaveSpeakingBank={onSaveSpeakingBank}
           onCoachSpeaking={onCoachSpeaking}
           onWordClick={onWordClick}
+          onOpenGrammarNode={openGrammarNode}
         />
       )}
     </div>

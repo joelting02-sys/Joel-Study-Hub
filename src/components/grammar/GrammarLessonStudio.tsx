@@ -296,7 +296,7 @@ export const GrammarLessonStudio: React.FC<GrammarLessonStudioProps> = ({
           </h1>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <div className="inline-flex rounded-[9px] bg-[var(--panelo-subtle)] p-0.5 ring-1 ring-[var(--panelo-hairline)]">
             <button
               type="button"
@@ -331,7 +331,7 @@ export const GrammarLessonStudio: React.FC<GrammarLessonStudioProps> = ({
               type="button"
               disabled={genBusy}
               onClick={() => void handleGenerateMore()}
-              className="panelo-btn-secondary hidden items-center gap-1 rounded-[9px] px-2.5 py-1 text-[11px] font-medium sm:inline-flex disabled:opacity-50"
+              className="panelo-btn-secondary inline-flex items-center gap-1 rounded-[9px] px-2.5 py-1 text-[11px] font-medium whitespace-nowrap disabled:opacity-50"
             >
               {genBusy ? (
                 <Loader2 className="h-3 w-3 animate-spin" />

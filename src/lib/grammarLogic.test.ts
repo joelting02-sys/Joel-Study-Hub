@@ -16,9 +16,9 @@ import {
 } from './grammarLogic.ts';
 import { createEmptySpeakingBank, mergeSpeakingBanks } from './speakingLogic.ts';
 
-test('Grammar curriculum has 4 stages, 16 nodes, 80 valid exercises, and valid contrast rows', () => {
+test('Grammar curriculum has 4 stages, 19 nodes, 95 valid exercises, and valid contrast rows', () => {
   assert.equal(GRAMMAR_STAGES.length, 4);
-  assert.equal(GRAMMAR_NODES.length, 16);
+  assert.equal(GRAMMAR_NODES.length, 19);
 
   const nodeIds = new Set<string>();
   const exIds = new Set<string>();
@@ -72,7 +72,20 @@ test('Grammar curriculum has 4 stages, 16 nodes, 80 valid exercises, and valid c
     }
   }
 
-  assert.equal(totalExercises, 80);
+  assert.equal(totalExercises, 95);
+
+  const academicNodes = ['g4_postmod', 'g4_participle_adv', 'g4_academic_contrast'];
+  for (let i = 0; i < academicNodes.length; i++) {
+    const found = GRAMMAR_NODES.find((n) => n.id === academicNodes[i]);
+    assert.ok(found, `Missing academic node ${academicNodes[i]}`);
+    assert.equal(found.stage, 'stage4_clauses');
+    assert.equal(found.order, 17 + i);
+    const composeEx = found.exercises.find((e) => e.type === 'compose');
+    assert.ok(composeEx && composeEx.type === 'compose');
+    const evalRes = evaluateComposeOffline(composeEx, composeEx.reference_en);
+    assert.equal(evalRes.matchedExact, true, `${found.id} reference_en did not match exact`);
+    assert.equal(evalRes.matchedKeywords, true, `${found.id} reference_en missing required keywords`);
+  }
 });
 
 test('Grammar exercise checkers handle contractions, spot-fix, compose offline, and highlight parts', () => {
@@ -162,7 +175,7 @@ test('Grammar SRS lifecycle schedules 1 -> 3 -> 7 -> 15 -> mastered, prioritizes
   bank = appended.bank;
 
   const stats = getGrammarRoadmapStats(GRAMMAR_NODES, bank.grammar_progress, '2027-01-06');
-  assert.equal(stats.totalNodes, 16);
+  assert.equal(stats.totalNodes, 19);
   assert.equal(stats.startedCount, 1);
   assert.equal(stats.masteredCount, 1);
   assert.equal(stats.recommendedNodeId, 'g1_svo_core');

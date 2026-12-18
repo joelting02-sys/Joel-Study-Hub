@@ -156,6 +156,7 @@ class MainActivity : TauriActivity() {{
 
     override fun onWebViewCreate(webView: WebView) {{
         super.onWebViewCreate(webView)
+        webView.settings.mediaPlaybackRequiresUserGesture = false
         webView.addJavascriptInterface(StudyHubThemeBridge(), "StudyHubAndroidBridge")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
             val baseClient = webView.webChromeClient

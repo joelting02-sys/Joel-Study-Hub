@@ -534,6 +534,26 @@ pub struct PageWordAnnotation {
     pub synonyms: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SentenceSkeletonChunk {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SentenceSkeleton {
+    #[serde(default)]
+    pub chunks: Vec<SentenceSkeletonChunk>,
+    #[serde(default)]
+    pub core_en: String,
+    #[serde(default)]
+    pub pattern_zh: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grammar_node_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PageBlockAnalysis {
     #[serde(default)]
@@ -544,6 +564,8 @@ pub struct PageBlockAnalysis {
     pub phrases: Vec<PagePhraseAnnotation>,
     #[serde(default)]
     pub words: Vec<PageWordAnnotation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skeleton: Option<SentenceSkeleton>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -936,6 +958,8 @@ pub struct GenerateGrammarDrillsInput {
     pub rule_formula: String,
     #[serde(default)]
     pub target_words: Option<Vec<String>>,
+    #[serde(default)]
+    pub context_examples: Option<Vec<String>>,
     #[serde(default)]
     pub count: Option<usize>,
 }

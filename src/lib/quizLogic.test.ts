@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { QuizFile, QuizProgressEntry, QuizResultFile } from '../types/studyhub';
 import {
+  applyFlashcardMark,
   buildQuizSubset,
   buildSessionOrders,
   computeNextQuizFitLevel,
+  FLASHCARD_PROGRESS_STORAGE_KEY,
   formatClockDuration,
   formatReadableDuration,
   getLatestWrongQuestionIds,
@@ -15,10 +17,14 @@ import {
   gradeQuiz,
   inferInitialElapsedSeconds,
   normalizeQuizLayoutMode,
+  parseFlashcardProgressStore,
   QUIZ_AUTO_ADVANCE_CORRECT_DELAY_MS,
   QUIZ_AUTO_ADVANCE_WRONG_SECONDS,
+  QUIZ_IDLE_AUTO_PAUSE_MS,
   resolveResumeIndex,
+  sanitizeFlashcardDeckProgress,
   sanitizeQuizProgressEntry,
+  shouldAutoPauseQuizTimer,
   summarizeQuizAttempts,
   toggleAllQuizAnnotations,
 } from './quizLogic';
@@ -517,4 +523,52 @@ test('getQuizAutoAdvancePlan returns none when disabled, instant on correct, and
     seconds: QUIZ_AUTO_ADVANCE_WRONG_SECONDS,
   });
   assert.equal(QUIZ_AUTO_ADVANCE_WRONG_SECONDS, 3);
+});
+
+test('shouldAutoPauseQuizTimer pauses strictly after 180s idle threshold', () => {
+  assert.equal(QUIZ_IDLE_AUTO_PAUSE_MS, 180_000);
+  const t0 = 1_700_000_000_000;
+  assert.equal(shouldAutoPauseQuizTimer(t0, t0), false);
+  assert.equal(shouldAutoPauseQuizTimer(t0, t0 + 180_000), false);
+  assert.equal(shouldAutoPauseQuizTimer(t0, t0 + 180_001), true);
+  assert.equal(shouldAutoPauseQuizTimer(t0, t0 + 600_000), true);
+  assert.equal(shouldAutoPauseQuizTimer(Number.NaN, t0), false);
+  assert.equal(shouldAutoPauseQuizTimer(t0, t0 + 5_000, 0), false);
+});
+
+test('flashcard progress store parses, sanitizes overlaps/stale IDs, and applies marks cleanly', () => {
+  assert.equal(FLASHCARD_PROGRESS_STORAGE_KEY, 'studyhub_flashcard_progress_v1');
+
+  const raw = JSON.stringify({
+    'deck-1': {
+      masteredIds: ['c1', 'c1', 'c2', 'stale'],
+      needsReviewIds: ['c2', 'c3', 'stale2', ''],
+      updatedAt: '2026-12-18T10:00:00Z',
+    },
+    'deck-empty': {
+      masteredIds: [],
+      needsReviewIds: [],
+    },
+  });
+
+  const parsed = parseFlashcardProgressStore(raw);
+  assert.deepEqual(Object.keys(parsed), ['deck-1']);
+  assert.deepEqual(parsed['deck-1'].masteredIds, ['c1', 'c2', 'stale']);
+  assert.deepEqual(parsed['deck-1'].needsReviewIds, ['c3', 'stale2']);
+
+  const filtered = sanitizeFlashcardDeckProgress(parsed['deck-1'], ['c1', 'c2', 'c3']);
+  assert.deepEqual(filtered.masteredIds, ['c1', 'c2']);
+  assert.deepEqual(filtered.needsReviewIds, ['c3']);
+
+  const afterReview = applyFlashcardMark(filtered, 'c2', false, '2026-12-18T11:00:00Z');
+  assert.deepEqual(afterReview.masteredIds, ['c1']);
+  assert.deepEqual(afterReview.needsReviewIds, ['c3', 'c2']);
+  assert.equal(afterReview.updatedAt, '2026-12-18T11:00:00Z');
+
+  const afterMaster = applyFlashcardMark(afterReview, 'c3', true, '2026-12-18T11:05:00Z');
+  assert.deepEqual(afterMaster.masteredIds, ['c1', 'c3']);
+  assert.deepEqual(afterMaster.needsReviewIds, ['c2']);
+
+  assert.deepEqual(parseFlashcardProgressStore('{invalid json'), {});
+  assert.deepEqual(parseFlashcardProgressStore(null), {});
 });

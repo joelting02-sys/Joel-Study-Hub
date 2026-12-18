@@ -7,6 +7,8 @@ export type SubjectCode = string;
 
 export type VocabStatus = 'learning' | 'learned';
 
+export type ReviewPracticeMode = 'classic' | 'cloze' | 'audio';
+
 export interface VocabReview {
   /** 下次复习日期，格式 YYYY-MM-DD */
   next_review: string;
@@ -299,11 +301,24 @@ export interface PageWordAnnotation {
   synonyms?: string[];
 }
 
+export interface SentenceSkeletonChunk {
+  text: string;
+  role: GrammarSlotRole;
+}
+
+export interface SentenceSkeleton {
+  chunks: SentenceSkeletonChunk[];
+  core_en: string;
+  pattern_zh: string;
+  grammar_node_id?: string;
+}
+
 export interface PageBlockAnalysis {
   id: string;
   translation_zh: string;
   phrases: PagePhraseAnnotation[];
   words: PageWordAnnotation[];
+  skeleton?: SentenceSkeleton;
 }
 
 export interface AnalyzePageResult {
@@ -768,6 +783,7 @@ export interface GenerateGrammarDrillsInput {
   node_title: string;
   rule_formula: string;
   target_words?: string[];
+  context_examples?: string[];
   count?: number;
 }
 

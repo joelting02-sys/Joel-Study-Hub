@@ -173,6 +173,7 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
       const target = e.target as HTMLElement | null;
       if (!target) return;
       if (cardRef.current && cardRef.current.contains(target)) return;
+      if (target.closest('[data-testid="word-lookup-backdrop"]')) return;
       // 如果点击的是另一个英文单词，让该单词自己的 click 接管，不先闪关
       if (target.closest('[data-study-word]')) return;
 
@@ -305,29 +306,67 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
     onMouseLeave?.();
   };
 
+  const handleBackdropPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const downX = e.clientX;
+    const downY = e.clientY;
+    let timerId: number | null = null;
+    const blockOnce = (clickEvt: MouseEvent) => {
+      const dist = Math.hypot(clickEvt.clientX - downX, clickEvt.clientY - downY);
+      if (dist <= 28) {
+        clickEvt.stopPropagation();
+        clickEvt.preventDefault();
+      }
+      window.removeEventListener('click', blockOnce, true);
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+    };
+    window.addEventListener('click', blockOnce, true);
+    timerId = window.setTimeout(() => {
+      window.removeEventListener('click', blockOnce, true);
+    }, 350);
+    onClose();
+  };
+
   return (
-    <div
-      ref={cardRef}
-      role="dialog"
-      aria-label="查词翻译卡片"
-      data-testid="word-lookup-popover"
-      onMouseEnter={onMouseEnter}
-      onMouseLeave={handleCardMouseLeave}
-      style={
-        isBottomSheet
-          ? {
-              left: '8px',
-              right: '8px',
-              bottom: 'max(12px, env(safe-area-inset-bottom))',
-            }
-          : { top: `${position.top}px`, left: `${position.left}px`, width: '360px' }
-      }
-      className={
-        isBottomSheet
-          ? 'fixed z-50 max-h-[64vh] overflow-y-auto rounded-[20px] bg-[var(--panelo-popover)] p-4 shadow-[var(--panelo-shadow-popover)] ring-1 ring-[var(--panelo-border)]'
-          : 'fixed z-50 max-w-[calc(100vw-24px)] rounded-[14px] bg-[var(--panelo-popover)] p-4 shadow-[var(--panelo-shadow-popover)] ring-1 ring-[var(--panelo-border)]'
-      }
-    >
+    <>
+      {isBottomSheet && (
+        <div
+          aria-hidden="true"
+          data-testid="word-lookup-backdrop"
+          onPointerDown={handleBackdropPointerDown}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onClose();
+          }}
+          className="fixed inset-0 z-40 bg-black/15 sm:hidden"
+        />
+      )}
+      <div
+        ref={cardRef}
+        role="dialog"
+        aria-label="查词翻译卡片"
+        data-testid="word-lookup-popover"
+        onMouseEnter={onMouseEnter}
+        onMouseLeave={handleCardMouseLeave}
+        style={
+          isBottomSheet
+            ? {
+                left: '8px',
+                right: '8px',
+                bottom: 'max(12px, env(safe-area-inset-bottom))',
+              }
+            : { top: `${position.top}px`, left: `${position.left}px`, width: '360px' }
+        }
+        className={
+          isBottomSheet
+            ? 'fixed z-50 max-h-[64vh] overflow-y-auto rounded-[20px] bg-[var(--panelo-popover)] p-4 shadow-[var(--panelo-shadow-popover)] ring-1 ring-[var(--panelo-border)]'
+            : 'fixed z-50 max-w-[calc(100vw-24px)] rounded-[14px] bg-[var(--panelo-popover)] p-4 shadow-[var(--panelo-shadow-popover)] ring-1 ring-[var(--panelo-border)]'
+        }
+      >
       {isBottomSheet && (
         <div className="mb-2 flex justify-center">
           <span className="h-1 w-9 rounded-full bg-zinc-300 dark:bg-zinc-700" />
@@ -777,6 +816,7 @@ export const WordLookupPopover: React.FC<WordLookupPopoverProps> = ({
           </div>
         </div>
       )}
-    </div>
+      </div>
+    </>
   );
 };

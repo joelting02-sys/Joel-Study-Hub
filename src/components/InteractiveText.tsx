@@ -11,6 +11,7 @@ import {
   extractLocalProperNounPhrases,
   getShortInlineGloss,
   isConjunctionMergedPhrase,
+  SKELETON_ROLE_META,
 } from '../lib/pageAnalysis';
 import {
   cleanToken,
@@ -24,8 +25,10 @@ import {
 import { isBasicStopWord } from '../lib/translationCache';
 import { findVocabEntryForWord, normalizeWordKey } from '../lib/vocabLogic';
 import type {
+  GrammarSlotRole,
   LookupResult,
   PageBlockAnalysis,
+  SentenceSkeleton,
   VocabEntry,
   WordLookupTrigger,
 } from '../types/studyhub';
@@ -902,5 +905,150 @@ export const InteractiveText: React.FC<InteractiveTextProps> = ({
         );
       })}
     </span>
+  );
+};
+
+export interface SentenceSkeletonInlineProps {
+  text: string;
+  skeleton: SentenceSkeleton;
+  glossary?: Record<string, string>;
+  source: string;
+  subject: string;
+  vocabLookupMap?: Map<string, VocabEntry>;
+  onWordClick: (payload: WordClickPayload) => void;
+  onOpenGrammarNode?: (nodeId?: string) => void;
+  compact?: boolean;
+  className?: string;
+}
+
+const SKELETON_UNDERLINE_CLASS: Record<GrammarSlotRole, string> = {
+  subject: 'border-blue-400/65 dark:border-blue-500/65',
+  aux: 'border-amber-400/70 dark:border-amber-500/70',
+  verb: 'border-emerald-400/70 dark:border-emerald-500/70',
+  object: 'border-violet-400/65 dark:border-violet-500/65',
+  connector: 'border-rose-400/70 dark:border-rose-500/70',
+  modifier: 'border-slate-300/75 border-dashed dark:border-slate-600/75',
+};
+
+export const SentenceSkeletonInline: React.FC<SentenceSkeletonInlineProps> = ({
+  text,
+  skeleton,
+  glossary,
+  source,
+  subject,
+  vocabLookupMap,
+  onWordClick,
+  onOpenGrammarNode,
+  compact = false,
+  className = '',
+}) => {
+  const { getBlockAnalysis, showInlineGloss } = useContext(PageAnalysisContext);
+  const blockAnalysis = getBlockAnalysis(text);
+  const chunks = skeleton?.chunks ?? [];
+
+  return (
+    <div
+      data-testid="sentence-skeleton-inline"
+      className={`${compact ? 'space-y-1.5' : 'space-y-2'} ${className}`.trim()}
+    >
+      <div
+        className={`leading-[inherit] ${showInlineGloss ? 'study-inline-gloss-active' : ''}`.trim()}
+      >
+        {chunks.length > 0 ? (
+          chunks.map((chunk, idx) => {
+            const meta = SKELETON_ROLE_META[chunk.role] ?? SKELETON_ROLE_META.modifier;
+            const isDim = Boolean(meta.dim || chunk.role === 'modifier');
+            const underlineClass =
+              SKELETON_UNDERLINE_CLASS[chunk.role] ?? SKELETON_UNDERLINE_CLASS.modifier;
+
+            return (
+              <React.Fragment key={`${idx}-${chunk.role}`}>
+                {idx > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="mx-1 select-none font-mono text-[0.78em] font-semibold text-slate-300 dark:text-slate-600"
+                  >
+                    /
+                  </span>
+                )}
+                <span
+                  data-skeleton-role={chunk.role}
+                  className={`inline transition-opacity ${
+                    isDim ? 'opacity-70 hover:opacity-100' : ''
+                  }`}
+                >
+                  <span
+                    className={`mr-1 inline-block rounded border px-1 py-0 align-[0.08em] font-sans text-[10px] font-semibold leading-[1.35] select-none ${meta.chipClass}`}
+                  >
+                    {meta.shortLabel}
+                  </span>
+                  <span className={`border-b pb-[1px] ${underlineClass}`}>
+                    <InteractiveText
+                      text={chunk.text}
+                      contextText={text}
+                      blockAnalysis={blockAnalysis}
+                      glossary={glossary}
+                      source={source}
+                      subject={subject}
+                      vocabLookupMap={vocabLookupMap}
+                      onWordClick={onWordClick}
+                    />
+                  </span>
+                </span>
+              </React.Fragment>
+            );
+          })
+        ) : (
+          <InteractiveText
+            text={text}
+            blockAnalysis={blockAnalysis}
+            glossary={glossary}
+            source={source}
+            subject={subject}
+            vocabLookupMap={vocabLookupMap}
+            onWordClick={onWordClick}
+          />
+        )}
+      </div>
+
+      {(skeleton?.core_en || skeleton?.pattern_zh) && (
+        <div
+          data-testid="sentence-skeleton-summary"
+          onClick={(e) => e.stopPropagation()}
+          className={`flex items-center justify-between gap-2 rounded-lg border border-indigo-200/75 bg-indigo-50/60 text-slate-700 dark:border-indigo-800/50 dark:bg-indigo-950/30 dark:text-slate-200 ${
+            compact ? 'px-2.5 py-1 text-[11px]' : 'px-3 py-1.5 text-xs'
+          }`}
+        >
+          <p
+            title={`主干: ${skeleton.core_en}${skeleton.pattern_zh ? ` · ${skeleton.pattern_zh}` : ''}`}
+            className="min-w-0 flex-1 truncate"
+          >
+            <span className="font-semibold text-indigo-700 dark:text-indigo-300">主干: </span>
+            <span className="font-medium text-slate-900 dark:text-slate-100">
+              {skeleton.core_en}
+            </span>
+            {skeleton.pattern_zh && (
+              <>
+                <span className="mx-1.5 text-slate-400 dark:text-slate-500">·</span>
+                <span className="text-slate-600 dark:text-slate-300">{skeleton.pattern_zh}</span>
+              </>
+            )}
+          </p>
+          {onOpenGrammarNode && (
+            <button
+              type="button"
+              data-testid="skeleton-open-grammar-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenGrammarNode(skeleton.grammar_node_id);
+              }}
+              className="shrink-0 whitespace-nowrap rounded-md border border-indigo-300/80 bg-white/90 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-100/70 dark:border-indigo-700/80 dark:bg-slate-900/80 dark:text-indigo-300 dark:hover:bg-indigo-950/70"
+            >
+              去练此结构 →
+            </button>
+          )}
+        </div>
+      )}
+    </div>
   );
 };

@@ -61,11 +61,61 @@ pub fn calculate_next_review(
     }
 }
 
+fn count_context_words(text: &str) -> usize {
+    let mut count = 0usize;
+    let mut in_word = false;
+    let chars: Vec<char> = text.trim().chars().collect();
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch.is_ascii_alphanumeric() {
+            if !in_word {
+                count += 1;
+                in_word = true;
+            }
+        } else if matches!(ch, '\'' | '’' | '-') {
+            let next_alnum = chars
+                .get(i + 1)
+                .map(|c| c.is_ascii_alphanumeric())
+                .unwrap_or(false);
+            if !in_word || !next_alnum {
+                in_word = false;
+            }
+        } else {
+            in_word = false;
+        }
+    }
+    count
+}
+
+fn should_backfill_context(existing_context: &str, word: &str, incoming_context: &str) -> bool {
+    let inc = incoming_context.trim();
+    if inc.is_empty() {
+        return false;
+    }
+    let cur = existing_context.trim();
+    if cur.is_empty() {
+        return true;
+    }
+    if normalize_word_key(cur) == normalize_word_key(word) {
+        return true;
+    }
+    count_context_words(cur) < 6 && count_context_words(inc) >= 6
+}
+
 pub fn add_or_increment_vocab(
+    words: Vec<VocabEntry>,
+    input: &AddVocabInput,
+    today_ymd: &str,
+    now_iso: &str,
+) -> (Vec<VocabEntry>, VocabEntry, bool) {
+    add_or_increment_vocab_with_options(words, input, today_ymd, now_iso, true)
+}
+
+pub fn add_or_increment_vocab_with_options(
     mut words: Vec<VocabEntry>,
     input: &AddVocabInput,
     today_ymd: &str,
     now_iso: &str,
+    pull_due_on_relookup: bool,
 ) -> (Vec<VocabEntry>, VocabEntry, bool) {
     let key = normalize_word_key(&input.word);
     if let Some(idx) = words
@@ -83,11 +133,44 @@ pub fn add_or_increment_vocab(
         if existing.pos.is_empty() {
             existing.pos = input.pos.as_deref().unwrap_or("").trim().to_string();
         }
-        if existing.context.is_empty() {
-            existing.context = input.context.as_deref().unwrap_or("").trim().to_string();
+        let incoming_context = input.context.as_deref().unwrap_or("").trim();
+        if should_backfill_context(&existing.context, &existing.word, incoming_context) {
+            existing.context = incoming_context.to_string();
+        }
+        let incoming_source = input.source.as_deref().unwrap_or("").trim();
+        if existing.source.trim().is_empty() && !incoming_source.is_empty() {
+            existing.source = incoming_source.to_string();
+        }
+        let incoming_subject = input.subject.as_deref().unwrap_or("").trim();
+        if (existing.subject.trim().is_empty() || existing.subject.trim() == "未分类")
+            && !incoming_subject.is_empty()
+            && incoming_subject != "未分类"
+        {
+            existing.subject = incoming_subject.to_string();
         }
         if existing.ai_cache.is_none() && input.ai_cache.is_some() {
             existing.ai_cache = input.ai_cache.clone();
+        }
+        if pull_due_on_relookup {
+            if existing.status == "learned" {
+                existing.status = "learning".to_string();
+                existing.learned_at = None;
+                existing.review = VocabReview {
+                    interval_days: 1,
+                    next_review: today_ymd.to_string(),
+                };
+            } else {
+                let capped_interval = existing.review.interval_days.clamp(1, 3);
+                let pulled_due = if existing.review.next_review.as_str() > today_ymd {
+                    today_ymd.to_string()
+                } else {
+                    existing.review.next_review.clone()
+                };
+                existing.review = VocabReview {
+                    interval_days: capped_interval,
+                    next_review: pulled_due,
+                };
+            }
         }
         let cloned = existing.clone();
         return (words, cloned, false);
@@ -298,5 +381,83 @@ mod tests {
         let (merged, added) = merge_inbox_words(words2, &inbox, "2026-05-01", "2026-05-01T00:00:00Z");
         assert_eq!(added, 1);
         assert_eq!(merged.len(), 2);
+    }
+
+    #[test]
+    fn relookup_backfills_weak_context_pulls_due_date_and_demotes_learned() {
+        let initial = vec![VocabEntry {
+            id: "w-1".to_string(),
+            word: "initiative".to_string(),
+            meaning_zh: "举措".to_string(),
+            phonetic: String::new(),
+            pos: "n.".to_string(),
+            context: "initiative".to_string(),
+            source: String::new(),
+            subject: "未分类".to_string(),
+            status: "learning".to_string(),
+            added_at: "2026-12-01T00:00:00Z".to_string(),
+            learned_at: None,
+            lookup_count: 1,
+            review: VocabReview {
+                next_review: "2026-12-15".to_string(),
+                interval_days: 7,
+            },
+            ai_cache: None,
+        }];
+
+        let relookup_input = AddVocabInput {
+            word: "Initiative".to_string(),
+            meaning_zh: "举措".to_string(),
+            phonetic: None,
+            pos: None,
+            context: Some(
+                "Which force is this initiative primarily designed to address today?".to_string(),
+            ),
+            source: Some("ICT Quiz Q3".to_string()),
+            subject: Some("Information Systems".to_string()),
+            ai_cache: None,
+        };
+
+        let (words, entry, is_new) = add_or_increment_vocab(
+            initial,
+            &relookup_input,
+            "2026-12-05",
+            "2026-12-05T10:00:00Z",
+        );
+        assert!(!is_new);
+        assert_eq!(entry.lookup_count, 2);
+        assert_eq!(
+            entry.context,
+            "Which force is this initiative primarily designed to address today?"
+        );
+        assert_eq!(entry.source, "ICT Quiz Q3");
+        assert_eq!(entry.subject, "Information Systems");
+        assert_eq!(entry.review.next_review, "2026-12-05");
+        assert_eq!(entry.review.interval_days, 3);
+
+        let mut learned_words = words;
+        mark_word_status(&mut learned_words, "w-1", "learned");
+        assert_eq!(learned_words[0].status, "learned");
+
+        let (kept_words, kept_entry, _) = add_or_increment_vocab_with_options(
+            learned_words.clone(),
+            &relookup_input,
+            "2026-12-06",
+            "2026-12-06T10:00:00Z",
+            false,
+        );
+        assert_eq!(kept_words[0].status, "learned");
+        assert_eq!(kept_entry.lookup_count, 3);
+
+        let (_, demoted_entry, _) = add_or_increment_vocab(
+            learned_words,
+            &relookup_input,
+            "2026-12-06",
+            "2026-12-06T10:00:00Z",
+        );
+        assert_eq!(demoted_entry.status, "learning");
+        assert_eq!(demoted_entry.learned_at, None);
+        assert_eq!(demoted_entry.review.interval_days, 1);
+        assert_eq!(demoted_entry.review.next_review, "2026-12-06");
     }
 }

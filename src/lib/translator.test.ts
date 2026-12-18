@@ -6,6 +6,7 @@ import path from 'path';
 import {
   deleteTranslationProfile,
   fetchAvailableModels,
+  generateGrammarDrillsWithApi,
   getTranslationApiStatus,
   parseGrammarCheckPayload,
   parseGrammarDrillsPayload,
@@ -1123,4 +1124,70 @@ test('parseGrammarCheckPayload and parseGrammarDrillsPayload validate exercises 
   assert.equal(drillsRes.exercises.length, 2);
   assert.equal(drillsRes.exercises[0].type, 'choice');
   assert.equal(drillsRes.exercises[1].type, 'spot_fix');
+});
+
+test('generateGrammarDrillsWithApi injects context_examples into prompt payload when provided', async () => {
+  const cfgPath = makeTempConfigPath('grammar-ctx');
+  try {
+    let capturedBody: Record<string, unknown> = {};
+    const mockFetch: typeof fetch = async (_url, init) => {
+      capturedBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content: JSON.stringify({
+                  exercises: [
+                    {
+                      type: 'choice',
+                      prompt_zh: '选出正确分词状语',
+                      sentence_en: 'The firm cut costs, ___ higher margins.',
+                      options: ['resulting in', 'resulted in', 'result in', 'results in'],
+                      answer: 'resulting in',
+                      explanation_zh: '逗号后表自然结果用现在分词 resulting in',
+                    },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const res = await generateGrammarDrillsWithApi(
+      {
+        node_id: 'g4_participle_adv',
+        node_title: '结果与方式分词状语',
+        rule_formula: 'Main clause, V-ing ...',
+        target_words: ['initiative', 'margins'],
+        context_examples: [
+          'The firm automates warehouse picking, reducing order fulfillment errors.',
+          'Managers lower churn by offering customized rewards.',
+        ],
+        count: 1,
+      },
+      {
+        TRANSLATE_API_BASE_URL: 'http://127.0.0.1:3425/v1',
+        TRANSLATE_API_KEY: 'sk-test',
+        TRANSLATE_API_MODEL: 'auto/deepseek-v4.1-flash',
+      },
+      mockFetch,
+      cfgPath,
+    );
+
+    assert.equal(res.exercises.length, 1);
+    const messages = capturedBody.messages as Array<{ role: string; content: string }>;
+    assert.match(messages[0].content, /context_examples/);
+    const userPayload = JSON.parse(messages[1].content) as { context_examples?: string[] };
+    assert.deepEqual(userPayload.context_examples, [
+      'The firm automates warehouse picking, reducing order fulfillment errors.',
+      'Managers lower churn by offering customized rewards.',
+    ]);
+  } finally {
+    fs.rmSync(path.dirname(cfgPath), { recursive: true, force: true });
+  }
 });

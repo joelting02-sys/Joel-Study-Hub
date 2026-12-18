@@ -862,22 +862,35 @@ export const VocabView: React.FC<VocabViewProps> = ({
                     </div>
                   )}
 
-                  {/* 原句（目标词高亮 + 所有英文单词皆可点词翻译） */}
-                  <p
-                    data-study-selectable="true"
-                    data-study-source={item.source || '单词库'}
-                    data-study-subject={item.subject}
-                    className="text-sm leading-relaxed text-slate-600 dark:text-slate-300"
-                  >
-                    <HighlightedInteractiveSentence
-                      sentence={item.context}
-                      target={item.word}
-                      source={item.source || '单词库'}
-                      subject={item.subject}
-                      vocabLookupMap={vocabLookupMap}
-                      onWordClick={onWordClick}
-                    />
-                  </p>
+                  {/* 原句（目标词高亮 + 所有英文单词皆可点词翻译 + 紧凑整句朗读） */}
+                  <div className="flex items-start gap-2">
+                    <p
+                      data-study-selectable="true"
+                      data-study-source={item.source || '单词库'}
+                      data-study-subject={item.subject}
+                      className="min-w-0 flex-1 text-sm leading-relaxed text-slate-600 dark:text-slate-300"
+                    >
+                      <HighlightedInteractiveSentence
+                        sentence={item.context}
+                        target={item.word}
+                        source={item.source || '单词库'}
+                        subject={item.subject}
+                        vocabLookupMap={vocabLookupMap}
+                        onWordClick={onWordClick}
+                      />
+                    </p>
+                    {item.context && /[A-Za-z]/.test(item.context) && (
+                      <WordSpeakButton
+                        text={item.context}
+                        accent={speechAccent}
+                        rate={speechRate}
+                        engine={speechEngine}
+                        size="xs"
+                        title="朗读英文原句"
+                        className="mt-0.5"
+                      />
+                    )}
+                  </div>
 
                   {/* 干净无胶囊元数据 */}
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 dark:text-slate-400">

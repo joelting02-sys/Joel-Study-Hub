@@ -8,6 +8,7 @@ import { mergeLookupEnrichment, shouldIgnoreHoverLookup } from './lookupHelpers.
 import {
   buildCacheSeedsFromPageAnalysis,
   buildLookupFromPageAnalysis,
+  buildOfflineSentenceSkeleton,
   chunkBlocksForPageAnalysis,
   extractBlockTargetWords,
   extractLocalProperNounPhrases,
@@ -18,7 +19,9 @@ import {
   pageAnalysisCacheKey,
   patchPageBlockAnalysis,
   PersistentPageAnalysisCache,
+  resolveSentenceSkeleton,
   sanitizePageBlockAnalysis,
+  SKELETON_ROLE_META,
 } from './pageAnalysis.ts';
 import { PersistentTranslationCache } from './translationCache.ts';
 import {
@@ -620,4 +623,162 @@ test('PersistentPageAnalysisCache null-storage mode emits delta-only upserts, ca
 
   cache.clear();
   assert.deepEqual(cache.exportEntries(), {});
+});
+
+test('SKELETON_ROLE_META and buildOfflineSentenceSkeleton slice academic clauses and map valid grammar nodes', () => {
+  for (const role of ['subject', 'verb', 'object', 'modifier', 'connector', 'aux'] as const) {
+    assert.ok(SKELETON_ROLE_META[role].shortLabel.length > 0);
+    assert.ok(SKELETON_ROLE_META[role].chipClass.length > 0);
+  }
+  assert.equal(SKELETON_ROLE_META.modifier.dim, true);
+
+  // 1. Academic contrast & definition (whereas + refers to)
+  const contrastSk = buildOfflineSentenceSkeleton(
+    'Leasing refers to renting an asset for a fixed period, whereas hire purchase transfers ownership after the final payment.',
+  );
+  assert.equal(contrastSk.grammar_node_id, 'g4_academic_contrast');
+  assert.ok(contrastSk.chunks.some((c) => c.role === 'connector' && c.text.toLowerCase() === 'whereas'));
+  assert.match(contrastSk.core_en, /Leasing refers to renting an asset/i);
+
+  // 2. Contrast with rather than
+  const ratherSk = buildOfflineSentenceSkeleton(
+    'Managers focus on long-term value creation rather than short-term quarterly profit.',
+  );
+  assert.equal(ratherSk.grammar_node_id, 'g4_academic_contrast');
+  assert.ok(ratherSk.chunks.some((c) => c.role === 'connector' && /rather than/i.test(c.text)));
+
+  // 3. Participle adverbial (by + V-ing and , resulting in)
+  const byIngSk = buildOfflineSentenceSkeleton(
+    "Which of Porter's Five Forces is this initiative primarily designed to address by reducing customer brand switching?",
+  );
+  assert.equal(byIngSk.grammar_node_id, 'g4_participle_adv');
+  assert.ok(byIngSk.chunks.some((c) => c.role === 'modifier' && /by reducing/i.test(c.text)));
+
+  const resultIngSk = buildOfflineSentenceSkeleton(
+    'The firm expands into unrelated markets, resulting in higher diversification risk.',
+  );
+  assert.equal(resultIngSk.grammar_node_id, 'g4_participle_adv');
+  assert.ok(resultIngSk.chunks.some((c) => c.role === 'modifier' && /resulting in/i.test(c.text)));
+
+  // 4. Embedded participial post-modifier on subject
+  const postmodSk = buildOfflineSentenceSkeleton(
+    'A strategy designed to prevent competitors from entering the market requires substantial capital.',
+  );
+  assert.equal(postmodSk.grammar_node_id, 'g4_postmod');
+  assert.ok(postmodSk.chunks.some((c) => c.role === 'modifier' && /designed to prevent/i.test(c.text)));
+  assert.match(postmodSk.core_en, /A strategy requires substantial capital/i);
+
+  // 5. Relative clause
+  const relSk = buildOfflineSentenceSkeleton(
+    'Enterprise systems integrate data across departments, which improves decision-making speed.',
+  );
+  assert.equal(relSk.grammar_node_id, 'g4_relative_clauses');
+  assert.ok(relSk.chunks.some((c) => c.role === 'connector' && c.text.toLowerCase() === 'which'));
+
+  // 6. Adverbial logic clause
+  const advSk = buildOfflineSentenceSkeleton(
+    'Although outsourcing lowers operating costs, it may reduce quality control.',
+  );
+  assert.equal(advSk.grammar_node_id, 'g4_adverbial_clauses');
+  assert.ok(advSk.chunks.some((c) => c.role === 'connector' && c.text === 'Although'));
+  assert.ok(advSk.chunks.some((c) => c.role === 'aux' && c.text === 'may'));
+
+  // 7. Introductory prepositional opener
+  const openerSk = buildOfflineSentenceSkeleton(
+    'Within the Value Chain Model, warehouse employees handle order shipping.',
+  );
+  assert.equal(openerSk.grammar_node_id, 'g3_word_order');
+  assert.ok(openerSk.chunks.some((c) => c.role === 'modifier' && /Within the Value Chain Model/i.test(c.text)));
+
+  // 8. Basic SVO sentence
+  const svoSk = buildOfflineSentenceSkeleton('Our team reviews the budget.');
+  assert.equal(svoSk.grammar_node_id, 'g1_svo_core');
+  assert.ok(svoSk.chunks.some((c) => c.role === 'subject'));
+  assert.ok(svoSk.chunks.some((c) => c.role === 'verb'));
+
+  // 9. Regression: pre-nominal -ed adjective ("limited") must NOT steal [verb] from "restricts"
+  const plcSk = buildOfflineSentenceSkeleton(
+    'A private limited company restricts shareholder liability to invested capital, whereas a sole proprietorship exposes personal assets to unpaid business debts.',
+  );
+  assert.equal(plcSk.grammar_node_id, 'g4_academic_contrast');
+  assert.equal(plcSk.chunks[0].role, 'subject');
+  assert.equal(plcSk.chunks[0].text, 'A private limited company');
+  assert.equal(plcSk.chunks[1].role, 'verb');
+  assert.equal(plcSk.chunks[1].text, 'restricts');
+  assert.match(plcSk.core_en, /^A private limited company restricts/i);
+
+  // 10. Regression: post-modifier participle ("addressed to ...") must NOT steal [verb] from "must end"
+  const letterSk = buildOfflineSentenceSkeleton(
+    'A formal letter addressed to Dear Sir/Madam must end with [ ___ ], whereas a letter addressed to Dear Mr. Lim ends with Yours sincerely.',
+  );
+  assert.equal(letterSk.grammar_node_id, 'g4_academic_contrast');
+  assert.equal(letterSk.chunks[0].role, 'subject');
+  assert.equal(letterSk.chunks[0].text, 'A formal letter');
+  assert.equal(letterSk.chunks[1].role, 'modifier');
+  assert.equal(letterSk.chunks[1].text, 'addressed to Dear Sir/Madam');
+  assert.equal(letterSk.chunks[2].role, 'aux');
+  assert.equal(letterSk.chunks[2].text, 'must');
+  assert.equal(letterSk.chunks[3].role, 'verb');
+  assert.equal(letterSk.chunks[3].text, 'end');
+  assert.equal(letterSk.core_en, 'A formal letter must end with [ ___ ]');
+
+  // 11. Sanity: when "limited" IS the only main verb, it still tags as [verb]
+  const pastLimitedSk = buildOfflineSentenceSkeleton('The firm limited its spending last year.');
+  assert.equal(pastLimitedSk.chunks[0].text, 'The firm');
+  assert.equal(pastLimitedSk.chunks[1].role, 'verb');
+  assert.equal(pastLimitedSk.chunks[1].text, 'limited');
+});
+
+test('resolveSentenceSkeleton, PersistentPageAnalysisCache, and parsePageAnalysisPayload preserve optional skeleton', () => {
+  const stem = 'The firm expands into unrelated markets, resulting in higher diversification risk.';
+  const parsed = parsePageAnalysisPayload(
+    {
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              blocks: [
+                {
+                  id: 'b0',
+                  zh: '公司向不相关市场扩张，导致更高的多元化风险。',
+                  phrases: [],
+                  words: [{ s: 'expands', w: 'expand', m: '扩张' }],
+                  skeleton: {
+                    chunks: [
+                      { text: 'The firm', role: 'subject' },
+                      { text: 'expands', role: 'verb' },
+                      { text: 'into unrelated markets', role: 'object' },
+                      { text: 'resulting in higher diversification risk.', role: 'modifier' },
+                    ],
+                    core_en: 'The firm expands into unrelated markets.',
+                    pattern_zh: '主干 + 分词结果状语',
+                    grammar_node_id: 'g4_participle_adv',
+                  },
+                },
+              ],
+            }),
+          },
+        },
+      ],
+    },
+    [{ id: 'b0', text: stem }],
+    'auto/deepseek-v4.1-flash',
+  );
+
+  assert.ok(parsed.blocks[0].skeleton);
+  assert.equal(parsed.blocks[0].skeleton?.grammar_node_id, 'g4_participle_adv');
+  assert.equal(parsed.blocks[0].skeleton?.chunks.length, 4);
+
+  const cache = new PersistentPageAnalysisCache(null, 'test_skel_cache', 10);
+  cache.set('auto/deepseek-v4.1-flash', stem, parsed.blocks[0]);
+  const cached = cache.get('auto/deepseek-v4.1-flash', stem);
+  assert.deepEqual(cached?.skeleton, parsed.blocks[0].skeleton);
+
+  // resolveSentenceSkeleton prefers validated block.skeleton, falls back offline when missing
+  const fromBlock = resolveSentenceSkeleton(cached, stem);
+  assert.equal(fromBlock.pattern_zh, '主干 + 分词结果状语');
+
+  const fromFallback = resolveSentenceSkeleton({ ...parsed.blocks[0], skeleton: undefined }, stem);
+  assert.equal(fromFallback.grammar_node_id, 'g4_participle_adv');
+  assert.ok(fromFallback.chunks.length >= 2);
 });

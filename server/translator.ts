@@ -25,6 +25,7 @@ import type {
   GenerateSynonymCardInput,
   GrammarExercise,
   GrammarFixItem,
+  GrammarSlotRole,
   LookupResult,
   PageAnalysisBlockInput,
   PageBlockAnalysis,
@@ -32,6 +33,8 @@ import type {
   PageWordAnnotation,
   ReasoningEffortSetting,
   SaveTranslationConfigInput,
+  SentenceSkeleton,
+  SentenceSkeletonChunk,
   SpeakingChunkDrill,
   SpeakingCoachEvaluation,
   SpeakingCoachInput,
@@ -1549,6 +1552,64 @@ function extractPageAnalysisJsonObject(rawPayload: unknown): Record<string, unkn
   return null;
 }
 
+const VALID_SKELETON_ROLES = new Set<GrammarSlotRole>([
+  'subject',
+  'verb',
+  'object',
+  'modifier',
+  'connector',
+  'aux',
+]);
+
+function parseSentenceSkeleton(raw: unknown): SentenceSkeleton | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const rawChunks = Array.isArray(rec.chunks)
+    ? rec.chunks
+    : Array.isArray(rec.c)
+      ? rec.c
+      : null;
+  if (!rawChunks) return undefined;
+
+  const chunks: SentenceSkeletonChunk[] = [];
+  for (const item of rawChunks) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const crec = item as Record<string, unknown>;
+    const text = pickString(crec, ['text', 't']).replace(/\s+/g, ' ');
+    if (!text || looksLikeJsonFragment(text)) continue;
+    const rawRole = pickString(crec, ['role', 'r']).toLowerCase() as GrammarSlotRole;
+    const role: GrammarSlotRole = VALID_SKELETON_ROLES.has(rawRole) ? rawRole : 'modifier';
+    chunks.push({ text, role });
+  }
+  if (chunks.length === 0) return undefined;
+
+  const coreRaw = pickString(rec, ['core_en', 'coreEn', 'core']).replace(/\s+/g, ' ');
+  const coreEn =
+    coreRaw && !looksLikeJsonFragment(coreRaw)
+      ? coreRaw
+      : chunks
+          .filter((c) => c.role !== 'modifier')
+          .map((c) => c.text)
+          .join(' ')
+          .trim() || chunks.map((c) => c.text).join(' ').trim();
+
+  const patternRaw = pickString(rec, ['pattern_zh', 'patternZh', 'pattern']);
+  const patternZh =
+    patternRaw && !looksLikeJsonFragment(patternRaw)
+      ? patternRaw
+      : '主谓宾核心骨架（S + V + O）';
+
+  const nodeIdRaw = pickString(rec, ['grammar_node_id', 'grammarNodeId', 'node_id', 'nodeId']);
+  const grammarNodeId = nodeIdRaw && /^[a-z0-9_]+$/i.test(nodeIdRaw) ? nodeIdRaw : undefined;
+
+  return {
+    chunks,
+    core_en: coreEn,
+    pattern_zh: patternZh,
+    ...(grammarNodeId ? { grammar_node_id: grammarNodeId } : {}),
+  };
+}
+
 export function parsePageAnalysisPayload(
   rawPayload: unknown,
   inputBlocks: PageAnalysisBlockInput[],
@@ -1654,11 +1715,14 @@ export function parsePageAnalysisPayload(
       }
     }
 
+    const skeleton = parseSentenceSkeleton(rec.skeleton ?? rec.sk);
+
     parsedBlocks.push({
       id,
       translation_zh: translationZh,
       phrases,
       words,
+      ...(skeleton ? { skeleton } : {}),
     });
   });
 
@@ -1745,7 +1809,7 @@ export async function analyzePageTextWithApi(
   const chatUrl = buildApiPathUrl(config.baseUrl, 'chat/completions');
   const reasoningEffort = resolveReasoningEffort(config.model, config.reasoningEffort);
   const systemPrompt =
-    '英语学习深度语境分析器。对每个输入英文 block 返回：1) 整句自然中文译文(zh)；2) 应合并划线一起查义的多词名词短语/专有名词/术语(phrases)；3) 该 block 的 target_words 列表中每一个词的完整词典级释义(words，一个都不能漏，包括短语内部的每个单词)。严格规则：1) phrases.t 必须逐字取自原文(2-6词)，如 "Porter\'s Five Forces"、"warehouse employees"、"order shipping"；不要把普通动词短语整句划在一起；不要把用 and/or 并列连接的两个独立概念合并成同一短语（如 "Leasing and Hire Purchase" 应拆开，只保留 "Hire Purchase"，仅 "Research and Development" 等固定成对术语除外）。2) words 必须 100% 覆盖 target_words 中的每一个词（s 填原文词形，w 填词原形）。3) phrases 和 words 的每一条都必须完整填写全部字段，严禁留空：ph 填音标(无斜杠)，pos 填词性，m 填2-3个最常用核心中文义项(；分隔，第1个最贴合本句)，p 填<=15字超直白口语大白话(禁止词典腔)，a 填2个不同中文说法数组(必填非空)，syn 填2个常用英文同义词或近义表达数组(必填非空，多词短语给近义短语如 warehouse staff、fulfillment workers)。4) 只返回严格合法单行JSON：{"blocks":[{"id":"...","zh":"整句纯中文自然译文","phrases":[{"t":"原短语","ph":"音标","pos":"n./短语","m":"义项1；义项2","p":"超直白大白话","a":["中文说法1","中文说法2"],"syn":["english synonym 1","english synonym 2"]}],"words":[{"s":"原文词","w":"原形","ph":"音标","pos":"n./v./adj.","m":"义项1；义项2","p":"超直白大白话","a":["中文说法1","中文说法2"],"syn":["synonym1","synonym2"]}]}]}';
+    '英语学习深度语境分析器。对每个输入英文 block 返回：1) 整句自然中文译文(zh)；2) 应合并划线一起查义的多词名词短语/专有名词/术语(phrases)；3) 该 block 的 target_words 列表中每一个词的完整词典级释义(words，一个都不能漏，包括短语内部的每个单词)；4) 若该 block 含>=8个英文词的完整句子，可选返回句子主干拆骨(skeleton)。严格规则：1) phrases.t 必须逐字取自原文(2-6词)，如 "Porter\'s Five Forces"、"warehouse employees"、"order shipping"；不要把普通动词短语整句划在一起；不要把用 and/or 并列连接的两个独立概念合并成同一短语（如 "Leasing and Hire Purchase" 应拆开，只保留 "Hire Purchase"，仅 "Research and Development" 等固定成对术语除外）。2) words 必须 100% 覆盖 target_words 中的每一个词（s 填原文词形，w 填词原形）。3) phrases 和 words 的每一条都必须完整填写全部字段，严禁留空：ph 填音标(无斜杠)，pos 填词性，m 填2-3个最常用核心中文义项(；分隔，第1个最贴合本句)，p 填<=15字超直白口语大白话(禁止词典腔)，a 填2个不同中文说法数组(必填非空)，syn 填2个常用英文同义词或近义表达数组(必填非空，多词短语给近义短语如 warehouse staff、fulfillment workers)。4) 可选 skeleton.chunks 每块标注 role(subject|aux|verb|object|modifier|connector)，core_en 为主干核心句，pattern_zh <=14字，grammar_node_id 填匹配语法节点(如 g4_postmod/g4_participle_adv/g4_academic_contrast/g4_relative_clauses/g4_adverbial_clauses/g1_svo_core)。5) 只返回严格合法单行JSON：{"blocks":[{"id":"...","zh":"整句纯中文自然译文","phrases":[{"t":"原短语","ph":"音标","pos":"n./短语","m":"义项1；义项2","p":"超直白大白话","a":["中文说法1","中文说法2"],"syn":["english synonym 1","english synonym 2"]}],"words":[{"s":"原文词","w":"原形","ph":"音标","pos":"n./v./adj.","m":"义项1；义项2","p":"超直白大白话","a":["中文说法1","中文说法2"],"syn":["synonym1","synonym2"]}],"skeleton":{"chunks":[{"text":"...","role":"subject"}],"core_en":"...","pattern_zh":"...","grammar_node_id":"g4_postmod"}}]}';
   const enrichedBlocks = blocks.map((b) => ({
     id: b.id,
     text: b.text,
@@ -2427,7 +2491,7 @@ const GRAMMAR_CHECK_SYSTEM_PROMPT =
   '英语语法结构短句批改教练。给定目标语法点(node_title)、语法公式(rule_formula)、中文意图(target_zh)、参考例句(reference_en)与学习者英文造句(user_sentence)。重点核查学习者是否用对了目标语法结构以及核心主谓/冠词/时态错误（语义等价的合理用词应算正确）。只返回严格合法单行JSON：{"is_correct":true/false,"verdict_zh":"<=38字精炼中文结论(先点明是否过关及关键语法点)","corrected_en":"最自然的正确英文句","highlight_fix":"只填最核心改动片段，无改动留空"}';
 
 const GRAMMAR_DRILLS_SYSTEM_PROMPT =
-  '英语语法微练习生成器。根据指定语法节点(node_title)、语法公式(rule_formula)和可选生词(target_words)，生成严格 count 道高频语法微练习（混合 choice、fill、spot_fix 三种题型）。严格要求：1) choice 题的 sentence_en 必须含 ___，options 为 4 个不重复选项且必须包含 answer；2) fill 题的 sentence_en 必须含 ___，answers 为可接受答案数组（>=1项），base_hint 给简短提示；3) spot_fix 题将整句拆成 3-4 个 segments，error_index 为出错段索引（0开始），fix_options 包含 3 个修改选项且必须包含 answer 且 answer 不能等于 segments[error_index]。只返回严格合法单行JSON：{"exercises":[{"type":"choice","prompt_zh":"...","sentence_en":"... ___ ...","options":["...","...","...","..."],"answer":"...","explanation_zh":"<=30字"},{"type":"fill","prompt_zh":"...","sentence_en":"... ___ ...","base_hint":"...","answers":["..."],"explanation_zh":"<=30字"},{"type":"spot_fix","prompt_zh":"...","segments":["...","...","..."],"error_index":1,"fix_options":["...","...","..."],"answer":"...","explanation_zh":"<=30字"}]}';
+  '英语语法微练习生成器。根据指定语法节点(node_title)、语法公式(rule_formula)、可选生词(target_words)与可选真实课程例句(context_examples)，生成严格 count 道高频语法微练习（混合 choice、fill、spot_fix 三种题型）。若提供了 context_examples，请优先围绕这些真实语境句式与词汇改编出题，强化实战迁移。严格要求：1) choice 题的 sentence_en 必须含 ___，options 为 4 个不重复选项且必须包含 answer；2) fill 题的 sentence_en 必须含 ___，answers 为可接受答案数组（>=1项），base_hint 给简短提示；3) spot_fix 题将整句拆成 3-4 个 segments，error_index 为出错段索引（0开始），fix_options 包含 3 个修改选项且必须包含 answer 且 answer 不能等于 segments[error_index]。只返回严格合法单行JSON：{"exercises":[{"type":"choice","prompt_zh":"...","sentence_en":"... ___ ...","options":["...","...","...","..."],"answer":"...","explanation_zh":"<=30字"},{"type":"fill","prompt_zh":"...","sentence_en":"... ___ ...","base_hint":"...","answers":["..."],"explanation_zh":"<=30字"},{"type":"spot_fix","prompt_zh":"...","segments":["...","...","..."],"error_index":1,"fix_options":["...","...","..."],"answer":"...","explanation_zh":"<=30字"}]}';
 
 export function parseGrammarCheckPayload(
   rawPayload: unknown,
@@ -2628,11 +2692,19 @@ export async function generateGrammarDrillsWithApi(
 ): Promise<GenerateGrammarDrillsResult> {
   const nodeId = (input.node_id || 'g1_svo_core').trim();
   const count = Math.max(1, Math.min(5, Number(input.count) || 3));
+  const contextExamples = Array.isArray(input.context_examples)
+    ? input.context_examples
+        .filter((s): s is string => typeof s === 'string')
+        .map((s) => s.trim().slice(0, 240))
+        .filter(Boolean)
+        .slice(0, 4)
+    : [];
   const userContent = JSON.stringify({
     node_id: nodeId,
     node_title: (input.node_title || '').trim().slice(0, 100),
     rule_formula: (input.rule_formula || '').trim().slice(0, 200),
     target_words: Array.isArray(input.target_words) ? input.target_words.slice(0, 5) : [],
+    ...(contextExamples.length > 0 ? { context_examples: contextExamples } : {}),
     count,
   });
   const { payload, model } = await callConfiguredChatJson(

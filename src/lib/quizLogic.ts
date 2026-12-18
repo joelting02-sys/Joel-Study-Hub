@@ -743,3 +743,130 @@ export function getQuizAutoAdvancePlan(
   }
   return { action: 'countdown', seconds: QUIZ_AUTO_ADVANCE_WRONG_SECONDS };
 }
+
+/** 答题无操作超过 3 分钟（180,000ms）后自动暂停计时器，防止忘记关页造成超长异常用时 */
+export const QUIZ_IDLE_AUTO_PAUSE_MS = 180_000;
+
+export function shouldAutoPauseQuizTimer(
+  lastActivityAtMs: number,
+  nowMs: number,
+  idleLimitMs: number = QUIZ_IDLE_AUTO_PAUSE_MS,
+): boolean {
+  if (
+    !Number.isFinite(lastActivityAtMs) ||
+    !Number.isFinite(nowMs) ||
+    !Number.isFinite(idleLimitMs) ||
+    idleLimitMs <= 0
+  ) {
+    return false;
+  }
+  return nowMs - lastActivityAtMs > idleLimitMs;
+}
+
+export const FLASHCARD_PROGRESS_STORAGE_KEY = 'studyhub_flashcard_progress_v1';
+
+export interface FlashcardDeckProgress {
+  masteredIds: string[];
+  needsReviewIds: string[];
+  updatedAt: string;
+}
+
+export type FlashcardProgressStore = Record<string, FlashcardDeckProgress>;
+
+export function sanitizeFlashcardDeckProgress(
+  raw: unknown,
+  validCardIds?: Iterable<string>,
+): FlashcardDeckProgress {
+  const validSet = validCardIds ? new Set(validCardIds) : null;
+  const obj = raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? (raw as { masteredIds?: unknown; needsReviewIds?: unknown; updatedAt?: unknown })
+    : null;
+
+  const masteredIds: string[] = [];
+  const masteredSeen = new Set<string>();
+  if (Array.isArray(obj?.masteredIds)) {
+    for (const item of obj.masteredIds) {
+      if (typeof item !== 'string') continue;
+      const id = item.trim();
+      if (!id || masteredSeen.has(id)) continue;
+      if (validSet && !validSet.has(id)) continue;
+      masteredSeen.add(id);
+      masteredIds.push(id);
+    }
+  }
+
+  const needsReviewIds: string[] = [];
+  const reviewSeen = new Set<string>();
+  if (Array.isArray(obj?.needsReviewIds)) {
+    for (const item of obj.needsReviewIds) {
+      if (typeof item !== 'string') continue;
+      const id = item.trim();
+      if (!id || reviewSeen.has(id) || masteredSeen.has(id)) continue;
+      if (validSet && !validSet.has(id)) continue;
+      reviewSeen.add(id);
+      needsReviewIds.push(id);
+    }
+  }
+
+  return {
+    masteredIds,
+    needsReviewIds,
+    updatedAt: typeof obj?.updatedAt === 'string' ? obj.updatedAt : '',
+  };
+}
+
+export function parseFlashcardProgressStore(
+  rawJson: string | null | undefined,
+): FlashcardProgressStore {
+  if (!rawJson) return {};
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    const store: FlashcardProgressStore = {};
+    for (const [deckId, entry] of Object.entries(parsed as Record<string, unknown>)) {
+      const cleanDeckId = deckId.trim();
+      if (!cleanDeckId) continue;
+      const sanitized = sanitizeFlashcardDeckProgress(entry);
+      if (sanitized.masteredIds.length > 0 || sanitized.needsReviewIds.length > 0) {
+        store[cleanDeckId] = sanitized;
+      }
+    }
+    return store;
+  } catch {
+    return {};
+  }
+}
+
+export function applyFlashcardMark(
+  current: Pick<FlashcardDeckProgress, 'masteredIds' | 'needsReviewIds'>,
+  cardId: string,
+  mastered: boolean,
+  nowIso: string = new Date().toISOString(),
+): FlashcardDeckProgress {
+  const id = cardId.trim();
+  if (!id) {
+    return {
+      masteredIds: [...current.masteredIds],
+      needsReviewIds: [...current.needsReviewIds],
+      updatedAt: nowIso,
+    };
+  }
+  if (mastered) {
+    return {
+      masteredIds: current.masteredIds.includes(id)
+        ? [...current.masteredIds]
+        : [...current.masteredIds, id],
+      needsReviewIds: current.needsReviewIds.filter((item) => item !== id),
+      updatedAt: nowIso,
+    };
+  }
+  return {
+    masteredIds: current.masteredIds.filter((item) => item !== id),
+    needsReviewIds: current.needsReviewIds.includes(id)
+      ? [...current.needsReviewIds]
+      : [...current.needsReviewIds, id],
+    updatedAt: nowIso,
+  };
+}

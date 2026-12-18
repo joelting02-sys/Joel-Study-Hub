@@ -16,12 +16,14 @@ import {
   ArrowLeft,
   ArrowRight,
   Award,
+  BookOpen,
   CheckCircle2,
   ChevronDown,
   Clock,
   Eye,
   EyeOff,
   FolderOpen,
+  GitBranch,
   HelpCircle,
   History,
   Languages,
@@ -30,6 +32,7 @@ import {
   Maximize2,
   Pause,
   Play,
+  Plus,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -51,6 +54,9 @@ import type {
   QuizProgressEntry,
   QuizQuestion,
   QuizResultFile,
+  SpeechAccent,
+  SpeechEngine,
+  SpeechRate,
   SubjectCode,
   VocabEntry,
   WordLookupTrigger,
@@ -69,6 +75,7 @@ import {
   gradeQuiz,
   isValidQuestionPermutation,
   QUIZ_AUTO_ADVANCE_CORRECT_DELAY_MS,
+  shouldAutoPauseQuizTimer,
   summarizeQuizAttempts,
   toggleAllQuizAnnotations,
   type QuizAttemptsOverview,
@@ -76,8 +83,17 @@ import {
   type QuizProgressMetrics,
 } from '../lib/quizLogic';
 import { extractErrorMessage } from '../lib/errors';
-import { PageAnalysisContext, TextDisplayOptionsContext, type WordClickPayload } from './InteractiveText';
+import { resolveSentenceSkeleton, stripBasicMarkdown } from '../lib/pageAnalysis';
+import { normalizeSpeechEngine } from '../lib/speech';
+import { findVocabEntryForWord } from '../lib/vocabLogic';
+import {
+  PageAnalysisContext,
+  SentenceSkeletonInline,
+  TextDisplayOptionsContext,
+  type WordClickPayload,
+} from './InteractiveText';
 import { MarkdownContent } from './MarkdownContent';
+import { WordSpeakButton } from './WordSpeakButton';
 import {
   getSubjectTone,
   PaneloBottomSheet,
@@ -106,10 +122,44 @@ interface QuizViewProps {
   onWordClick: (payload: WordClickPayload) => void;
   onSaveResult: (filename: string, result: QuizResultFile) => Promise<void>;
   onUpdateQuizProgress: (quizId: string, entry: QuizProgressEntry | null) => void;
+  onOpenGrammarNode?: (nodeId?: string) => void;
+  onBatchAddLookedUpWords?: (words: string[], quizTitle: string, subject: string) => void;
+  onReviewSubsetWords?: (words: string[], title?: string) => void;
+  speechAccent?: SpeechAccent;
+  speechRate?: SpeechRate;
+  speechEngine?: SpeechEngine;
 }
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
 const MAX_SINGLE_TICK_MS = 10_000;
+const PREFS_STORAGE_KEY = 'studyhub_preferences_v1';
+
+function readStoredSpeechPrefs(): {
+  accent: SpeechAccent;
+  rate: SpeechRate;
+  engine: SpeechEngine;
+} {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const accent: SpeechAccent = parsed.speechAccent === 'en-GB' ? 'en-GB' : 'en-US';
+        const rate: SpeechRate =
+          parsed.speechRate === 0.75 ||
+          parsed.speechRate === 0.85 ||
+          parsed.speechRate === 1.15
+            ? parsed.speechRate
+            : 1;
+        const engine: SpeechEngine = normalizeSpeechEngine(parsed.speechEngine);
+        return { accent, rate, engine };
+      }
+    }
+  } catch {
+    // 忽略本地偏好读取异常
+  }
+  return { accent: 'en-US', rate: 1, engine: 'edge_neural' };
+}
 
 const READING_SIZE_CLASS: Record<FontScale, string> = {
   normal: 'text-[14.5px] leading-[1.55] sm:text-[17px] sm:leading-[1.75]',
@@ -139,7 +189,21 @@ export const QuizView: React.FC<QuizViewProps> = ({
   onWordClick,
   onSaveResult,
   onUpdateQuizProgress,
+  onOpenGrammarNode,
+  onBatchAddLookedUpWords,
+  onReviewSubsetWords,
+  speechAccent,
+  speechRate,
+  speechEngine,
 }) => {
+  const speechPrefs = useMemo(() => {
+    const stored = readStoredSpeechPrefs();
+    return {
+      accent: speechAccent ?? stored.accent,
+      rate: speechRate ?? stored.rate,
+      engine: speechEngine ?? stored.engine,
+    };
+  }, [speechAccent, speechRate, speechEngine]);
   const [selectedSubject, setSelectedSubject] = useState<SubjectCode | null>(null);
   const [expandedSubjects, setExpandedSubjects] = useState<Record<SubjectCode, boolean>>({});
   const [expandedHistoryByQuiz, setExpandedHistoryByQuiz] = useState<Record<string, boolean>>({});
@@ -196,7 +260,9 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const [sessionStartedAt, setSessionStartedAt] = useState<string>('');
   const [gradeSummary, setGradeSummary] = useState<QuizGradeSummary | null>(null);
   const [saveNotice, setSaveNotice] = useState<string>('');
+  const [batchAddedNotice, setBatchAddedNotice] = useState(false);
   const [showQuestionTranslation, setShowQuestionTranslation] = useState(false);
+  const [showStemSkeleton, setShowStemSkeleton] = useState(false);
   const [revealedTranslations, setRevealedTranslations] = useState<Record<string, boolean>>({});
   const revealedTranslationKey = useMemo(
     () =>
@@ -209,9 +275,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
 
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [timerPaused, setTimerPaused] = useState(false);
+  const [idleAutoPaused, setIdleAutoPaused] = useState(false);
   const accumulatedMsRef = useRef(0);
   const lastTickAtRef = useRef<number | null>(null);
   const elapsedSecondsRef = useRef(0);
+  const lastActivityAtRef = useRef<number>(Date.now());
 
   const flushElapsedSeconds = useCallback(
     (opts?: { stopClock?: boolean; startClock?: boolean; silent?: boolean }): number => {
@@ -414,8 +482,10 @@ export const QuizView: React.FC<QuizViewProps> = ({
         accumulatedMsRef.current = restoredElapsed * 1000;
         elapsedSecondsRef.current = restoredElapsed;
         lastTickAtRef.current = Date.now();
+        lastActivityAtRef.current = Date.now();
         setElapsedSeconds(restoredElapsed);
         setTimerPaused(false);
+        setIdleAutoPaused(false);
 
         setActiveQuiz(quiz);
         setQuestionOrder(restoredOrder);
@@ -427,6 +497,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
         setSessionStartedAt(resumeMetrics.entry.started_at || new Date().toISOString());
         setGradeSummary(null);
         setSaveNotice('');
+        setBatchAddedNotice(false);
         return;
       }
 
@@ -438,8 +509,10 @@ export const QuizView: React.FC<QuizViewProps> = ({
       accumulatedMsRef.current = 0;
       elapsedSecondsRef.current = 0;
       lastTickAtRef.current = Date.now();
+      lastActivityAtRef.current = Date.now();
       setElapsedSeconds(0);
       setTimerPaused(false);
+      setIdleAutoPaused(false);
 
       onUpdateQuizProgress(quiz.quiz_id, null);
       setActiveQuiz(quiz);
@@ -452,6 +525,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
       setSessionStartedAt(new Date().toISOString());
       setGradeSummary(null);
       setSaveNotice('');
+      setBatchAddedNotice(false);
     },
     [progressByQuizId, onUpdateQuizProgress, quizShuffleQuestions, quizShuffleOptions],
   );
@@ -483,8 +557,10 @@ export const QuizView: React.FC<QuizViewProps> = ({
       accumulatedMsRef.current = 0;
       elapsedSecondsRef.current = 0;
       lastTickAtRef.current = Date.now();
+      lastActivityAtRef.current = Date.now();
       setElapsedSeconds(0);
       setTimerPaused(false);
+      setIdleAutoPaused(false);
       setActiveQuiz(quiz);
       setQuestionOrder(nextQOrder);
       setOptionOrders(nextOptOrders);
@@ -495,6 +571,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
       setSessionStartedAt(new Date().toISOString());
       setGradeSummary(null);
       setSaveNotice('');
+      setBatchAddedNotice(false);
     },
     [quizShuffleQuestions, quizShuffleOptions],
   );
@@ -519,6 +596,14 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const isInActiveQuestion = Boolean(activeQuiz && !gradeSummary && currentQuestion);
   const isHintVisibleForLayout = Boolean(currentQuestion && hintRevealedMap[currentQuestion.id]);
   const isTimerActive = Boolean(activeQuiz && !gradeSummary && !timerPaused);
+  const currentStemAnalysis = currentQuestion ? getBlockAnalysis(currentQuestion.stem) : undefined;
+  const stemSkeleton = useMemo(
+    () =>
+      showStemSkeleton && currentQuestion
+        ? resolveSentenceSkeleton(currentStemAnalysis, currentQuestion.stem)
+        : null,
+    [showStemSkeleton, currentStemAnalysis, currentQuestion],
+  );
 
   const [fitLevel, setFitLevel] = useState<0 | 1 | 2 | 3>(0);
   const [viewportRevision, setViewportRevision] = useState(0);
@@ -565,6 +650,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
     isLockedAnswered,
     isHintVisibleForLayout,
     showQuestionTranslation,
+    showStemSkeleton,
     revealedTranslationKey,
     showInlineGloss,
     showSubmitWarning,
@@ -589,6 +675,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
     isLockedAnswered,
     isHintVisibleForLayout,
     showQuestionTranslation,
+    showStemSkeleton,
     revealedTranslationKey,
     showInlineGloss,
     showSubmitWarning,
@@ -628,24 +715,71 @@ export const QuizView: React.FC<QuizViewProps> = ({
       flushElapsedSeconds({ stopClock: true });
       return;
     }
-    lastTickAtRef.current = document.visibilityState === 'visible' ? Date.now() : null;
+    const now = Date.now();
+    lastActivityAtRef.current = now;
+    lastTickAtRef.current = document.visibilityState === 'visible' ? now : null;
+
+    const pauseForIdle = () => {
+      const sec = flushElapsedSeconds({ stopClock: true });
+      setTimerPaused(true);
+      setIdleAutoPaused(true);
+      const s = latestSessionRef.current;
+      if (
+        s.activeQuiz &&
+        !s.gradeSummary &&
+        s.sessionMode === 'standard' &&
+        (Object.keys(s.answersMap).length > 0 || s.currentIndex > 0)
+      ) {
+        s.persistCheckpoint(
+          s.activeQuiz,
+          s.currentIndex,
+          s.answersMap,
+          s.hintRevealedMap,
+          s.lookedUpWords,
+          s.sessionStartedAt,
+          s.questionOrder,
+          s.optionOrders,
+          sec,
+        );
+      }
+    };
+
+    const markUserActivity = () => {
+      lastActivityAtRef.current = Date.now();
+    };
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         flushElapsedSeconds({ stopClock: true });
+      } else if (shouldAutoPauseQuizTimer(lastActivityAtRef.current, Date.now())) {
+        pauseForIdle();
       } else {
+        lastActivityAtRef.current = Date.now();
         flushElapsedSeconds({ startClock: true });
       }
     };
 
+    window.addEventListener('pointerdown', markUserActivity, { passive: true });
+    window.addEventListener('pointermove', markUserActivity, { passive: true });
+    window.addEventListener('keydown', markUserActivity, { passive: true });
+    window.addEventListener('touchstart', markUserActivity, { passive: true });
+    window.addEventListener('wheel', markUserActivity, { passive: true });
     document.addEventListener('visibilitychange', handleVisibilityChange);
     const intervalId = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        flushElapsedSeconds();
+      if (document.visibilityState !== 'visible') return;
+      if (shouldAutoPauseQuizTimer(lastActivityAtRef.current, Date.now())) {
+        pauseForIdle();
+        return;
       }
+      flushElapsedSeconds();
     }, 1000);
 
     return () => {
+      window.removeEventListener('pointerdown', markUserActivity);
+      window.removeEventListener('pointermove', markUserActivity);
+      window.removeEventListener('keydown', markUserActivity);
+      window.removeEventListener('touchstart', markUserActivity);
+      window.removeEventListener('wheel', markUserActivity);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.clearInterval(intervalId);
       flushElapsedSeconds({ stopClock: true });
@@ -711,6 +845,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
     if (!timerPaused) {
       const sec = flushElapsedSeconds({ stopClock: true });
       setTimerPaused(true);
+      setIdleAutoPaused(false);
       if (
         activeQuiz &&
         !gradeSummary &&
@@ -730,7 +865,10 @@ export const QuizView: React.FC<QuizViewProps> = ({
         );
       }
     } else {
-      lastTickAtRef.current = Date.now();
+      const now = Date.now();
+      lastTickAtRef.current = now;
+      lastActivityAtRef.current = now;
+      setIdleAutoPaused(false);
       setTimerPaused(false);
     }
   }, [
@@ -751,8 +889,39 @@ export const QuizView: React.FC<QuizViewProps> = ({
 
   useEffect(() => {
     setShowQuestionTranslation(false);
+    setShowStemSkeleton(false);
     setRevealedTranslations({});
   }, [activeQuiz?.quiz_id, currentIndex]);
+
+  const toggleStemSkeleton = useCallback(() => {
+    if (!activeQuiz || !currentQuestion) return;
+    const next = !showStemSkeleton;
+    setShowStemSkeleton(next);
+    if (next) {
+      setShowQuestionTranslation(false);
+      setRevealedTranslations((prevRev) =>
+        prevRev.stem ? { ...prevRev, stem: false } : prevRev,
+      );
+      if (
+        !getBlockAnalysis(currentQuestion.stem)?.skeleton &&
+        canAutoPreAnalyze &&
+        !isAnalyzingText(currentQuestion.stem)
+      ) {
+        void requestPageAnalysis([currentQuestion.stem], {
+          subject: activeQuiz.subject,
+          silent: true,
+        });
+      }
+    }
+  }, [
+    activeQuiz,
+    currentQuestion,
+    showStemSkeleton,
+    getBlockAnalysis,
+    canAutoPreAnalyze,
+    isAnalyzingText,
+    requestPageAnalysis,
+  ]);
 
   // 翻页自动触发本页 AI 词组识别与逐词预译（并静默预加载下一题）
   useEffect(() => {
@@ -866,9 +1035,11 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const handleQuizWordClick = useCallback(
     (payload: WordClickPayload) => {
       const token = payload.matchedGlossaryKey || payload.surface;
-      setLookedUpWords((prev) => {
-        if (prev.includes(token)) return prev;
-        const nextLookedUp = [...prev, token];
+      const currentLookedUp = latestSessionRef.current.lookedUpWords;
+      if (!currentLookedUp.includes(token)) {
+        const nextLookedUp = [...currentLookedUp, token];
+        latestSessionRef.current.lookedUpWords = nextLookedUp;
+        setLookedUpWords(nextLookedUp);
         if (
           activeQuiz &&
           !gradeSummary &&
@@ -884,8 +1055,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
             sessionStartedAt,
           );
         }
-        return nextLookedUp;
-      });
+      }
       onWordClick(payload);
     },
     [
@@ -960,6 +1130,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
     async (finalAnswers: Record<string, QuizProgressAnswer>) => {
       if (!activeQuiz) return;
       const finalDurationSeconds = flushElapsedSeconds({ stopClock: true });
+      setBatchAddedNotice(false);
       if (sessionMode === 'wrong_only') {
         const subsetQuiz = buildQuizSubset(activeQuiz, questionOrder);
         const graded = gradeQuiz(subsetQuiz, finalAnswers, lookedUpWords, new Date(), {
@@ -1163,7 +1334,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
     }
   };
 
-  // 键盘快捷键：1–4 / A–D 作答，S 跳过，Enter/Space 下一题，←/→ 切题
+  // 键盘快捷键：1–4 / A–D 作答，S 跳过，G 骨架，Enter/Space 下一题，←/→ 切题
   useEffect(() => {
     if (!activeQuiz || gradeSummary || !currentQuestion) return;
 
@@ -1195,6 +1366,9 @@ export const QuizView: React.FC<QuizViewProps> = ({
       } else if (!isLockedAnswered && (e.key === 's' || e.key === 'S')) {
         e.preventDefault();
         handleSkip();
+      } else if (e.key === 'g' || e.key === 'G') {
+        e.preventDefault();
+        toggleStemSkeleton();
       } else if (isLockedAnswered && e.key === 'Enter') {
         if (target?.tagName === 'BUTTON') return;
         e.preventDefault();
@@ -1229,6 +1403,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
     sessionQuestions.length,
     selectAnswer,
     handleSkip,
+    toggleStemSkeleton,
     handleNext,
     handlePrev,
     jumpToQuestion,
@@ -1623,16 +1798,113 @@ export const QuizView: React.FC<QuizViewProps> = ({
         )}
 
         {/* 本次查询过的单词 */}
-        {result.words_looked_up.length > 0 && (
-          <section className="space-y-2 border-t border-slate-200 pt-6 dark:border-slate-800">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              本次点词查询记录（{result.words_looked_up.length} 词）
-            </h2>
-            <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-              {result.words_looked_up.join(' · ')}
-            </p>
-          </section>
-        )}
+        {result.words_looked_up.length > 0 && (() => {
+          const lookedUpItems = result.words_looked_up.map((word) => {
+            const savedEntry = findVocabEntryForWord(word, vocabLookupMap);
+            return { word, savedEntry, isSaved: Boolean(savedEntry) };
+          });
+          const unsavedWords = lookedUpItems
+            .filter((item) => !item.isSaved)
+            .map((item) => item.word);
+
+          return (
+            <section
+              data-testid="quiz-report-looked-up"
+              className="space-y-3 border-t border-slate-200 pt-6 dark:border-slate-800"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                    本次点词查询记录（{result.words_looked_up.length} 词）
+                  </h2>
+                  {unsavedWords.length === 0 && !batchAddedNotice && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                      <CheckCircle2 className="h-3 w-3" />
+                      <span>已全部收录</span>
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {onBatchAddLookedUpWords && unsavedWords.length > 0 && !batchAddedNotice && (
+                    <button
+                      type="button"
+                      data-testid="quiz-report-batch-add-btn"
+                      onClick={() => {
+                        onBatchAddLookedUpWords(unsavedWords, activeQuiz.title, activeQuiz.subject);
+                        setBatchAddedNotice(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 whitespace-nowrap dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200 dark:hover:bg-amber-950/70"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>一键加入未收录词 ({unsavedWords.length})</span>
+                    </button>
+                  )}
+                  {batchAddedNotice && (
+                    <span
+                      data-testid="quiz-report-batch-added-badge"
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/12 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-500/25 dark:text-emerald-300"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <span>已收录</span>
+                    </span>
+                  )}
+                  {onReviewSubsetWords && (
+                    <button
+                      type="button"
+                      data-testid="quiz-report-review-subset-btn"
+                      onClick={() => onReviewSubsetWords(result.words_looked_up, activeQuiz.title)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+                    >
+                      <BookOpen className="h-3.5 w-3.5" />
+                      <span>立即挖空复习本卷查词 →</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {lookedUpItems.map(({ word, savedEntry, isSaved }) => (
+                  <button
+                    key={word}
+                    type="button"
+                    data-study-word={word}
+                    data-saved={isSaved ? 'true' : 'false'}
+                    title={
+                      isSaved
+                        ? savedEntry?.meaning_zh
+                          ? `${savedEntry.meaning_zh}（已收录，点击查看）`
+                          : '已收录，点击查看'
+                        : '未收录，点击查词与收录'
+                    }
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onWordClick({
+                        surface: word,
+                        sentence: savedEntry?.context || '',
+                        anchorRect: e.currentTarget.getBoundingClientRect(),
+                        glossary: activeQuiz.glossary,
+                        source: activeQuiz.title,
+                        subject: activeQuiz.subject,
+                        trigger: 'click',
+                      });
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                      isSaved
+                        ? 'border-emerald-200 bg-emerald-50/75 text-emerald-800 hover:bg-emerald-100/80 dark:border-emerald-800/70 dark:bg-emerald-950/35 dark:text-emerald-200 dark:hover:bg-emerald-950/60'
+                        : 'border-amber-300/80 bg-amber-50/75 text-amber-900 hover:bg-amber-100/80 dark:border-amber-700/70 dark:bg-amber-950/35 dark:text-amber-200 dark:hover:bg-amber-950/60'
+                    }`}
+                  >
+                    {isSaved && (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    )}
+                    <span>{word}</span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          );
+        })()}
 
         {/* 错题列表 */}
         <section className="space-y-4 border-t border-slate-200 pt-6 dark:border-slate-800">
@@ -1787,6 +2059,9 @@ export const QuizView: React.FC<QuizViewProps> = ({
     const toggleBlockTranslation = (key: string, text: string) => {
       const currentlyShown = isBlockTranslationShown(key);
       const nextShown = !currentlyShown;
+      if (key === 'stem' && nextShown) {
+        setShowStemSkeleton(false);
+      }
       setRevealedTranslations((prev) => ({ ...prev, [key]: nextShown }));
       if (
         nextShown &&
@@ -1986,7 +2261,13 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 type="button"
                 data-testid="quiz-timer"
                 aria-pressed={timerPaused}
-                title={timerPaused ? '计时已暂停，点击继续计时' : '点击暂停计时'}
+                title={
+                  timerPaused
+                    ? idleAutoPaused
+                      ? '超过 3 分钟无操作已自动暂停计时，点击继续计时'
+                      : '计时已暂停，点击继续计时'
+                    : '点击暂停计时'
+                }
                 onClick={(e) => {
                   handleToggleTimerPause();
                   e.currentTarget.blur();
@@ -2332,52 +2613,62 @@ export const QuizView: React.FC<QuizViewProps> = ({
                 </span>
               )}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {canAutoPreAnalyze && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {analyzingQuestion ? (
-                    <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:bg-blue-950/50 dark:text-blue-300">
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                      <span>AI 识别词组与词义中…</span>
-                    </span>
-                  ) : questionAnalysisError ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void requestPageAnalysis(currentBlocks, {
-                          subject: activeQuiz.subject,
-                          force: true,
-                        })
-                      }
-                      title={questionAnalysisError}
-                      className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
-                    >
-                      <RefreshCw className="h-3 w-3" />
-                      <span>AI 预译失败 · 重试</span>
-                    </button>
-                  ) : !stemAnalysis ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void requestPageAnalysis(currentBlocks, {
-                          subject: activeQuiz.subject,
-                          force: true,
-                        })
-                      }
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:border-blue-300 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                    >
-                      <Sparkles className="h-3 w-3" />
-                      <span>AI 分析本页词组</span>
-                    </button>
-                  ) : null}
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <WordSpeakButton
+                text={stripBasicMarkdown(currentQuestion.stem)}
+                accent={speechPrefs.accent}
+                rate={speechPrefs.rate}
+                engine={speechPrefs.engine}
+                size="sm"
+                title="朗读本题题干"
+              />
+              <div className="flex flex-wrap items-center gap-1.5">
+                {canAutoPreAnalyze && (
+                  <>
+                    {analyzingQuestion ? (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:bg-blue-950/50 dark:text-blue-300">
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        <span>AI 识别词组与词义中…</span>
+                      </span>
+                    ) : questionAnalysisError ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void requestPageAnalysis(currentBlocks, {
+                            subject: activeQuiz.subject,
+                            force: true,
+                          })
+                        }
+                        title={questionAnalysisError}
+                        className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        <span>AI 预译失败 · 重试</span>
+                      </button>
+                    ) : !stemAnalysis ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void requestPageAnalysis(currentBlocks, {
+                            subject: activeQuiz.subject,
+                            force: true,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:border-blue-300 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        <span>AI 分析本页词组</span>
+                      </button>
+                    ) : null}
 
-                  {stemAnalysis && (
-                    <>
+                    {stemAnalysis && (
                       <button
                         type="button"
                         aria-pressed={showQuestionTranslation}
                         onClick={() => {
-                          setShowQuestionTranslation((prev) => !prev);
+                          const next = !showQuestionTranslation;
+                          setShowQuestionTranslation(next);
+                          if (next) setShowStemSkeleton(false);
                           setRevealedTranslations({});
                         }}
                         className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
@@ -2389,38 +2680,61 @@ export const QuizView: React.FC<QuizViewProps> = ({
                         <Languages className="h-3 w-3" />
                         <span>译文</span>
                       </button>
+                    )}
+                  </>
+                )}
 
-                      <button
-                        type="button"
-                        aria-pressed={showInlineGloss}
-                        onClick={onToggleInlineGloss}
-                        title="在英文单词和词组上方显示精简中文注"
-                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                          showInlineGloss
-                            ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
-                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        <span>逐词注</span>
-                      </button>
+                <button
+                  type="button"
+                  data-testid="quiz-skeleton-toggle"
+                  aria-pressed={showStemSkeleton}
+                  title={showStemSkeleton ? '收起题干句型骨架 (G)' : '一键拆解本句主干与从句骨架 (G)'}
+                  onClick={(e) => {
+                    toggleStemSkeleton();
+                    e.currentTarget.blur();
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    showStemSkeleton
+                      ? 'border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <GitBranch className="h-3 w-3" />
+                  <span>骨架</span>
+                </button>
 
-                      <button
-                        type="button"
-                        title="重新用 AI 分析本题词组与释义"
-                        onClick={() =>
-                          void requestPageAnalysis(currentBlocks, {
-                            subject: activeQuiz.subject,
-                            force: true,
-                          })
-                        }
-                        className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white p-1 text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-                      >
-                        <RefreshCw className="h-3 w-3" />
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
+                {canAutoPreAnalyze && stemAnalysis && (
+                  <>
+                    <button
+                      type="button"
+                      aria-pressed={showInlineGloss}
+                      onClick={onToggleInlineGloss}
+                      title="在英文单词和词组上方显示精简中文注"
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        showInlineGloss
+                          ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <span>逐词注</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      title="重新用 AI 分析本题词组与释义"
+                      onClick={() =>
+                        void requestPageAnalysis(currentBlocks, {
+                          subject: activeQuiz.subject,
+                          force: true,
+                        })
+                      }
+                      className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white p-1 text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                    </button>
+                  </>
+                )}
+              </div>
               {currentQuestion.source && (
                 <span className="hidden sm:inline">{currentQuestion.source}</span>
               )}
@@ -2447,15 +2761,29 @@ export const QuizView: React.FC<QuizViewProps> = ({
                   : `mt-5 font-medium text-slate-900 dark:text-slate-50 ${READING_SIZE_CLASS[fontScale]}`
               }`}
             >
-              <MarkdownContent
-                text={currentQuestion.stem}
-                interactive
-                glossary={activeQuiz.glossary}
-                source={questionSource}
-                subject={activeQuiz.subject}
-                vocabLookupMap={vocabLookupMap}
-                onWordClick={handleQuizWordClick}
-              />
+              {showStemSkeleton && stemSkeleton ? (
+                <SentenceSkeletonInline
+                  text={currentQuestion.stem}
+                  skeleton={stemSkeleton}
+                  glossary={activeQuiz.glossary}
+                  source={questionSource}
+                  subject={activeQuiz.subject}
+                  vocabLookupMap={vocabLookupMap}
+                  onWordClick={handleQuizWordClick}
+                  onOpenGrammarNode={onOpenGrammarNode}
+                  compact={isFillMode && fitLevel >= 1}
+                />
+              ) : (
+                <MarkdownContent
+                  text={currentQuestion.stem}
+                  interactive
+                  glossary={activeQuiz.glossary}
+                  source={questionSource}
+                  subject={activeQuiz.subject}
+                  vocabLookupMap={vocabLookupMap}
+                  onWordClick={handleQuizWordClick}
+                />
+              )}
             </div>
 
             {canAutoPreAnalyze && (

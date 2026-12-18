@@ -5,7 +5,8 @@ use crate::models::{
     GenerateGrammarDrillsResult, GenerateSpeakingDrillsInput, GenerateSpeakingDrillsResult,
     GenerateSynonymCardInput, GrammarExerciseDto, GrammarFixItem, LookupResult,
     PageAnalysisBlockInput, PageBlockAnalysis, PagePhraseAnnotation, PageWordAnnotation,
-    SaveTranslationConfigInput, SpeakingChunkDrillDto, SpeakingCoachEvaluation, SpeakingCoachInput,
+    SaveTranslationConfigInput, SentenceSkeleton, SentenceSkeletonChunk, SpeakingChunkDrillDto,
+    SpeakingCoachEvaluation, SpeakingCoachInput,
     SynonymCardSentenceItem, TranslateWordInput, TranslationApiStatus, TranslationProfileSummary,
     VocabSynonymCardCache,
 };
@@ -1905,6 +1906,89 @@ fn is_conjunction_merged_phrase(phrase: &str) -> bool {
     )
 }
 
+fn parse_sentence_skeleton(raw: &Value) -> Option<SentenceSkeleton> {
+    let rec = raw.as_object()?;
+    let raw_chunks = rec
+        .get("chunks")
+        .or_else(|| rec.get("c"))
+        .and_then(|v| v.as_array())?;
+
+    let mut chunks = Vec::new();
+    for item in raw_chunks {
+        let Some(cmap) = item.as_object() else {
+            continue;
+        };
+        let text = pick_str(cmap, &["text", "t"])
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if text.is_empty() || looks_like_json_fragment(&text) {
+            continue;
+        }
+        let raw_role = pick_str(cmap, &["role", "r"]).to_lowercase();
+        let role = match raw_role.as_str() {
+            "subject" | "verb" | "object" | "modifier" | "connector" | "aux" => raw_role,
+            _ => "modifier".to_string(),
+        };
+        chunks.push(SentenceSkeletonChunk { text, role });
+    }
+    if chunks.is_empty() {
+        return None;
+    }
+
+    let core_raw = pick_str(rec, &["core_en", "coreEn", "core"])
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let core_en = if !core_raw.is_empty() && !looks_like_json_fragment(&core_raw) {
+        core_raw
+    } else {
+        let non_mod = chunks
+            .iter()
+            .filter(|c| c.role != "modifier")
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !non_mod.is_empty() {
+            non_mod
+        } else {
+            chunks
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+    };
+
+    let pattern_raw = pick_str(rec, &["pattern_zh", "patternZh", "pattern"]);
+    let pattern_zh = if !pattern_raw.is_empty() && !looks_like_json_fragment(&pattern_raw) {
+        pattern_raw
+    } else {
+        "主谓宾核心骨架（S + V + O）".to_string()
+    };
+
+    let node_raw = pick_str(
+        rec,
+        &["grammar_node_id", "grammarNodeId", "node_id", "nodeId"],
+    );
+    let grammar_node_id = if !node_raw.is_empty()
+        && node_raw
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        Some(node_raw)
+    } else {
+        None
+    };
+
+    Some(SentenceSkeleton {
+        chunks,
+        core_en,
+        pattern_zh,
+        grammar_node_id,
+    })
+}
+
 pub fn parse_page_analysis_payload(
     payload: &Value,
     input_blocks: &[PageAnalysisBlockInput],
@@ -2082,11 +2166,17 @@ pub fn parse_page_analysis_payload(
             }
         }
 
+        let skeleton = bmap
+            .get("skeleton")
+            .or_else(|| bmap.get("sk"))
+            .and_then(parse_sentence_skeleton);
+
         parsed_blocks.push(PageBlockAnalysis {
             id,
             translation_zh,
             phrases,
             words,
+            skeleton,
         });
     }
 
@@ -2170,7 +2260,7 @@ pub async fn analyze_page_text_with_api(
     })
     .to_string();
 
-    let system_prompt = "英语学习深度语境分析器。对每个输入英文 block 返回：1) 整句自然中文译文(zh)；2) 应合并划线一起查义的多词名词短语/专有名词/术语(phrases)；3) 该 block 的 target_words 列表中每一个词的完整词典级释义(words，一个都不能漏，包括短语内部的每个单词)。严格规则：1) phrases.t 必须逐字取自原文(2-6词)，如 \"Porter's Five Forces\"、\"warehouse employees\"、\"order shipping\"；不要把普通动词短语整句划在一起；不要把用 and/or 并列连接的两个独立概念合并成同一短语（如 \"Leasing and Hire Purchase\" 应拆开，只保留 \"Hire Purchase\"，仅 \"Research and Development\" 等固定成对术语除外）。2) words 必须 100% 覆盖 target_words 中的每一个词（s 填原文词形，w 填词原形）。3) phrases 和 words 的每一条都必须完整填写全部字段，严禁留空：ph 填音标(无斜杠)，pos 填词性，m 填2-3个最常用核心中文义项(；分隔，第1个最贴合本句)，p 填<=15字超直白口语大白话(禁止词典腔)，a 填2个不同中文说法数组(必填非空)，syn 填2个常用英文同义词或近义表达数组(必填非空，多词短语给近义短语如 warehouse staff、fulfillment workers)。4) 只返回严格合法单行JSON：{\"blocks\":[{\"id\":\"...\",\"zh\":\"整句纯中文自然译文\",\"phrases\":[{\"t\":\"原短语\",\"ph\":\"音标\",\"pos\":\"n./短语\",\"m\":\"义项1；义项2\",\"p\":\"超直白大白话\",\"a\":[\"中文说法1\",\"中文说法2\"],\"syn\":[\"english synonym 1\",\"english synonym 2\"]}],\"words\":[{\"s\":\"原文词\",\"w\":\"原形\",\"ph\":\"音标\",\"pos\":\"n./v./adj.\",\"m\":\"义项1；义项2\",\"p\":\"超直白大白话\",\"a\":[\"中文说法1\",\"中文说法2\"],\"syn\":[\"synonym1\",\"synonym2\"]}]}]}";
+    let system_prompt = "英语学习深度语境分析器。对每个输入英文 block 返回：1) 整句自然中文译文(zh)；2) 应合并划线一起查义的多词名词短语/专有名词/术语(phrases)；3) 该 block 的 target_words 列表中每一个词的完整词典级释义(words，一个都不能漏，包括短语内部的每个单词)；4) 若该 block 含>=8个英文词的完整句子，可选返回句子主干拆骨(skeleton)。严格规则：1) phrases.t 必须逐字取自原文(2-6词)，如 \"Porter's Five Forces\"、\"warehouse employees\"、\"order shipping\"；不要把普通动词短语整句划在一起；不要把用 and/or 并列连接的两个独立概念合并成同一短语（如 \"Leasing and Hire Purchase\" 应拆开，只保留 \"Hire Purchase\"，仅 \"Research and Development\" 等固定成对术语除外）。2) words 必须 100% 覆盖 target_words 中的每一个词（s 填原文词形，w 填词原形）。3) phrases 和 words 的每一条都必须完整填写全部字段，严禁留空：ph 填音标(无斜杠)，pos 填词性，m 填2-3个最常用核心中文义项(；分隔，第1个最贴合本句)，p 填<=15字超直白口语大白话(禁止词典腔)，a 填2个不同中文说法数组(必填非空)，syn 填2个常用英文同义词或近义表达数组(必填非空，多词短语给近义短语如 warehouse staff、fulfillment workers)。4) 可选 skeleton.chunks 每块标注 role(subject|aux|verb|object|modifier|connector)，core_en 为主干核心句，pattern_zh <=14字，grammar_node_id 填匹配语法节点(如 g4_postmod/g4_participle_adv/g4_academic_contrast/g4_relative_clauses/g4_adverbial_clauses/g1_svo_core)。5) 只返回严格合法单行JSON：{\"blocks\":[{\"id\":\"...\",\"zh\":\"整句纯中文自然译文\",\"phrases\":[{\"t\":\"原短语\",\"ph\":\"音标\",\"pos\":\"n./短语\",\"m\":\"义项1；义项2\",\"p\":\"超直白大白话\",\"a\":[\"中文说法1\",\"中文说法2\"],\"syn\":[\"english synonym 1\",\"english synonym 2\"]}],\"words\":[{\"s\":\"原文词\",\"w\":\"原形\",\"ph\":\"音标\",\"pos\":\"n./v./adj.\",\"m\":\"义项1；义项2\",\"p\":\"超直白大白话\",\"a\":[\"中文说法1\",\"中文说法2\"],\"syn\":[\"synonym1\",\"synonym2\"]}],\"skeleton\":{\"chunks\":[{\"text\":\"...\",\"role\":\"subject\"}],\"core_en\":\"...\",\"pattern_zh\":\"...\",\"grammar_node_id\":\"g4_postmod\"}}]}";
 
     let build_chat_body =
         |with_temperature: bool, with_reasoning_control: bool, max_tokens_override: Option<u32>| -> Value {
@@ -3115,7 +3205,7 @@ pub async fn generate_speaking_drills_with_api(
 
 const GRAMMAR_CHECK_SYSTEM_PROMPT: &str = "英语语法结构短句批改教练。给定目标语法点(node_title)、语法公式(rule_formula)、中文意图(target_zh)、参考例句(reference_en)与学习者英文造句(user_sentence)。重点核查学习者是否用对了目标语法结构以及核心主谓/冠词/时态错误（语义等价的合理用词应算正确）。只返回严格合法单行JSON：{\"is_correct\":true/false,\"verdict_zh\":\"<=38字精炼中文结论(先点明是否过关及关键语法点)\",\"corrected_en\":\"最自然的正确英文句\",\"highlight_fix\":\"只填最核心改动片段，无改动留空\"}";
 
-const GRAMMAR_DRILLS_SYSTEM_PROMPT: &str = "英语语法微练习生成器。根据指定语法节点(node_title)、语法公式(rule_formula)和可选生词(target_words)，生成严格 count 道高频语法微练习（混合 choice、fill、spot_fix 三种题型）。严格要求：1) choice 题的 sentence_en 必须含 ___，options 为 4 个不重复选项且必须包含 answer；2) fill 题的 sentence_en 必须含 ___，answers 为可接受答案数组（>=1项），base_hint 给简短提示；3) spot_fix 题将整句拆成 3-4 个 segments，error_index 为出错段索引（0开始），fix_options 包含 3 个修改选项且必须包含 answer 且 answer 不能等于 segments[error_index]。只返回严格合法单行JSON：{\"exercises\":[{\"type\":\"choice\",\"prompt_zh\":\"...\",\"sentence_en\":\"... ___ ...\",\"options\":[\"...\",\"...\",\"...\",\"...\"],\"answer\":\"...\",\"explanation_zh\":\"<=30字\"},{\"type\":\"fill\",\"prompt_zh\":\"...\",\"sentence_en\":\"... ___ ...\",\"base_hint\":\"...\",\"answers\":[\"...\"],\"explanation_zh\":\"<=30字\"},{\"type\":\"spot_fix\",\"prompt_zh\":\"...\",\"segments\":[\"...\",\"...\",\"...\"],\"error_index\":1,\"fix_options\":[\"...\",\"...\",\"...\"],\"answer\":\"...\",\"explanation_zh\":\"<=30字\"}]}";
+const GRAMMAR_DRILLS_SYSTEM_PROMPT: &str = "英语语法微练习生成器。根据指定语法节点(node_title)、语法公式(rule_formula)、可选生词(target_words)与可选真实课程例句(context_examples)，生成严格 count 道高频语法微练习（混合 choice、fill、spot_fix 三种题型）。若提供了 context_examples，请优先围绕这些真实语境句式与词汇改编出题，强化实战迁移。严格要求：1) choice 题的 sentence_en 必须含 ___，options 为 4 个不重复选项且必须包含 answer；2) fill 题的 sentence_en 必须含 ___，answers 为可接受答案数组（>=1项），base_hint 给简短提示；3) spot_fix 题将整句拆成 3-4 个 segments，error_index 为出错段索引（0开始），fix_options 包含 3 个修改选项且必须包含 answer 且 answer 不能等于 segments[error_index]。只返回严格合法单行JSON：{\"exercises\":[{\"type\":\"choice\",\"prompt_zh\":\"...\",\"sentence_en\":\"... ___ ...\",\"options\":[\"...\",\"...\",\"...\",\"...\"],\"answer\":\"...\",\"explanation_zh\":\"<=30字\"},{\"type\":\"fill\",\"prompt_zh\":\"...\",\"sentence_en\":\"... ___ ...\",\"base_hint\":\"...\",\"answers\":[\"...\"],\"explanation_zh\":\"<=30字\"},{\"type\":\"spot_fix\",\"prompt_zh\":\"...\",\"segments\":[\"...\",\"...\",\"...\"],\"error_index\":1,\"fix_options\":[\"...\",\"...\",\"...\"],\"answer\":\"...\",\"explanation_zh\":\"<=30字\"}]}";
 
 pub fn parse_grammar_check_payload(
     raw_payload: &Value,
@@ -3391,14 +3481,33 @@ pub async fn generate_grammar_drills_with_api(
         input.node_id.trim().to_string()
     };
     let count = input.count.unwrap_or(3).clamp(1, 5);
-    let user_payload = json!({
-        "node_id": node_id,
-        "node_title": input.node_title.trim().chars().take(100).collect::<String>(),
-        "rule_formula": input.rule_formula.trim().chars().take(200).collect::<String>(),
-        "target_words": input.target_words.unwrap_or_default().into_iter().take(5).collect::<Vec<_>>(),
-        "count": count,
-    })
-    .to_string();
+    let context_examples: Vec<String> = input
+        .context_examples
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.trim().chars().take(240).collect::<String>())
+        .filter(|s| !s.is_empty())
+        .take(4)
+        .collect();
+    let mut payload_obj = serde_json::Map::new();
+    payload_obj.insert("node_id".to_string(), json!(node_id));
+    payload_obj.insert(
+        "node_title".to_string(),
+        json!(input.node_title.trim().chars().take(100).collect::<String>()),
+    );
+    payload_obj.insert(
+        "rule_formula".to_string(),
+        json!(input.rule_formula.trim().chars().take(200).collect::<String>()),
+    );
+    payload_obj.insert(
+        "target_words".to_string(),
+        json!(input.target_words.unwrap_or_default().into_iter().take(5).collect::<Vec<_>>()),
+    );
+    if !context_examples.is_empty() {
+        payload_obj.insert("context_examples".to_string(), json!(context_examples));
+    }
+    payload_obj.insert("count".to_string(), json!(count));
+    let user_payload = Value::Object(payload_obj).to_string();
     let (payload, model) = call_configured_chat_json(
         config_path,
         data_dir,
@@ -3817,5 +3926,50 @@ mod tests {
         .unwrap();
         assert_eq!(g_drills.exercises.len(), 1);
         assert_eq!(g_drills.exercises[0].kind, "choice");
+
+        let skeleton_payload = json!({
+            "choices": [{
+                "message": {
+                    "content": json!({
+                        "blocks": [{
+                            "id": "b0",
+                            "zh": "公司扩大产线，从而降低单位成本。",
+                            "phrases": [],
+                            "words": [],
+                            "skeleton": {
+                                "chunks": [
+                                    {"text": "The company", "role": "subject"},
+                                    {"text": "expands output", "role": "verb"},
+                                    {"text": "reducing unit costs.", "role": "modifier"}
+                                ],
+                                "core_en": "The company expands output.",
+                                "pattern_zh": "分词结果状语",
+                                "grammar_node_id": "g4_participle_adv"
+                            }
+                        }]
+                    }).to_string()
+                }
+            }]
+        });
+        let sk_blocks = vec![PageAnalysisBlockInput {
+            id: "b0".to_string(),
+            text: "The company expands output, reducing unit costs.".to_string(),
+        }];
+        let sk_parsed = parse_page_analysis_payload(&skeleton_payload, &sk_blocks, None).unwrap();
+        let sk = sk_parsed.blocks[0].skeleton.as_ref().unwrap();
+        assert_eq!(sk.chunks.len(), 3);
+        assert_eq!(sk.grammar_node_id.as_deref(), Some("g4_participle_adv"));
+
+        let drill_input: GenerateGrammarDrillsInput = serde_json::from_value(json!({
+            "node_id": "g4_participle_adv",
+            "node_title": "分词状语",
+            "rule_formula": "Main clause, V-ing",
+            "context_examples": ["The company expands output, reducing unit costs."]
+        }))
+        .unwrap();
+        assert_eq!(
+            drill_input.context_examples,
+            Some(vec!["The company expands output, reducing unit costs.".to_string()])
+        );
     }
 }

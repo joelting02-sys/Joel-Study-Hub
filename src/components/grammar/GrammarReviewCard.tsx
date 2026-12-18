@@ -1,9 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Check, Eye, RotateCcw } from 'lucide-react';
 import type {
   GrammarExercise,
   GrammarLessonNode,
   GrammarNodeProgress,
+  SpeechAccent,
+  SpeechEngine,
+  SpeechRate,
+  VocabEntry,
 } from '../../types/studyhub';
 import {
   checkChoiceAnswer,
@@ -12,6 +16,8 @@ import {
   pickReviewExercisesForNode,
 } from '../../lib/grammarLogic';
 import { getReviewStageInfo } from '../../lib/vocabLogic';
+import { InteractiveText, type WordClickPayload } from '../InteractiveText';
+import { WordSpeakButton } from '../WordSpeakButton';
 import { PaneloHatchProgress } from '../ui/PaneloPrimitives';
 
 interface GrammarReviewCardProps {
@@ -19,8 +25,32 @@ interface GrammarReviewCardProps {
   allNodes: GrammarLessonNode[];
   progressMap: Record<string, GrammarNodeProgress>;
   customDrillsMap: Record<string, GrammarExercise[]>;
+  vocabLookupMap?: Map<string, VocabEntry>;
+  speechAccent?: SpeechAccent;
+  speechRate?: SpeechRate;
+  speechEngine?: SpeechEngine;
+  isPopoverOpen?: boolean;
+  onWordClick?: (payload: WordClickPayload) => void;
   onRecordReview: (nodeId: string, remembered: boolean) => Promise<void>;
   onGoToRoadmap: (nodeId?: string) => void;
+}
+
+const EMPTY_VOCAB_MAP = new Map<string, VocabEntry>();
+const NOOP_WORD_CLICK = () => {};
+
+function buildSpeakableBlankSentence(sentence: string, answer?: string): string {
+  if (answer && answer.trim()) {
+    return sentence.replace(/___+/g, answer.trim());
+  }
+  return sentence.replace(/___+/g, ', ').replace(/\s+/g, ' ').trim();
+}
+
+function buildSpotFixSentence(segments: string[], errorIndex: number, answer?: string): string {
+  return segments
+    .map((seg, idx) => (answer && idx === errorIndex ? answer : seg))
+    .join(' ')
+    .replace(/\s+([.,!?;:])/g, '$1')
+    .trim();
 }
 
 export const GrammarReviewCard: React.FC<GrammarReviewCardProps> = ({
@@ -28,9 +58,18 @@ export const GrammarReviewCard: React.FC<GrammarReviewCardProps> = ({
   allNodes,
   progressMap,
   customDrillsMap,
+  vocabLookupMap,
+  speechAccent = 'en-US',
+  speechRate = 1,
+  speechEngine = 'edge_neural',
+  isPopoverOpen = false,
+  onWordClick,
   onRecordReview,
   onGoToRoadmap,
 }) => {
+  const effectiveVocabMap = vocabLookupMap ?? EMPTY_VOCAB_MAP;
+  const handleWordClick = onWordClick ?? NOOP_WORD_CLICK;
+
   const [practiceAnyNode, setPracticeAnyNode] = useState<GrammarLessonNode | null>(null);
   const currentNode = dueNodes[0] ?? practiceAnyNode;
 
@@ -42,6 +81,7 @@ export const GrammarReviewCard: React.FC<GrammarReviewCardProps> = ({
   const [submitted, setSubmitted] = useState(false);
   const [isCorrect, setIsCorrect] = useState(false);
   const [allDoneCount, setAllDoneCount] = useState(0);
+  const [correctCount, setCorrectCount] = useState(0);
 
   const reviewExercises = useMemo(() => {
     if (!currentNode) return [];
@@ -59,6 +99,7 @@ export const GrammarReviewCard: React.FC<GrammarReviewCardProps> = ({
     setExIdx(0);
     setShowFormula(false);
     setAllDoneCount(0);
+    setCorrectCount(0);
   }, [currentNode?.id]);
 
   useEffect(() => {
@@ -68,6 +109,77 @@ export const GrammarReviewCard: React.FC<GrammarReviewCardProps> = ({
     setSubmitted(false);
     setIsCorrect(false);
   }, [activeEx?.id, exIdx]);
+
+  const handleFinishExercise = useCallback((ok: boolean) => {
+    setSubmitted(true);
+    setIsCorrect(ok);
+    setAllDoneCount((c) => c + 1);
+    if (ok) {
+      setCorrectCount((c) => c + 1);
+    }
+  }, []);
+
+  // 支持 1-4 键盘快捷键快速选择单选/修复选项，Enter 进入下一抽查题
+  useEffect(() => {
+    if (!currentNode || !activeEx || showFormula || isPopoverOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (!submitted && activeEx.type === 'choice' && e.key >= '1' && e.key <= '4') {
+        const idx = Number(e.key) - 1;
+        const opt = activeEx.options[idx];
+        if (opt !== undefined) {
+          e.preventDefault();
+          setSelectedChoice(opt);
+          handleFinishExercise(checkChoiceAnswer(activeEx, opt));
+        }
+        return;
+      }
+
+      if (
+        !submitted &&
+        activeEx.type === 'spot_fix' &&
+        spotSegIdx !== null &&
+        e.key >= '1' &&
+        e.key <= '4'
+      ) {
+        const idx = Number(e.key) - 1;
+        const fix = activeEx.fix_options[idx];
+        if (fix !== undefined) {
+          e.preventDefault();
+          handleFinishExercise(checkSpotFixAnswer(activeEx, spotSegIdx, fix));
+        }
+        return;
+      }
+
+      if (submitted && e.key === 'Enter' && exIdx + 1 < reviewExercises.length) {
+        e.preventDefault();
+        setExIdx((i) => i + 1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    currentNode,
+    activeEx,
+    showFormula,
+    isPopoverOpen,
+    submitted,
+    spotSegIdx,
+    exIdx,
+    reviewExercises.length,
+    handleFinishExercise,
+  ]);
 
   if (!currentNode) {
     const practicedList = allNodes.filter((n) => Boolean(progressMap[n.id]));
@@ -117,12 +229,8 @@ export const GrammarReviewCard: React.FC<GrammarReviewCardProps> = ({
 
   const prog = progressMap[currentNode.id];
   const stage = getReviewStageInfo(prog?.review?.interval_days || 1);
-
-  const handleFinishExercise = (ok: boolean) => {
-    setSubmitted(true);
-    setIsCorrect(ok);
-    setAllDoneCount((c) => c + 1);
-  };
+  const canMarkRemembered = allDoneCount > 0 && correctCount > 0;
+  const needsAtLeastOneCorrect = allDoneCount > 0 && correctCount === 0;
 
   return (
     <div
@@ -159,7 +267,7 @@ export const GrammarReviewCard: React.FC<GrammarReviewCardProps> = ({
       {/* 中间单屏卡 */}
       <div className="flex flex-col justify-center rounded-[16px] bg-[var(--panelo-card)] p-4 shadow-[var(--panelo-shadow-card)] ring-1 ring-[var(--panelo-border)] sm:p-5 md:min-h-0 md:flex-1 md:overflow-hidden">
         {showFormula ? (
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             <div className="text-xs font-semibold text-[var(--panelo-fg-muted)]">
               核心公式：{currentNode.one_liner_zh}
             </div>
@@ -167,13 +275,30 @@ export const GrammarReviewCard: React.FC<GrammarReviewCardProps> = ({
               {currentNode.contrast_rows.map((r, i) => (
                 <div
                   key={i}
-                  className="rounded-xl bg-[var(--panelo-subtle)] px-3 py-2 text-sm ring-1 ring-[var(--panelo-hairline)]"
+                  className="flex items-center justify-between gap-2 rounded-xl bg-[var(--panelo-subtle)] px-3 py-2 text-sm ring-1 ring-[var(--panelo-hairline)]"
                 >
-                  <span className="mr-2 font-mono text-xs text-[var(--panelo-fg-muted)]">
-                    0{i + 1}
-                  </span>
-                  <span className="font-medium text-[var(--panelo-fg)]">{r.sentence_en}</span>
-                  <span className="ml-2 text-xs text-[var(--panelo-fg-muted)]">· {r.note_zh}</span>
+                  <div className="min-w-0 flex-1">
+                    <span className="mr-2 font-mono text-xs text-[var(--panelo-fg-muted)]">
+                      0{i + 1}
+                    </span>
+                    <span className="font-medium text-[var(--panelo-fg)]">
+                      <InteractiveText
+                        text={r.sentence_en}
+                        vocabLookupMap={effectiveVocabMap}
+                        onWordClick={handleWordClick}
+                        source={currentNode.title_zh}
+                        subject="English Grammar"
+                      />
+                    </span>
+                    <span className="ml-2 text-xs text-[var(--panelo-fg-muted)]">· {r.note_zh}</span>
+                  </div>
+                  <WordSpeakButton
+                    text={r.sentence_en}
+                    accent={speechAccent}
+                    rate={speechRate}
+                    engine={speechEngine}
+                    size="sm"
+                  />
                 </div>
               ))}
             </div>
@@ -189,11 +314,40 @@ export const GrammarReviewCard: React.FC<GrammarReviewCardProps> = ({
 
             {activeEx.type === 'choice' && (
               <>
-                <div className="rounded-xl bg-[var(--panelo-subtle)] p-3.5 text-base font-medium text-[var(--panelo-fg)] ring-1 ring-[var(--panelo-hairline)]">
-                  {activeEx.sentence_en}
+                <div className="flex items-center justify-between gap-2.5 rounded-xl bg-[var(--panelo-subtle)] p-3.5 text-base font-medium text-[var(--panelo-fg)] ring-1 ring-[var(--panelo-hairline)]">
+                  <div className="min-w-0 flex-1 leading-snug">
+                    {activeEx.sentence_en.split('___').map((part, i, arr) => (
+                      <React.Fragment key={i}>
+                        {part && (
+                          <InteractiveText
+                            text={part}
+                            vocabLookupMap={effectiveVocabMap}
+                            onWordClick={handleWordClick}
+                            source={currentNode.title_zh}
+                            subject="English Grammar"
+                          />
+                        )}
+                        {i < arr.length - 1 && (
+                          <span className="mx-1 inline-block min-w-[60px] border-b-2 border-[#4062e0] px-1.5 text-center font-mono text-sm font-semibold text-[#4062e0] dark:text-[#7498ff]">
+                            {submitted ? activeEx.answer : selectedChoice || '___'}
+                          </span>
+                        )}
+                      </React.Fragment>
+                    ))}
+                  </div>
+                  <WordSpeakButton
+                    text={buildSpeakableBlankSentence(
+                      activeEx.sentence_en,
+                      submitted ? activeEx.answer : undefined,
+                    )}
+                    accent={speechAccent}
+                    rate={speechRate}
+                    engine={speechEngine}
+                    size="sm"
+                  />
                 </div>
                 <div className="grid gap-2 sm:grid-cols-2">
-                  {activeEx.options.map((opt) => (
+                  {activeEx.options.map((opt, idx) => (
                     <button
                       key={opt}
                       type="button"
@@ -202,7 +356,7 @@ export const GrammarReviewCard: React.FC<GrammarReviewCardProps> = ({
                         setSelectedChoice(opt);
                         handleFinishExercise(checkChoiceAnswer(activeEx, opt));
                       }}
-                      className={`rounded-xl px-3.5 py-2.5 text-left text-sm font-medium ring-1 transition-all ${
+                      className={`flex items-center gap-2 rounded-xl px-3 py-2.5 text-left text-sm font-medium ring-1 transition-all ${
                         submitted
                           ? opt === activeEx.answer
                             ? 'bg-emerald-50 text-emerald-900 ring-emerald-400 dark:bg-emerald-950/40 dark:text-emerald-200'
@@ -212,7 +366,10 @@ export const GrammarReviewCard: React.FC<GrammarReviewCardProps> = ({
                           : 'bg-[var(--panelo-subtle)] text-[var(--panelo-fg)] ring-[var(--panelo-border)] hover:ring-[#4062e0]'
                       }`}
                     >
-                      {opt}
+                      <kbd className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-[var(--panelo-card)] font-mono text-[11px] text-[var(--panelo-fg-muted)] ring-1 ring-[var(--panelo-border)]">
+                        {idx + 1}
+                      </kbd>
+                      <span className="min-w-0 flex-1">{opt}</span>
                     </button>
                   ))}
                 </div>
@@ -221,8 +378,37 @@ export const GrammarReviewCard: React.FC<GrammarReviewCardProps> = ({
 
             {activeEx.type === 'fill' && (
               <div className="space-y-2.5">
-                <div className="rounded-xl bg-[var(--panelo-subtle)] p-3.5 text-base font-medium text-[var(--panelo-fg)] ring-1 ring-[var(--panelo-hairline)]">
-                  {activeEx.sentence_en}
+                <div className="flex items-center justify-between gap-2.5 rounded-xl bg-[var(--panelo-subtle)] p-3.5 text-base font-medium text-[var(--panelo-fg)] ring-1 ring-[var(--panelo-hairline)]">
+                  <div className="min-w-0 flex-1 leading-snug">
+                    {activeEx.sentence_en.split('___').map((part, i, arr) => (
+                      <React.Fragment key={i}>
+                        {part && (
+                          <InteractiveText
+                            text={part}
+                            vocabLookupMap={effectiveVocabMap}
+                            onWordClick={handleWordClick}
+                            source={currentNode.title_zh}
+                            subject="English Grammar"
+                          />
+                        )}
+                        {i < arr.length - 1 && (
+                          <span className="mx-1 inline-block min-w-[68px] border-b-2 border-[#4062e0] px-1.5 text-center font-mono text-sm font-semibold text-[#4062e0] dark:text-[#7498ff]">
+                            {submitted ? activeEx.answers[0] : fillInput || '___'}
+                          </span>
+                        )}
+                      </React.Fragment>
+                    ))}
+                  </div>
+                  <WordSpeakButton
+                    text={buildSpeakableBlankSentence(
+                      activeEx.sentence_en,
+                      submitted ? activeEx.answers[0] : undefined,
+                    )}
+                    accent={speechAccent}
+                    rate={speechRate}
+                    engine={speechEngine}
+                    size="sm"
+                  />
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <input
@@ -254,37 +440,76 @@ export const GrammarReviewCard: React.FC<GrammarReviewCardProps> = ({
 
             {activeEx.type === 'spot_fix' && (
               <div className="space-y-2.5">
-                <div className="flex flex-wrap gap-2 rounded-xl bg-[var(--panelo-subtle)] p-3.5 ring-1 ring-[var(--panelo-hairline)]">
-                  {activeEx.segments.map((seg, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      disabled={submitted}
-                      onClick={() => setSpotSegIdx(idx)}
-                      className={`rounded-lg px-2.5 py-1.5 text-sm font-medium ring-1 ${
-                        submitted && idx === activeEx.error_index
-                          ? 'bg-emerald-50 text-emerald-900 ring-emerald-400 dark:bg-emerald-950/40 dark:text-emerald-200'
-                          : spotSegIdx === idx
-                            ? 'bg-[#e5eeff] text-[#183c81] ring-[#4062e0] dark:bg-[#407ff2]/25 dark:text-[#adcbff]'
-                            : 'bg-[var(--panelo-card)] text-[var(--panelo-fg)] ring-[var(--panelo-border)]'
-                      }`}
-                    >
-                      {seg}
-                    </button>
-                  ))}
+                <div className="flex items-start justify-between gap-2.5 rounded-xl bg-[var(--panelo-subtle)] p-3.5 ring-1 ring-[var(--panelo-hairline)]">
+                  <div className="flex min-w-0 flex-1 flex-wrap gap-2">
+                    {activeEx.segments.map((seg, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        disabled={submitted}
+                        onClick={() => setSpotSegIdx(idx)}
+                        className={`rounded-lg px-2.5 py-1.5 text-sm font-medium ring-1 ${
+                          submitted && idx === activeEx.error_index
+                            ? 'bg-emerald-50 text-emerald-900 ring-emerald-400 dark:bg-emerald-950/40 dark:text-emerald-200'
+                            : spotSegIdx === idx
+                              ? 'bg-[#e5eeff] text-[#183c81] ring-[#4062e0] dark:bg-[#407ff2]/25 dark:text-[#adcbff]'
+                              : 'bg-[var(--panelo-card)] text-[var(--panelo-fg)] ring-[var(--panelo-border)]'
+                        }`}
+                      >
+                        {submitted && idx === activeEx.error_index ? (
+                          <>
+                            <span className="mr-1.5 line-through opacity-60">{seg}</span>
+                            <span className="font-semibold">→ {activeEx.answer}</span>
+                          </>
+                        ) : (
+                          seg
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                  <WordSpeakButton
+                    text={buildSpotFixSentence(
+                      activeEx.segments,
+                      activeEx.error_index,
+                      submitted ? activeEx.answer : undefined,
+                    )}
+                    accent={speechAccent}
+                    rate={speechRate}
+                    engine={speechEngine}
+                    size="sm"
+                  />
                 </div>
+                {submitted && (
+                  <div className="rounded-lg bg-[var(--panelo-subtle)] px-3 py-1.5 text-xs text-[var(--panelo-fg)] ring-1 ring-[var(--panelo-hairline)]">
+                    <span className="mr-1.5 text-[var(--panelo-fg-muted)]">完整正句：</span>
+                    <InteractiveText
+                      text={buildSpotFixSentence(
+                        activeEx.segments,
+                        activeEx.error_index,
+                        activeEx.answer,
+                      )}
+                      vocabLookupMap={effectiveVocabMap}
+                      onWordClick={handleWordClick}
+                      source={currentNode.title_zh}
+                      subject="English Grammar"
+                    />
+                  </div>
+                )}
                 {spotSegIdx !== null && !submitted && (
                   <div className="flex flex-wrap gap-2">
-                    {activeEx.fix_options.map((fix) => (
+                    {activeEx.fix_options.map((fix, idx) => (
                       <button
                         key={fix}
                         type="button"
                         onClick={() =>
                           handleFinishExercise(checkSpotFixAnswer(activeEx, spotSegIdx, fix))
                         }
-                        className="rounded-lg bg-[var(--panelo-subtle)] px-3 py-1.5 text-sm font-medium ring-1 ring-[var(--panelo-border)] hover:ring-[#4062e0]"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--panelo-subtle)] px-3 py-1.5 text-sm font-medium ring-1 ring-[var(--panelo-border)] hover:ring-[#4062e0]"
                       >
-                        {fix}
+                        <kbd className="inline-flex h-4 w-4 items-center justify-center rounded bg-[var(--panelo-card)] font-mono text-[10px] text-[var(--panelo-fg-muted)] ring-1 ring-[var(--panelo-border)]">
+                          {idx + 1}
+                        </kbd>
+                        <span>{fix}</span>
                       </button>
                     ))}
                   </div>
@@ -318,7 +543,7 @@ export const GrammarReviewCard: React.FC<GrammarReviewCardProps> = ({
           回本关精学
         </button>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {submitted && exIdx + 1 < reviewExercises.length ? (
             <button
               type="button"
@@ -330,6 +555,11 @@ export const GrammarReviewCard: React.FC<GrammarReviewCardProps> = ({
             </button>
           ) : (
             <>
+              {needsAtLeastOneCorrect && (
+                <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                  需至少答对 1 题才可点「稳了」
+                </span>
+              )}
               <button
                 type="button"
                 disabled={allDoneCount === 0}
@@ -343,7 +573,8 @@ export const GrammarReviewCard: React.FC<GrammarReviewCardProps> = ({
               </button>
               <button
                 type="button"
-                disabled={allDoneCount === 0}
+                disabled={!canMarkRemembered}
+                title={needsAtLeastOneCorrect ? '至少答对 1 题抽查题才可标记为稳了' : undefined}
                 onClick={() => {
                   setPracticeAnyNode(null);
                   void onRecordReview(currentNode.id, true);

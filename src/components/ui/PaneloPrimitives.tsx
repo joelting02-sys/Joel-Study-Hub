@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type { FlashcardDeckFile, QuizFile, VocabEntry } from '../../types/studyhub';
+import { GRAMMAR_NODES } from '../../lib/grammarCurriculum';
 
 export interface PaneloTabItem<T extends string> {
   id: T;
@@ -286,11 +287,20 @@ export function getSubjectTone(subject: string): SubjectTone {
   return SUBJECT_TONES[hash % SUBJECT_TONES.length];
 }
 
+export interface CommandPaletteGrammarNode {
+  id: string;
+  order: number;
+  title_zh: string;
+  subtitle_en: string;
+  one_liner_zh?: string;
+}
+
 export interface CommandPaletteAction {
   id: string;
   group: string;
   title: string;
   subtitle?: string;
+  searchText?: string;
   icon: React.ReactNode;
   onSelect: () => void;
 }
@@ -301,10 +311,12 @@ export function PaneloCommandPalette({
   quizzes,
   flashcards,
   words,
+  grammarNodes = GRAMMAR_NODES,
   theme,
   onSelectTab,
   onSelectQuiz,
   onSelectFlashcardDeck,
+  onSelectGrammarNode,
   onOpenSync,
   onToggleTheme,
 }: {
@@ -313,10 +325,12 @@ export function PaneloCommandPalette({
   quizzes: QuizFile[];
   flashcards: FlashcardDeckFile[];
   words: VocabEntry[];
+  grammarNodes?: CommandPaletteGrammarNode[];
   theme: 'light' | 'dark';
   onSelectTab: (tab: 'quiz' | 'flashcards' | 'speaking' | 'vocab' | 'review' | 'settings') => void;
   onSelectQuiz: (quizId: string) => void;
   onSelectFlashcardDeck: (deckId: string) => void;
+  onSelectGrammarNode?: (nodeId: string) => void;
   onOpenSync: () => void;
   onToggleTheme: () => void;
 }) {
@@ -332,7 +346,7 @@ export function PaneloCommandPalette({
     return () => window.clearTimeout(timer);
   }, [open]);
 
-  const allItems = useMemo<CommandPaletteAction[]>(() => {
+  const staticItems = useMemo<CommandPaletteAction[]>(() => {
     const base: CommandPaletteAction[] = [
       {
         id: 'nav-quiz',
@@ -354,7 +368,7 @@ export function PaneloCommandPalette({
         id: 'nav-speaking',
         group: '导航',
         title: '语法结构（系统英语语法路线与 B2 批改）',
-        subtitle: '4 阶段语法骨架图解、5 题微练、艾宾浩斯抽查与 B2 开口批改',
+        subtitle: `共 ${grammarNodes.length} 个语法节点 · 骨架图解、5 题微练、艾宾浩斯抽查与 B2 批改`,
         icon: <MessageSquareQuote className="h-4 w-4 text-[#4062e0] dark:text-[#7498ff]" />,
         onSelect: () => onSelectTab('speaking'),
       },
@@ -400,6 +414,25 @@ export function PaneloCommandPalette({
       },
     ];
 
+    const grammarItems: CommandPaletteAction[] = grammarNodes.map((node) => {
+      const orderStr = String(node.order).padStart(2, '0');
+      return {
+        id: `grammar-${node.id}`,
+        group: '语法节点',
+        title: `${orderStr} · ${node.title_zh}`,
+        subtitle: node.subtitle_en,
+        searchText: `${orderStr} ${node.id} ${node.title_zh} ${node.subtitle_en} ${node.one_liner_zh ?? ''} 语法节点 grammar`,
+        icon: <MessageSquareQuote className="h-4 w-4 text-[#4062e0] dark:text-[#7498ff]" />,
+        onSelect: () => {
+          if (onSelectGrammarNode) {
+            onSelectGrammarNode(node.id);
+          } else {
+            onSelectTab('speaking');
+          }
+        },
+      };
+    });
+
     const quizItems: CommandPaletteAction[] = quizzes.map((q) => ({
       id: `quiz-${q.quiz_id}`,
       group: '测验套题',
@@ -418,40 +451,73 @@ export function PaneloCommandPalette({
       onSelect: () => onSelectFlashcardDeck(d.deck_id),
     }));
 
-    const wordItems: CommandPaletteAction[] = words.slice(0, 60).map((w) => ({
-      id: `word-${w.id}`,
-      group: '单词库词条',
-      title: w.word,
-      subtitle: `${w.meaning_zh || '待补充释义'}${w.subject ? ` · ${w.subject}` : ''}`,
-      icon: <Library className="h-4 w-4 text-amber-600 dark:text-amber-400" />,
-      onSelect: () => onSelectTab('vocab'),
-    }));
-
-    return [...base, ...quizItems, ...deckItems, ...wordItems];
+    return [...base, ...grammarItems, ...quizItems, ...deckItems];
   }, [
     quizzes,
     flashcards,
-    words,
+    words.length,
+    grammarNodes,
     theme,
     onSelectTab,
     onSelectQuiz,
     onSelectFlashcardDeck,
+    onSelectGrammarNode,
     onOpenSync,
     onToggleTheme,
   ]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return allItems.slice(0, 14);
-    return allItems
-      .filter(
-        (item) =>
-          item.title.toLowerCase().includes(q) ||
-          (item.subtitle && item.subtitle.toLowerCase().includes(q)) ||
-          item.group.toLowerCase().includes(q),
-      )
-      .slice(0, 18);
-  }, [allItems, query]);
+    if (!q) return staticItems.slice(0, 14);
+
+    const MAX_RESULTS = 20;
+    const matchedStatic = staticItems.filter((item) => {
+      if (item.searchText && item.searchText.toLowerCase().includes(q)) return true;
+      return (
+        item.title.toLowerCase().includes(q) ||
+        (item.subtitle && item.subtitle.toLowerCase().includes(q)) ||
+        item.group.toLowerCase().includes(q)
+      );
+    });
+
+    // 全量检索 words（移除 60 词截断上限），精确/前缀命中排前，最后按展示上限切片以保证性能
+    const exactWordMatches: VocabEntry[] = [];
+    const prefixWordMatches: VocabEntry[] = [];
+    const otherWordMatches: VocabEntry[] = [];
+    const groupHit = '单词库词条'.includes(q);
+    for (const w of words) {
+      const wordLower = w.word.toLowerCase();
+      if (wordLower === q) {
+        exactWordMatches.push(w);
+      } else if (wordLower.startsWith(q)) {
+        prefixWordMatches.push(w);
+      } else if (
+        wordLower.includes(q) ||
+        (w.meaning_zh && w.meaning_zh.toLowerCase().includes(q)) ||
+        (w.subject && w.subject.toLowerCase().includes(q)) ||
+        groupHit
+      ) {
+        otherWordMatches.push(w);
+      }
+    }
+
+    const combinedWordHits = [...exactWordMatches, ...prefixWordMatches, ...otherWordMatches];
+    const staticCap = combinedWordHits.length > 0 ? Math.min(matchedStatic.length, 12) : MAX_RESULTS;
+    const keptStatic = matchedStatic.slice(0, staticCap);
+    const remainingSlots = Math.max(0, MAX_RESULTS - keptStatic.length);
+    const wordActions: CommandPaletteAction[] = combinedWordHits
+      .slice(0, remainingSlots)
+      .map((w) => ({
+        id: `word-${w.id}`,
+        group: '单词库词条',
+        title: w.word,
+        subtitle: `${w.meaning_zh || '待补充释义'}${w.subject ? ` · ${w.subject}` : ''}`,
+        icon: <Library className="h-4 w-4 text-amber-600 dark:text-amber-400" />,
+        onSelect: () => onSelectTab('vocab'),
+      }));
+
+    return [...keptStatic, ...wordActions];
+  }, [staticItems, words, query, onSelectTab]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -510,7 +576,7 @@ export function PaneloCommandPalette({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="搜索测验、闪卡、单词或快捷操作…"
+                placeholder="搜索测验、闪卡、语法节点、单词或快捷操作…"
                 className="min-w-0 flex-1 bg-transparent text-sm text-[var(--panelo-fg)] placeholder:text-[var(--panelo-fg-muted)] focus:outline-none"
               />
               <kbd className="hidden rounded-md bg-[var(--panelo-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--panelo-fg-muted)] ring-1 ring-[var(--panelo-border)] sm:inline">
@@ -529,7 +595,7 @@ export function PaneloCommandPalette({
             <div className="max-h-[60vh] overflow-y-auto p-1.5">
               {filtered.length === 0 ? (
                 <div className="px-4 py-8 text-center text-xs text-[var(--panelo-fg-muted)]">
-                  没有匹配「{query}」的测验、闪卡或操作
+                  没有匹配「{query}」的测验、闪卡、语法节点或单词
                 </div>
               ) : (
                 filtered.map((item, idx) => {

@@ -153,7 +153,7 @@ pub fn sanitize_tts_text(raw: &str) -> Result<String, String> {
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
-        .take(320)
+        .take(600)
         .collect();
     let trimmed = collapsed.trim().to_string();
     if trimmed.is_empty() {
@@ -314,6 +314,11 @@ mod tests {
             "supply chain"
         );
         assert!(sanitize_tts_text("   ").is_err());
+
+        let long_500 = "a".repeat(500);
+        assert_eq!(sanitize_tts_text(&long_500).unwrap().len(), 500);
+        let long_700 = "b".repeat(700);
+        assert_eq!(sanitize_tts_text(&long_700).unwrap().len(), 600);
     }
 
     #[test]

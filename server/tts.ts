@@ -50,7 +50,7 @@ export function makeTtsCacheKey(
 }
 
 export function sanitizeTtsText(raw: string): string {
-  const cleaned = (raw || '').trim().replace(/\s+/g, ' ').slice(0, 320).trim();
+  const cleaned = (raw || '').trim().replace(/\s+/g, ' ').slice(0, 600).trim();
   if (!cleaned) {
     throw new Error('缺少待朗读的英文单词');
   }

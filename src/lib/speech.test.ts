@@ -4,16 +4,23 @@ import {
   DEFAULT_GB_NEURAL_VOICE,
   DEFAULT_US_NEURAL_VOICE,
   getAccentForNeuralVoice,
+  getSpeechState,
   makeAudioCacheKey,
   NEURAL_VOICE_PRESETS,
   normalizeSpeechEngine,
+  ONLINE_FETCH_TIMEOUT_MS,
   resolveNeuralVoice,
+  speakWord,
+  splitTextForTtsChunks,
+  stopSpeaking,
 } from './speech.ts';
+import { studyhubApi } from '../api/studyhubApi.ts';
 import {
   isValidEdgeVoiceName,
   makeTtsCacheKey,
   normalizeTtsProvider,
   resolveEdgeVoice,
+  sanitizeTtsText,
 } from '../../server/tts.ts';
 
 test('normalizeSpeechEngine migrates legacy online_cached to edge_neural', () => {
@@ -82,4 +89,150 @@ test('server/tts helpers match Rust Edge TTS normalization and cache key rules',
     makeTtsCacheKey('edge', 'en-US', 'en-US-JennyNeural', 'Warehouse'),
     makeTtsCacheKey('edge', 'en-US', 'en-US-AriaNeural', 'Warehouse'),
   );
+});
+
+test('ONLINE_FETCH_TIMEOUT_MS is raised to 10500ms and sanitizeTtsText allows up to 600 chars', () => {
+  assert.equal(ONLINE_FETCH_TIMEOUT_MS, 10_500);
+  const text500 = `${'word '.repeat(99)}end.`;
+  assert.equal(text500.length, 499);
+  assert.equal(sanitizeTtsText(text500), text500);
+
+  const text700 = 'a'.repeat(700);
+  assert.equal(sanitizeTtsText(text700).length, 600);
+});
+
+test('splitTextForTtsChunks splits on sentence and clause boundaries without cutting mid-word', () => {
+  assert.deepEqual(splitTextForTtsChunks('   '), []);
+  assert.deepEqual(splitTextForTtsChunks('Short sentence.'), ['Short sentence.']);
+
+  const paragraph =
+    "Dr. Smith explained Porter's Five Forces in detail. First, threat of new entrants limits industry profitability, whereas high switching costs protect incumbent brands. Second, supplier bargaining power increases whenever critical raw materials remain scarce across global markets, resulting in narrower operating margins for small retailers.";
+
+  const chunks = splitTextForTtsChunks(paragraph, 160);
+  assert.ok(chunks.length >= 2);
+  for (const ch of chunks) {
+    assert.ok(ch.length <= 160, `Chunk exceeded maxChars: ${ch.length}`);
+  }
+  // Never splits right after "Dr."
+  assert.ok(chunks[0].startsWith('Dr. Smith'));
+  // Joining chunks reconstructs every single word intact (no mid-word cuts)
+  assert.equal(chunks.join(' '), paragraph);
+
+  // Single long sentence without periods splits on clause/word boundaries cleanly
+  const singleLong =
+    'Strategic management requires balancing operational efficiency, continuous innovation, disciplined capital allocation, transparent stakeholder governance, and adaptive market positioning across rapidly changing global industries';
+  const clauseChunks = splitTextForTtsChunks(singleLong, 90);
+  assert.ok(clauseChunks.length >= 3);
+  for (const ch of clauseChunks) {
+    assert.ok(ch.length <= 90);
+  }
+  assert.equal(clauseChunks.join(' '), singleLong);
+});
+
+test('speakWord plays chunked text sequentially and cancels cleanly on stopSpeaking', async () => {
+  const origFetchTts = studyhubApi.fetchTtsAudio;
+  const origAudio = (globalThis as { Audio?: unknown }).Audio;
+
+  const fetchedChunks: string[] = [];
+  const playedUrls: string[] = [];
+  const fakeAudios: Array<{
+    url: string;
+    playbackRate: number;
+    currentTime: number;
+    paused: boolean;
+    onended: (() => void) | null;
+    onerror: (() => void) | null;
+    play: () => Promise<void>;
+    pause: () => void;
+  }> = [];
+
+  class FakeAudio {
+    url: string;
+    playbackRate = 1;
+    currentTime = 0;
+    paused = false;
+    onended: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor(url: string) {
+      this.url = url;
+      fakeAudios.push(this);
+    }
+    play() {
+      playedUrls.push(this.url);
+      queueMicrotask(() => {
+        if (!this.paused) this.onended?.();
+      });
+      return Promise.resolve();
+    }
+    pause() {
+      this.paused = true;
+    }
+  }
+
+  studyhubApi.fetchTtsAudio = async (input) => {
+    fetchedChunks.push(input.text);
+    return {
+      mime: 'audio/mpeg',
+      audioBase64: Buffer.from('ID3dummy-audio-chunk-data').toString('base64'),
+      cached: false,
+    };
+  };
+  (globalThis as { Audio?: unknown }).Audio = FakeAudio;
+
+  try {
+    const longText = [
+      'Strategic firms diversify suppliers to mitigate operational disruptions across emerging global markets.',
+      'Vertical integration enables manufacturers to control upstream quality standards and delivery schedules.',
+      'Digital loyalty initiatives strengthen customer retention by raising perceived switching costs substantially.',
+    ].join(' ');
+    assert.ok(longText.length > 260);
+
+    await speakWord(longText, {
+      accent: 'en-US',
+      rate: 1,
+      engine: 'edge_neural',
+    });
+
+    assert.ok(fetchedChunks.length >= 2, `Expected >=2 chunks, got ${fetchedChunks.length}`);
+    assert.equal(playedUrls.length, fetchedChunks.length);
+    assert.deepEqual(getSpeechState(), { speakingKey: null, status: 'idle' });
+
+    // Test clean cancellation mid-sequence
+    fetchedChunks.length = 0;
+    playedUrls.length = 0;
+    let firstAudioRef: FakeAudio | null = null;
+    class PausingFakeAudio extends FakeAudio {
+      override play() {
+        playedUrls.push(this.url);
+        firstAudioRef = this;
+        return Promise.resolve();
+      }
+    }
+    (globalThis as { Audio?: unknown }).Audio = PausingFakeAudio;
+
+    const cancelText = [
+      'Alpha clause outlines how competitive rivalry shapes long-term pricing power in mature industries.',
+      'Beta clause evaluates whether outsourcing logistics reduces overhead without compromising delivery reliability.',
+      'Gamma clause explains how transparent governance frameworks improve institutional investor confidence.',
+    ].join(' ');
+    const pending = speakWord(cancelText, { accent: 'en-GB', rate: 1, engine: 'edge_neural' });
+
+    // Wait a tick for chunk 1 to begin playing
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(getSpeechState().status, 'playing');
+    assert.ok(firstAudioRef);
+
+    stopSpeaking();
+    await pending;
+    assert.equal(fetchedChunks.length, 1, 'Second chunk must not be fetched after stopSpeaking');
+    assert.deepEqual(getSpeechState(), { speakingKey: null, status: 'idle' });
+  } finally {
+    stopSpeaking();
+    studyhubApi.fetchTtsAudio = origFetchTts;
+    if (origAudio === undefined) {
+      delete (globalThis as { Audio?: unknown }).Audio;
+    } else {
+      (globalThis as { Audio?: unknown }).Audio = origAudio;
+    }
+  }
 });
